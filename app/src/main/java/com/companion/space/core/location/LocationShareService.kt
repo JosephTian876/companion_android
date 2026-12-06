@@ -1,0 +1,518 @@
+package com.companion.space.core.location
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
+import com.companion.space.R
+import com.companion.space.core.activity.DeviceContextSyncManager
+import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.discovery.NetworkReconnectMonitor
+import com.companion.space.core.discovery.NetworkTransportKind
+import com.companion.space.core.health.HardwareStepCounterEngine
+import com.companion.space.core.icon.AppIconManager
+import com.companion.space.core.model.HapticEmotion
+import com.companion.space.core.model.HapticFeedbackEngine
+import com.companion.space.core.notifications.LiveUpdateNotificationManager
+import com.companion.space.core.signals.WifiAnchorDetector
+import com.companion.space.core.travel.TravelCompanionCoordinator
+import com.companion.space.core.travel.TravelPhase
+import com.companion.space.data.repository.HealthTelemetryRepository
+import com.companion.space.data.repository.LocationRepository
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+/**
+ * Adaptive Location Foreground Service (`foregroundServiceType="location"`).
+ * Runs [AdaptiveLocationEngine] + [MotionGeofenceEngine] + [DozeHeartbeatScheduler]
+ * and piggybacks 60-second [DeviceContextSyncManager] activity/routine ticks cleanly.
+ */
+@AndroidEntryPoint
+class LocationShareService : LifecycleService() {
+
+    @Inject lateinit var adaptiveLocationEngine: AdaptiveLocationEngine
+    @Inject lateinit var dozeHeartbeatScheduler: DozeHeartbeatScheduler
+    @Inject lateinit var privacySettingsStore: PrivacySettingsStore
+    @Inject lateinit var locationRepository: LocationRepository
+    @Inject lateinit var healthTelemetryRepository: HealthTelemetryRepository
+    @Inject lateinit var liveUpdateNotificationManager: LiveUpdateNotificationManager
+    @Inject lateinit var hapticFeedbackEngine: HapticFeedbackEngine
+    @Inject lateinit var deviceContextSyncManager: DeviceContextSyncManager
+    @Inject lateinit var motionGeofenceEngine: MotionGeofenceEngine
+    @Inject lateinit var inertialMotionMonitor: InertialMotionMonitor
+    @Inject lateinit var hardwareStepCounterEngine: HardwareStepCounterEngine
+    @Inject lateinit var appIconManager: AppIconManager
+    @Inject lateinit var travelCompanionCoordinator: TravelCompanionCoordinator
+    @Inject lateinit var networkReconnectMonitor: NetworkReconnectMonitor
+    @Inject lateinit var wifiAnchorDetector: WifiAnchorDetector
+
+    private var collectorJob: Job? = null
+    private var motionWakeJob: Job? = null
+    private var wifiGeofenceJob: Job? = null
+    private var wifiAnchorGateJob: Job? = null
+    private var wifiAnchorExitDebounceJob: Job? = null
+    private var activityPiggybackJob: Job? = null
+    private var lastHealthSyncAtMs: Long = 0L
+    private var wasOnWifi: Boolean = false
+    private var wasAnchoredAtHomeOrWork: Boolean = false
+    private var lastProcessedFix: RawLocationFix? = null
+    private var lastNotificationTitle: String = "位置陪伴已开启"
+    private var lastNotificationSubtitle: String = "正在自适应节能定位"
+
+    override fun onCreate() {
+        super.onCreate()
+        liveUpdateNotificationManager.ensureChannels()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopTracking()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_REFRESH_ICON -> {
+                if (collectorJob?.isActive == true || isServiceRunning) {
+                    enterForegroundSafely(lastNotificationTitle, lastNotificationSubtitle, forceUpdate = true)
+                    return START_STICKY
+                }
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            else -> {
+                if (!enterForegroundSafely(lastNotificationTitle, lastNotificationSubtitle, forceUpdate = true)) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                startTracking()
+                return START_STICKY
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        stopTracking()
+        super.onDestroy()
+    }
+
+    private fun startTracking() {
+        if (collectorJob?.isActive == true) return
+        if (!adaptiveLocationEngine.hasLocationPermission()) {
+            stopSelf()
+            return
+        }
+
+        val initiallyAnchored = wifiAnchorDetector.isAnchoredAtHomeOrWork()
+        wasAnchoredAtHomeOrWork = initiallyAnchored
+        adaptiveLocationEngine.start(
+            if (initiallyAnchored) LocationPowerMode.LOW_POWER_GEOFENCE else LocationPowerMode.BALANCED_MOTION,
+        )
+        hardwareStepCounterEngine.startContinuousBatchTracking()
+        if (initiallyAnchored) {
+            inertialMotionMonitor.stop()
+            travelCompanionCoordinator.suspendBarometerIfNotFlying()
+        } else {
+            inertialMotionMonitor.start()
+            travelCompanionCoordinator.startTrackingSensors()
+        }
+        dozeHeartbeatScheduler.scheduleAll()
+
+        motionWakeJob = lifecycleScope.launch {
+            adaptiveLocationEngine.significantMotionEvents.collect {
+                // Iron gate: never wake GPS or fire GNSS burst while anchored on Home/Work Wi-Fi!
+                if (wifiAnchorDetector.isAnchoredAtHomeOrWork()) {
+                    adaptiveLocationEngine.applyPowerMode(LocationPowerMode.LOW_POWER_GEOFENCE)
+                    return@collect
+                }
+                val nextMode = motionGeofenceEngine.onSustainedStepWakeTriggered()
+                adaptiveLocationEngine.applyPowerMode(nextMode)
+                inertialMotionMonitor.start()
+                travelCompanionCoordinator.resumeBarometerIfTracking()
+                triggerStaleSingleFixIfAllowed()
+            }
+        }
+
+        // Home/Work Wi-Fi Anchor iron gate:
+        // - Connected to Home/Work Wi-Fi -> release GPS/GNSS + suspend Inertial & Barometer sensors!
+        // - Disconnected from Home/Work Wi-Fi -> wait 45s anti-flap debounce before re-arming sensors & passive probe!
+        wifiAnchorGateJob?.cancel()
+        wifiAnchorGateJob = lifecycleScope.launch {
+            wifiAnchorDetector.snapshot.collect { snap ->
+                val anchored = AdaptiveLocationEngine.isHomeOrWorkWifiAnchor(snap.matchedAnchor)
+                adaptiveLocationEngine.onWifiAnchorChanged(snap.matchedAnchor)
+                if (anchored) {
+                    wifiAnchorExitDebounceJob?.cancel()
+                    wifiAnchorExitDebounceJob = null
+                    wasAnchoredAtHomeOrWork = true
+                    adaptiveLocationEngine.applyPowerMode(LocationPowerMode.LOW_POWER_GEOFENCE)
+                    inertialMotionMonitor.stop()
+                    travelCompanionCoordinator.suspendBarometerIfNotFlying()
+                } else if (wasAnchoredAtHomeOrWork) {
+                    wasAnchoredAtHomeOrWork = false
+                    wifiAnchorExitDebounceJob?.cancel()
+                    wifiAnchorExitDebounceJob = lifecycleScope.launch {
+                        delay(WIFI_ANCHOR_EXIT_DEBOUNCE_MS)
+                        if (!wifiAnchorDetector.isAnchoredAtHomeOrWork()) {
+                            inertialMotionMonitor.start()
+                            travelCompanionCoordinator.resumeBarometerIfTracking()
+                            adaptiveLocationEngine.applyPowerMode(LocationPowerMode.BALANCED_MOTION)
+                            triggerPassiveWifiProbeIfStale()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Wi-Fi transition observer: NEVER force WALKING or HIGH_ACCURACY_GPS on router/AP drops;
+        // only schedule a passive single-fix probe when location telemetry is already stale.
+        wasOnWifi = networkReconnectMonitor.currentTransport.value == NetworkTransportKind.WIFI
+        wifiGeofenceJob?.cancel()
+        wifiGeofenceJob = lifecycleScope.launch {
+            networkReconnectMonitor.transitions.collect { transition ->
+                val isWifiNow = transition.transport == NetworkTransportKind.WIFI
+                val exitedWifi = wasOnWifi && !isWifiNow && transition.isOnline
+                wasOnWifi = isWifiNow
+                if (exitedWifi && !wifiAnchorDetector.isAnchoredAtHomeOrWork()) {
+                    triggerPassiveWifiProbeIfStale()
+                }
+            }
+        }
+
+        // Piggyback /device/activity & /device/status with screen-off 6-10 min backoff + throttled health sync
+        activityPiggybackJob?.cancel()
+        activityPiggybackJob = lifecycleScope.launch {
+            while (isActive) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val isInteractive = runCatching { pm?.isInteractive == true }.getOrDefault(false)
+                val isAnchored = wifiAnchorDetector.isAnchoredAtHomeOrWork()
+                val waitMs = resolvePiggybackIntervalMs(
+                    isScreenInteractive = isInteractive,
+                    isAnchoredAtHomeOrWork = isAnchored,
+                )
+                delay(waitMs)
+                runCatching { deviceContextSyncManager.onPeriodicBackgroundTick() }
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastHealthSyncAtMs >= HEALTH_PIGGYBACK_INTERVAL_MS) {
+                    val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull()
+                    if (settings?.healthConnectEnabled == true || hardwareStepCounterEngine.canTrackHardwareSteps()) {
+                        lastHealthSyncAtMs = nowMs
+                        runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
+                    }
+                }
+            }
+        }
+
+        collectorJob = lifecycleScope.launch {
+            adaptiveLocationEngine.fixes.collect { fix ->
+                val settings = privacySettingsStore.currentSettings()
+                if (!settings.locationSharingEnabled || settings.isLocationStealthActive()) {
+                    stopTracking()
+                    stopSelf()
+                    return@collect
+                }
+
+                // Skip rapid cached/duplicate OS redeliveries without real position, timestamp,
+                // or accuracy progression (explicit user 1-tap uploads bypass this collector).
+                if (isRedundantBackgroundFix(lastProcessedFix, fix)) {
+                    return@collect
+                }
+                lastProcessedFix = fix
+
+                // Route every raw fix through the unified 5-stage pipeline in LocationRepository
+                // (Arbitration/C/N0 -> Canonical WGS-84 -> ZVU/Kalman -> Motion FSM -> Geofence/Travel -> Upload).
+                val outcome = locationRepository.processBackgroundLocationFix(fix)
+                val decision = outcome.decision ?: return@collect
+
+                // Auto-suspend inertial & barometer sensors when stationary in low-power geofence!
+                if (decision.powerMode == LocationPowerMode.LOW_POWER_GEOFENCE ||
+                    wifiAnchorDetector.isAnchoredAtHomeOrWork()
+                ) {
+                    inertialMotionMonitor.stop()
+                    travelCompanionCoordinator.suspendBarometerIfNotFlying()
+                } else {
+                    inertialMotionMonitor.start()
+                    travelCompanionCoordinator.resumeBarometerIfTracking()
+                }
+
+                if (decision.geofenceEvent == GeofenceEventType.ENTER &&
+                    decision.matchedPlace.kind.equals("home", ignoreCase = true)
+                ) {
+                    hapticFeedbackEngine.perform(HapticEmotion.HOME_ARRIVAL)
+                }
+
+                val travelPhase = travelCompanionCoordinator.travelState.value.phase
+                val subtitle = when {
+                    travelPhase == TravelPhase.IN_FLIGHT.wireValue -> "航班飞行护航中 · 落地后自动报平安"
+                    travelPhase == TravelPhase.AIRPORT.wireValue -> "机场候机守护中 · 旅途陪伴就绪"
+                    travelPhase == TravelPhase.COMMUTING.wireValue -> "出行旅途中 · 实时轨迹陪伴"
+                    decision.powerMode == LocationPowerMode.LOW_POWER_GEOFENCE ->
+                        if (decision.matchedPlace.matched) {
+                            "已在「${decision.matchedPlace.name}」静止 · 低功耗围栏待机"
+                        } else {
+                            "低功耗围栏待机中"
+                        }
+                    decision.powerMode == LocationPowerMode.HIGH_ACCURACY_GPS -> "移动中 · 实时高精度共享"
+                    else -> "均衡节能定位守护中"
+                }
+                enterForegroundSafely("位置陪伴运行中", subtitle, forceUpdate = false)
+            }
+        }
+    }
+
+    private suspend fun triggerStaleSingleFixIfAllowed() {
+        if (wifiAnchorDetector.isAnchoredAtHomeOrWork()) return
+        val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull() ?: return
+        if (!settings.locationSharingEnabled || settings.isLocationStealthActive()) return
+        val lastSyncMs = locationRepository.lastSuccessfulUploadAtMs.value
+        val nowMs = System.currentTimeMillis()
+        if (lastSyncMs <= 0L || (nowMs - lastSyncMs) > MOTION_WAKE_STALE_THRESHOLD_MS) {
+            // Lightweight single fix instead of a 5-second dual-provider GNSS burst on background wake!
+            val fix = runCatching { adaptiveLocationEngine.requestSingleFix(timeoutMs = 4_000L) }.getOrNull()
+            if (fix != null) {
+                runCatching { locationRepository.processBackgroundLocationFix(fix) }
+            }
+        }
+    }
+
+    private suspend fun triggerPassiveWifiProbeIfStale() {
+        if (wifiAnchorDetector.isAnchoredAtHomeOrWork()) return
+        val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull() ?: return
+        if (!settings.locationSharingEnabled || settings.isLocationStealthActive()) return
+        val lastSyncMs = locationRepository.lastSuccessfulUploadAtMs.value
+        val nowMs = System.currentTimeMillis()
+        if (lastSyncMs <= 0L || (nowMs - lastSyncMs) > WIFI_PASSIVE_PROBE_STALE_MS) {
+            val probeFix = runCatching { adaptiveLocationEngine.requestSingleFix(timeoutMs = 4_000L) }.getOrNull()
+            if (probeFix != null) {
+                runCatching { locationRepository.processBackgroundLocationFix(probeFix) }
+            }
+        }
+    }
+
+    private fun stopTracking() {
+        collectorJob?.cancel()
+        collectorJob = null
+        motionWakeJob?.cancel()
+        motionWakeJob = null
+        wifiGeofenceJob?.cancel()
+        wifiGeofenceJob = null
+        wifiAnchorGateJob?.cancel()
+        wifiAnchorGateJob = null
+        wifiAnchorExitDebounceJob?.cancel()
+        wifiAnchorExitDebounceJob = null
+        activityPiggybackJob?.cancel()
+        activityPiggybackJob = null
+        lastProcessedFix = null
+        adaptiveLocationEngine.stop()
+        inertialMotionMonitor.stop()
+        hardwareStepCounterEngine.stopContinuousBatchTracking()
+        travelCompanionCoordinator.stopTrackingSensors()
+        // Intentionally preserve MotionGeofenceEngine active place & dwell state across restarts/Doze!
+        isServiceRunning = false
+        dozeHeartbeatScheduler.cancelAll()
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+    }
+
+    private fun enterForegroundSafely(
+        title: String,
+        subtitle: String,
+        forceUpdate: Boolean = false,
+    ): Boolean {
+        if (!forceUpdate &&
+            isServiceRunning &&
+            lastNotificationTitle == title &&
+            lastNotificationSubtitle == subtitle
+        ) {
+            return true
+        }
+        lastNotificationTitle = title
+        lastNotificationSubtitle = subtitle
+        val notification = buildNotification(title, subtitle)
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isServiceRunning = true
+            true
+        }.getOrDefault(false)
+    }
+
+    internal fun buildNotification(title: String, subtitle: String): Notification {
+        val launchIntent = Intent(Intent.ACTION_MAIN).apply {
+            component = ComponentName(packageName, "com.companion.space.MainActivity")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            this,
+            1001,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val stopIntent = Intent(this, LocationShareService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1002,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val smallIconRes = if (::appIconManager.isInitialized) {
+            appIconManager.activeSmallNotificationIconRes()
+        } else {
+            R.drawable.ic_notification_companion
+        }
+        val builder = NotificationCompat.Builder(this, LiveUpdateNotificationManager.CHANNEL_LOCATION)
+            .setSmallIcon(smallIconRes)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(contentPendingIntent)
+            .addAction(0, "暂停共享", stopPendingIntent)
+
+        if (::appIconManager.isInitialized) {
+            builder.setColor(appIconManager.activePresetAccentColor())
+            runCatching {
+                appIconManager.loadActiveNotificationBitmap(AppIconManager.DEFAULT_NOTIFICATION_ICON_SIZE_PX)
+            }.getOrNull()?.let { bmp ->
+                builder.setLargeIcon(bmp)
+            }
+        }
+        return builder.build()
+    }
+
+    companion object {
+        const val ACTION_START = "com.companion.space.action.LOCATION_START"
+        const val ACTION_STOP = "com.companion.space.action.LOCATION_STOP"
+        const val ACTION_REFRESH_ICON = "com.companion.space.action.LOCATION_REFRESH_ICON"
+        const val NOTIFICATION_ID = 2001
+        private const val ACTIVITY_PIGGYBACK_SCREEN_ON_MS = 60_000L
+        private const val ACTIVITY_PIGGYBACK_SCREEN_ON_ANCHORED_MS = 2L * 60L * 1000L
+        private const val ACTIVITY_PIGGYBACK_SCREEN_OFF_MS = 6L * 60L * 1000L
+        private const val ACTIVITY_PIGGYBACK_SCREEN_OFF_ANCHORED_MS = 10L * 60L * 1000L
+        private const val WIFI_ANCHOR_EXIT_DEBOUNCE_MS = 45_000L
+        private const val HEALTH_PIGGYBACK_INTERVAL_MS = 10L * 60L * 1000L
+        private const val MOTION_WAKE_STALE_THRESHOLD_MS = 60_000L
+        private const val WIFI_PASSIVE_PROBE_STALE_MS = 2L * 60L * 1000L
+        private const val RAPID_DUPLICATE_WINDOW_MS = 2_000L
+        private const val RAPID_DUPLICATE_DISTANCE_M = 2.0
+        private const val MEANINGFUL_ACCURACY_IMPROVEMENT_M = 5f
+
+        /**
+         * Pure JVM-testable adaptive polling backoff for background activity piggyback:
+         * backs off to 6–10 minutes when the screen is off so the CPU stays in deep sleep.
+         */
+        fun resolvePiggybackIntervalMs(
+            isScreenInteractive: Boolean,
+            isAnchoredAtHomeOrWork: Boolean,
+        ): Long = when {
+            !isScreenInteractive && isAnchoredAtHomeOrWork -> ACTIVITY_PIGGYBACK_SCREEN_OFF_ANCHORED_MS
+            !isScreenInteractive -> ACTIVITY_PIGGYBACK_SCREEN_OFF_MS
+            isAnchoredAtHomeOrWork -> ACTIVITY_PIGGYBACK_SCREEN_ON_ANCHORED_MS
+            else -> ACTIVITY_PIGGYBACK_SCREEN_ON_MS
+        }
+
+        @Volatile
+        internal var isServiceRunning: Boolean = false
+
+        internal fun isRedundantBackgroundFix(
+            previous: RawLocationFix?,
+            incoming: RawLocationFix,
+        ): Boolean {
+            if (previous == null) return false
+            val sameOrOlderElapsed = previous.elapsedRealtimeNanos > 0L &&
+                incoming.elapsedRealtimeNanos > 0L &&
+                incoming.elapsedRealtimeNanos <= previous.elapsedRealtimeNanos
+            val sameOrOlderWall = incoming.timestampMs <= previous.timestampMs
+            val sameCoords = kotlin.math.abs(incoming.latitude - previous.latitude) < 1e-7 &&
+                kotlin.math.abs(incoming.longitude - previous.longitude) < 1e-7
+            val accuracyImproved = incoming.accuracyMeters > 0f &&
+                previous.accuracyMeters > 0f &&
+                (previous.accuracyMeters - incoming.accuracyMeters) >= MEANINGFUL_ACCURACY_IMPROVEMENT_M
+            val upgradedToHardwareGps = !AdaptiveLocationEngine.isTrustedHardwareGnssFix(
+                provider = previous.provider,
+                extrasHint = previous.extrasHint,
+                satellitesUsed = previous.satellitesUsed,
+            ) && AdaptiveLocationEngine.isTrustedHardwareGnssFix(
+                provider = incoming.provider,
+                extrasHint = incoming.extrasHint,
+                satellitesUsed = incoming.satellitesUsed,
+            ) && (incoming.satellitesUsed ?: incoming.extrasHint?.satellitesInFix ?: 0) >= 4
+
+            if (sameCoords && (sameOrOlderElapsed || sameOrOlderWall) && !accuracyImproved && !upgradedToHardwareGps) {
+                return true
+            }
+
+            val deltaWallMs = incoming.timestampMs - previous.timestampMs
+            if (deltaWallMs in 0L until RAPID_DUPLICATE_WINDOW_MS && !accuracyImproved && !upgradedToHardwareGps) {
+                val distM = CoordinateSystemDetector.distanceMeters(
+                    previous.latitude,
+                    previous.longitude,
+                    incoming.latitude,
+                    incoming.longitude,
+                )
+                if (distM < RAPID_DUPLICATE_DISTANCE_M) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        fun startServiceSafely(context: Context): Boolean {
+            val intent = Intent(context, LocationShareService::class.java).apply {
+                action = ACTION_START
+            }
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                true
+            }.getOrDefault(false)
+        }
+
+        fun refreshNotificationIconSafely(context: Context): Boolean {
+            if (!isServiceRunning) return false
+            val intent = Intent(context, LocationShareService::class.java).apply {
+                action = ACTION_REFRESH_ICON
+            }
+            return runCatching {
+                context.startService(intent)
+                true
+            }.getOrDefault(false)
+        }
+
+        fun stopServiceSafely(context: Context) {
+            isServiceRunning = false
+            val intent = Intent(context, LocationShareService::class.java).apply {
+                action = ACTION_STOP
+            }
+            runCatching { context.stopService(intent) }
+        }
+    }
+}

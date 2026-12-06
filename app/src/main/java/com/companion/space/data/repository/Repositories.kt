@@ -1,0 +1,210 @@
+package com.companion.space.data.repository
+
+import com.companion.space.core.location.LocationLiveTelemetry
+import com.companion.space.core.location.MotionGeofenceDecision
+import com.companion.space.core.location.RawLocationFix
+import com.companion.space.core.model.AuthSessionData
+import com.companion.space.core.model.AuthState
+import com.companion.space.core.model.CompanionPresence
+import com.companion.space.core.model.DiagnosticCheckItem
+import com.companion.space.core.model.DiaryEntry
+import com.companion.space.core.model.DiscoveredGateway
+import com.companion.space.core.model.GameStatsRecord
+import com.companion.space.core.model.GatewayResult
+import com.companion.space.core.model.GatewayStatusData
+import com.companion.space.core.model.GeofenceTransitionRecord
+import com.companion.space.core.model.HandoffOffer
+import com.companion.space.core.model.HealthSummarySnapshot
+import com.companion.space.core.model.LocalBookRecord
+import com.companion.space.core.model.LocationShareMode
+import com.companion.space.core.model.LocationSnapshot
+import com.companion.space.core.model.LocationTrailPoint
+import com.companion.space.core.model.MapSceneState
+import com.companion.space.core.model.MomentHistoryRecord
+import com.companion.space.core.model.MomentUploadRequest
+import com.companion.space.core.model.MomentUploadResult
+import com.companion.space.core.model.NowPlayingInfo
+import com.companion.space.core.model.PairedDeviceInfo
+import com.companion.space.core.model.ParsedQrPairingUri
+import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.RoomCreateResult
+import com.companion.space.core.model.RoomInviteResult
+import com.companion.space.core.model.SavedPlace
+import com.companion.space.core.model.WatchResumeRecord
+import com.companion.space.core.network.CompanionPushEvent
+import com.companion.space.core.preferences.MapFeatureMode
+import com.companion.space.core.preferences.ServerCapabilities
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+
+interface PrivacySettingsRepository {
+    val settings: Flow<PrivacySettings>
+    suspend fun currentSettings(): PrivacySettings
+    suspend fun update(transform: (PrivacySettings) -> PrivacySettings)
+    suspend fun setMapFeatureMode(mode: MapFeatureMode) {
+        update { it.copy(mapFeatureMode = mode) }
+    }
+    suspend fun resetUiPreferencesPreservingConnection() {}
+}
+
+interface AuthRepository {
+    companion object {
+        const val ERROR_CODE_MALFORMED_IP = "malformed_ip_address"
+        const val ERROR_CODE_UNTRUSTED_CLEARTEXT_HOST = "untrusted_cleartext_host"
+    }
+
+    val authState: StateFlow<AuthState>
+    fun parseQrPairingUri(raw: String): ParsedQrPairingUri?
+    suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String = ""): GatewayResult<AuthSessionData>
+    suspend fun pairWithQr(uri: ParsedQrPairingUri): GatewayResult<AuthSessionData>
+    suspend fun trustCleartextHost(host: String) {}
+    suspend fun refreshOrRecoverSession(): GatewayResult<AuthSessionData>
+    suspend fun getActiveSessionToken(): String?
+    suspend fun getGatewayBaseUrl(): String
+    suspend fun probeAndSwitchHealthyEndpoint(): String? = null
+    suspend fun listPairedDevices(): GatewayResult<List<PairedDeviceInfo>>
+    suspend fun revokeDevice(deviceId: String): GatewayResult<Boolean>
+    suspend fun signOut(revokeRefresh: Boolean = true): GatewayResult<Boolean>
+    fun discoverLanGateways(): Flow<List<DiscoveredGateway>>
+}
+
+interface CompanionRepository {
+    val presence: StateFlow<CompanionPresence>
+    val gatewayStatus: StateFlow<GatewayStatusData?>
+    val serverCapabilities: StateFlow<ServerCapabilities>
+        get() = MutableStateFlow(ServerCapabilities())
+    val serverMapAvailable: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
+    val mapFeatureMode: StateFlow<MapFeatureMode>
+        get() = MutableStateFlow(MapFeatureMode.AUTO)
+    val effectiveMapEnabled: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
+    val isMapExperienceEnabled: StateFlow<Boolean>
+        get() = effectiveMapEnabled
+    val mapSceneState: StateFlow<MapSceneState?>
+        get() = MutableStateFlow(null)
+    val mapLiveEvents: Flow<CompanionPushEvent>
+        get() = emptyFlow()
+    val handoffOffer: StateFlow<HandoffOffer?>
+    val nowPlaying: StateFlow<NowPlayingInfo?>
+
+    suspend fun refreshAll(): GatewayResult<CompanionPresence>
+    suspend fun updateRoleAlias(alias: String): GatewayResult<String>
+    fun startRealtimePush()
+    fun stopRealtimePush()
+    fun dismissHandoff()
+
+    // Map / VN Stage helpers (via /map/* proxy)
+    suspend fun fetchMapScene(): GatewayResult<MapSceneState>
+    suspend fun sendSceneChat(message: String): GatewayResult<String>
+    suspend fun triggerSceneAction(action: String): GatewayResult<MapSceneState>
+    suspend fun triggerSceneAction(
+        action: String,
+        roomId: String?,
+        placeId: String?,
+    ): GatewayResult<MapSceneState> = triggerSceneAction(action)
+    suspend fun buildAuthenticatedMapUrl(): String?
+    suspend fun buildAuthenticatedMapUrl(isDarkTheme: Boolean): String? = buildAuthenticatedMapUrl()
+    suspend fun primeMapSessionCookies(): List<Pair<String, String>> = emptyList()
+    suspend fun validateRoomUrlOnIo(url: String): Result<String>
+}
+
+data class BackgroundLocationResult(
+    val decision: MotionGeofenceDecision? = null,
+    val uploaded: Boolean = false,
+    val droppedAsSecondaryProvider: Boolean = false,
+    val rejectedAsOutlier: Boolean = false,
+    val uploadResult: GatewayResult<LocationSnapshot>? = null,
+)
+
+interface LocationRepository {
+    val latestSnapshot: StateFlow<LocationSnapshot?>
+    val isSharingActive: StateFlow<Boolean>
+    val motionState: StateFlow<String>
+    val todayTrail: Flow<List<LocationTrailPoint>>
+    val savedPlaces: Flow<List<SavedPlace>>
+    val todayGeofenceEvents: Flow<List<GeofenceTransitionRecord>>
+        get() = emptyFlow()
+    val liveTelemetry: StateFlow<LocationLiveTelemetry>
+        get() = kotlinx.coroutines.flow.MutableStateFlow(LocationLiveTelemetry())
+    val lastSuccessfulUploadAtMs: StateFlow<Long>
+        get() = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
+    suspend fun startSharing()
+    suspend fun stopSharing()
+    suspend fun setLocationShareMode(mode: LocationShareMode) {
+        when (mode) {
+            LocationShareMode.OFF -> stopSharing()
+            LocationShareMode.FOREGROUND_ONLY, LocationShareMode.CONTINUOUS_BACKGROUND -> startSharing()
+        }
+    }
+    suspend fun updateActivityNote(note: String) {}
+    suspend fun pauseStealthOneHour()
+    suspend fun resumeFromStealth()
+    suspend fun revokeServerLocation(): GatewayResult<Boolean>
+    suspend fun uploadCurrentLocationNow(): GatewayResult<LocationSnapshot>
+    suspend fun processBackgroundLocationFix(fix: RawLocationFix): BackgroundLocationResult =
+        BackgroundLocationResult()
+    suspend fun requestImmediateLocationSync(): GatewayResult<LocationSnapshot> = uploadCurrentLocationNow()
+    suspend fun sendHeartbeat(): GatewayResult<LocationSnapshot>
+    suspend fun savePlace(place: SavedPlace)
+    suspend fun deletePlace(id: Long)
+}
+
+interface MomentRepository {
+    val recentMoments: Flow<List<MomentHistoryRecord>>
+    suspend fun sendMoment(request: MomentUploadRequest): GatewayResult<MomentUploadResult>
+}
+
+interface TogetherRepository {
+    val lastWatched: Flow<WatchResumeRecord?>
+    val localBooks: Flow<List<LocalBookRecord>>
+    val gameStats: Flow<List<GameStatsRecord>>
+
+    suspend fun createTogetherRoom(mode: String): GatewayResult<RoomCreateResult>
+    suspend fun createGameRoom(gameType: String): GatewayResult<RoomCreateResult>
+    fun clearPendingGameRequestId(gameType: String) {}
+    fun clearAllPendingGameRequestIds(exceptGameType: String? = null) {}
+    suspend fun endGameRoom(roomUrl: String): GatewayResult<Boolean> = GatewayResult.Success(true)
+    suspend fun inviteRoom(mode: String, title: String = "", roomUrl: String = ""): GatewayResult<RoomInviteResult> =
+        GatewayResult.Error("当前版本暂不支持房间邀请")
+    suspend fun joinRoomInvitation(invitationId: String): GatewayResult<RoomCreateResult> =
+        GatewayResult.Error("当前版本暂不支持加入邀请")
+    suspend fun saveWatchProgress(record: WatchResumeRecord)
+    suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) // win | loss | draw
+    suspend fun saveImportedBook(book: LocalBookRecord): Long
+    suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int)
+    suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray): GatewayResult<Boolean>
+    suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray): GatewayResult<Boolean>
+}
+
+interface LocalJournalRepository {
+    val diaryEntries: Flow<List<DiaryEntry>>
+    suspend fun addDiaryEntry(entry: DiaryEntry)
+    suspend fun getById(id: Long): DiaryEntry? = null
+    suspend fun upsert(entry: DiaryEntry): Long {
+        addDiaryEntry(entry)
+        return entry.id
+    }
+    fun search(query: String): Flow<List<DiaryEntry>> = diaryEntries
+    suspend fun togglePin(id: Long, pinned: Boolean) {}
+    suspend fun markSynced(id: Long, momentId: String, syncedAtMs: Long = System.currentTimeMillis()) {}
+    suspend fun markPendingSync(id: Long, updatedAtMs: Long = System.currentTimeMillis()) {}
+    fun observePendingSync(): Flow<List<DiaryEntry>> = emptyFlow()
+    suspend fun getPendingSync(): List<DiaryEntry> = emptyList()
+    suspend fun deleteById(id: Long) {}
+    suspend fun seedInitialAnniversariesIfEmpty()
+}
+
+interface HealthTelemetryRepository {
+    val healthSummary: StateFlow<HealthSummarySnapshot>
+    suspend fun isHealthConnectAvailable(): Boolean
+    suspend fun syncHealthIfEnabled(): GatewayResult<HealthSummarySnapshot>
+}
+
+interface DiagnosticsRepository {
+    suspend fun runFullChainHealthCheck(): List<DiagnosticCheckItem>
+    fun formatSanitizedReport(items: List<DiagnosticCheckItem>): String
+}

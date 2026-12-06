@@ -1,0 +1,597 @@
+package com.companion.space.data.repository.impl
+
+import android.os.Build
+import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.discovery.LanMdnsDiscovery
+import com.companion.space.core.model.AuthSessionData
+import com.companion.space.core.model.AuthState
+import com.companion.space.core.model.ConnectionState
+import com.companion.space.core.model.DiscoveredGateway
+import com.companion.space.core.model.GatewayResult
+import com.companion.space.core.model.PairRequest
+import com.companion.space.core.model.PairedDeviceInfo
+import com.companion.space.core.model.ParsedQrPairingUri
+import com.companion.space.core.model.QrRedeemRequest
+import com.companion.space.core.model.RefreshTokenRequest
+import com.companion.space.core.network.GatewayApiClient
+import com.companion.space.core.network.IoHostValidator
+import com.companion.space.core.network.NetworkErrorFormatter
+import com.companion.space.core.preferences.ServerCapabilityCache
+import com.companion.space.core.security.MalformedIpAddressException
+import com.companion.space.core.security.PrivateNetworkPolicy
+import com.companion.space.core.security.ResilientTokenVault
+import com.companion.space.core.security.UntrustedCleartextPublicHostException
+import com.companion.space.core.security.VaultReadResult
+import com.companion.space.core.security.VaultTokens
+import com.companion.space.data.repository.AuthRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class AuthRepositoryImpl @Inject constructor(
+    private val privacySettingsStore: PrivacySettingsStore,
+    private val tokenVault: ResilientTokenVault,
+    private val apiClient: GatewayApiClient,
+    private val hostValidator: IoHostValidator,
+    private val lanMdnsDiscovery: LanMdnsDiscovery,
+    private val serverCapabilityCache: ServerCapabilityCache,
+) : AuthRepository {
+
+    constructor(
+        privacySettingsStore: PrivacySettingsStore,
+        tokenVault: ResilientTokenVault,
+        apiClient: GatewayApiClient,
+        hostValidator: IoHostValidator,
+        lanMdnsDiscovery: LanMdnsDiscovery,
+    ) : this(
+        privacySettingsStore = privacySettingsStore,
+        tokenVault = tokenVault,
+        apiClient = apiClient,
+        hostValidator = hostValidator,
+        lanMdnsDiscovery = lanMdnsDiscovery,
+        serverCapabilityCache = ServerCapabilityCache(),
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val refreshMutex = Mutex()
+
+    private val _authState = MutableStateFlow(AuthState())
+    override val authState: StateFlow<AuthState> = _authState.asStateFlow()
+
+    init {
+        scope.launch {
+            restoreInitialAuthState()
+        }
+    }
+
+    override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("companion", ignoreCase = true) || !uri.host.equals("pair", ignoreCase = true)) {
+            return null
+        }
+        val query = uri.rawQuery ?: return null
+        val params = query.split('&')
+            .mapNotNull { segment ->
+                val idx = segment.indexOf('=')
+                if (idx <= 0) return@mapNotNull null
+                val k = URLDecoder.decode(segment.substring(0, idx), StandardCharsets.UTF_8.name())
+                val v = URLDecoder.decode(segment.substring(idx + 1), StandardCharsets.UTF_8.name())
+                k to v
+            }
+            .toMap()
+
+        val baseUrl = params["url"]?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val code = params["code"]?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val version = params["v"]?.toIntOrNull() ?: 2
+        val nameHint = params["name"]?.trim().orEmpty()
+        val normalizedPrimary = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
+        val fallbackUrls = params["urls"]
+            ?.split(',')
+            ?.map { PrivateNetworkPolicy.normalizeBaseUrl(it) }
+            ?.filter { it.isNotBlank() && !it.equals(normalizedPrimary, ignoreCase = true) }
+            ?.distinct()
+            .orEmpty()
+
+        return ParsedQrPairingUri(
+            baseUrl = normalizedPrimary,
+            ephemeralCode = code,
+            protocolVersion = version,
+            roleNameHint = nameHint,
+            fallbackUrls = fallbackUrls,
+        )
+    }
+
+    override suspend fun trustCleartextHost(host: String) {
+        val normalized = PrivateNetworkPolicy.trustCleartextHost(host) ?: return
+        privacySettingsStore.update { current ->
+            current.copy(
+                trustedCleartextHosts = (current.trustedCleartextHosts + normalized).distinct(),
+            )
+        }
+    }
+
+    override suspend fun pairWithToken(
+        baseUrl: String,
+        pairingToken: String,
+        userId: String,
+    ): GatewayResult<AuthSessionData> {
+        val normalizedUrl = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
+        val validated = hostValidator.validateUrl(normalizedUrl).getOrElse { err ->
+            return mapUrlValidationError(err)
+        }
+
+        _authState.value = _authState.value.copy(
+            connectionState = ConnectionState.CONNECTING,
+            baseUrl = validated,
+            statusMessage = "正在连接网关...",
+        )
+
+        serverCapabilityCache.resetForServer(validated)
+        serverCapabilityCache.setActiveServer(validated)
+
+        val health = apiClient.fetchHealth(validated)
+        val isV2Gateway = (health as? GatewayResult.Success)?.data?.isV2 == true
+
+        val deviceId = tokenVault.getOrCreateDeviceId()
+        val deviceName = resolveDeviceName()
+        val pairResult = apiClient.pair(
+            baseUrl = validated,
+            pairingToken = pairingToken.trim(),
+            request = PairRequest(
+                deviceName = deviceName,
+                deviceId = deviceId,
+                userId = userId.trim(),
+            ),
+            preferAuthAlias = isV2Gateway,
+        )
+
+        return handleAuthSuccess(
+            baseUrl = validated,
+            result = pairResult,
+            fallbackDeviceId = deviceId,
+            deviceName = deviceName,
+            v1FallbackPairingToken = pairingToken.trim(),
+        )
+    }
+
+    override suspend fun pairWithQr(uri: ParsedQrPairingUri): GatewayResult<AuthSessionData> {
+        val orderedCandidates = (listOf(uri.baseUrl) + uri.fallbackUrls)
+            .map { PrivateNetworkPolicy.normalizeBaseUrl(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        // Try non-loopback endpoints before any accidentally generated loopback address
+        val candidates = orderedCandidates.filterNot { PrivateNetworkPolicy.isLoopbackUrl(it) } +
+            orderedCandidates.filter { PrivateNetworkPolicy.isLoopbackUrl(it) }
+
+        val deviceId = tokenVault.getOrCreateDeviceId()
+        val deviceName = resolveDeviceName()
+        var lastError: GatewayResult.Error = GatewayResult.Error("二维码网关地址未通过安全校验")
+        var untrustedPublicError: GatewayResult.Error? = null
+        var malformedIpError: GatewayResult.Error? = null
+        var attemptedAnyNetworkCall = false
+
+        for (candidate in candidates) {
+            val validation = hostValidator.validateUrl(candidate)
+            if (validation.isFailure) {
+                val mapped = mapUrlValidationError(
+                    validation.exceptionOrNull() ?: IllegalArgumentException("二维码网关地址未通过安全校验"),
+                )
+                lastError = mapped
+                if (mapped.errorCode == AuthRepository.ERROR_CODE_UNTRUSTED_CLEARTEXT_HOST && untrustedPublicError == null) {
+                    untrustedPublicError = mapped
+                } else if (mapped.errorCode == AuthRepository.ERROR_CODE_MALFORMED_IP && malformedIpError == null) {
+                    malformedIpError = mapped
+                }
+                continue
+            }
+            val validated = validation.getOrThrow()
+            attemptedAnyNetworkCall = true
+            serverCapabilityCache.resetForServer(validated)
+            serverCapabilityCache.setActiveServer(validated)
+
+            _authState.value = _authState.value.copy(
+                connectionState = ConnectionState.CONNECTING,
+                baseUrl = validated,
+                statusMessage = "正在验证临时配对二维码…",
+            )
+
+            val redeemResult = apiClient.redeemQr(
+                baseUrl = validated,
+                request = QrRedeemRequest(
+                    code = uri.ephemeralCode,
+                    deviceName = deviceName,
+                    deviceId = deviceId,
+                    userId = "",
+                ),
+            )
+
+            if (redeemResult is GatewayResult.Success) {
+                val persistedFallbacks = orderedCandidates.filterNot { it.equals(validated, ignoreCase = true) }
+                if (uri.roleNameHint.isNotBlank()) {
+                    val currentSettings = privacySettingsStore.currentSettings()
+                    if (currentSettings.customRoleAlias.isBlank()) {
+                        privacySettingsStore.update { it.copy(customRoleAlias = uri.roleNameHint) }
+                    }
+                }
+                return handleAuthSuccess(
+                    baseUrl = validated,
+                    result = redeemResult,
+                    fallbackDeviceId = deviceId,
+                    deviceName = deviceName,
+                    v1FallbackPairingToken = null, // QR pairing NEVER stores master pairing_token
+                    fallbackUrls = persistedFallbacks,
+                )
+            }
+
+            val err = redeemResult as GatewayResult.Error
+            lastError = if (err.httpCode == 0 && PrivateNetworkPolicy.isLoopbackUrl(validated)) {
+                GatewayResult.Error(NetworkErrorFormatter.formatLoopbackQrWarning())
+            } else {
+                err
+            }
+            // Stop immediately if the gateway explicitly rejected/expired the code (4xx)
+            if (err.httpCode in 400..499) {
+                return handleAuthSuccess(
+                    baseUrl = validated,
+                    result = err,
+                    fallbackDeviceId = deviceId,
+                    deviceName = deviceName,
+                    v1FallbackPairingToken = null,
+                )
+            }
+        }
+
+        if (!attemptedAnyNetworkCall && malformedIpError != null) {
+            return malformedIpError
+        }
+        if (untrustedPublicError != null) {
+            return untrustedPublicError
+        }
+        return lastError
+    }
+
+    private fun mapUrlValidationError(err: Throwable): GatewayResult.Error = when (err) {
+        is MalformedIpAddressException -> GatewayResult.Error(
+            message = err.message ?: "地址格式有误，请检查是否多输或漏输了数字。",
+            errorCode = AuthRepository.ERROR_CODE_MALFORMED_IP,
+        )
+        is UntrustedCleartextPublicHostException -> GatewayResult.Error(
+            message = err.message ?: "安全提示：公网地址默认建议使用 HTTPS 加密连接。",
+            errorCode = AuthRepository.ERROR_CODE_UNTRUSTED_CLEARTEXT_HOST,
+            blockedHost = err.host,
+        )
+        else -> GatewayResult.Error(err.message ?: "网关地址未通过安全校验")
+    }
+
+    override suspend fun refreshOrRecoverSession(): GatewayResult<AuthSessionData> = refreshMutex.withLock {
+        val baseUrl = getGatewayBaseUrl()
+        if (baseUrl.isBlank()) {
+            _authState.value = AuthState(connectionState = ConnectionState.UNPAIRED)
+            return@withLock GatewayResult.Error("尚未配对网关")
+        }
+
+        when (val read = tokenVault.readTokens(useCache = false)) {
+            VaultReadResult.Empty -> {
+                _authState.value = AuthState(
+                    connectionState = ConnectionState.UNPAIRED,
+                    baseUrl = baseUrl,
+                    statusMessage = "请重新扫码或输入配对密钥",
+                )
+                return@withLock GatewayResult.Error("本地无有效凭证")
+            }
+            is VaultReadResult.TransientError -> {
+                // CRITICAL: Preserve ciphertext and signal KEYSTORE_RETRY rather than signing out!
+                _authState.value = _authState.value.copy(
+                    connectionState = ConnectionState.KEYSTORE_RETRY,
+                    baseUrl = baseUrl,
+                    statusMessage = read.message,
+                )
+                return@withLock GatewayResult.Error(read.message, errorCode = "keystore_transient_error")
+            }
+            is VaultReadResult.PermanentlyInvalidated -> {
+                _authState.value = AuthState(
+                    connectionState = ConnectionState.AUTH_EXPIRED,
+                    baseUrl = baseUrl,
+                    statusMessage = "系统安全密钥已重置，请重新扫码配对",
+                )
+                return@withLock GatewayResult.Error("系统密钥已永久失效，请重新配对", errorCode = "keystore_invalidated")
+            }
+            is VaultReadResult.Success -> {
+                val tokens = read.value
+                val deviceId = tokens.deviceId?.takeIf { it.isNotBlank() } ?: tokenVault.getOrCreateDeviceId()
+                val deviceName = resolveDeviceName()
+
+                _authState.value = _authState.value.copy(
+                    connectionState = ConnectionState.RECONNECTING,
+                    baseUrl = baseUrl,
+                    statusMessage = "正在静默续期会话...",
+                )
+
+                val result = when {
+                    !tokens.refreshToken.isNullOrBlank() -> {
+                        apiClient.refreshSession(
+                            baseUrl = baseUrl,
+                            request = RefreshTokenRequest(
+                                refreshToken = tokens.refreshToken,
+                                deviceId = deviceId,
+                                deviceName = deviceName,
+                            ),
+                            fallbackPairingToken = tokens.pairingToken,
+                        )
+                    }
+                    !tokens.pairingToken.isNullOrBlank() -> {
+                        apiClient.pair(
+                            baseUrl = baseUrl,
+                            pairingToken = tokens.pairingToken,
+                            request = PairRequest(
+                                deviceName = deviceName,
+                                deviceId = deviceId,
+                            ),
+                        )
+                    }
+                    else -> {
+                        _authState.value = _authState.value.copy(
+                            connectionState = ConnectionState.AUTH_EXPIRED,
+                            statusMessage = "登录已过期，请重新扫码配对",
+                        )
+                        return@withLock GatewayResult.Error("无可用续期凭证", httpCode = 401)
+                    }
+                }
+
+                return@withLock handleAuthSuccess(
+                    baseUrl = baseUrl,
+                    result = result,
+                    fallbackDeviceId = deviceId,
+                    deviceName = deviceName,
+                    v1FallbackPairingToken = tokens.pairingToken,
+                )
+            }
+        }
+    }
+
+    override suspend fun getActiveSessionToken(): String? {
+        val read = tokenVault.readTokens(useCache = true)
+        if (read is VaultReadResult.Success) {
+            val tokens = read.value
+            val nowSec = System.currentTimeMillis() / 1000.0
+            val expiresSoon = tokens.sessionExpiresAt > 0.0 && (tokens.sessionExpiresAt - nowSec) < 300.0
+            if (!tokens.sessionToken.isNullOrBlank() && !expiresSoon) {
+                return tokens.sessionToken
+            }
+            if (!tokens.refreshToken.isNullOrBlank() || !tokens.pairingToken.isNullOrBlank()) {
+                val refreshed = refreshOrRecoverSession()
+                if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
+                    return refreshed.data.sessionToken
+                }
+            }
+            return tokens.sessionToken?.takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    override suspend fun getGatewayBaseUrl(): String =
+        privacySettingsStore.currentSettings().gatewayBaseUrl.trim()
+
+    /**
+     * Seamless multi-endpoint roaming (e.g. Tailscale <-> LAN Wi-Fi):
+     * probes primary + persisted fallback URLs via fast `/health` and promotes the first reachable
+     * endpoint to active `gatewayBaseUrl` without interrupting pairing tokens.
+     */
+    override suspend fun probeAndSwitchHealthyEndpoint(): String? {
+        val settings = privacySettingsStore.currentSettings()
+        val primary = PrivateNetworkPolicy.normalizeBaseUrl(settings.gatewayBaseUrl)
+        val candidates = (listOf(primary) + settings.gatewayFallbackUrls)
+            .map { PrivateNetworkPolicy.normalizeBaseUrl(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (candidates.size <= 1) return primary.takeIf { it.isNotBlank() }
+
+        for (candidate in candidates) {
+            if (hostValidator.validateUrl(candidate).isFailure) continue
+            val probe = apiClient.fetchHealth(candidate, fastProbe = true)
+            if (probe is GatewayResult.Success) {
+                if (!candidate.equals(primary, ignoreCase = true)) {
+                    val remainingFallbacks = candidates.filterNot { it.equals(candidate, ignoreCase = true) }
+                    privacySettingsStore.update { current ->
+                        current.copy(
+                            gatewayBaseUrl = candidate,
+                            gatewayFallbackUrls = remainingFallbacks,
+                        )
+                    }
+                    _authState.value = _authState.value.copy(
+                        baseUrl = candidate,
+                        statusMessage = "已自动切换至更通畅的网络线路",
+                    )
+                }
+                serverCapabilityCache.setActiveServer(candidate)
+                return candidate
+            }
+        }
+        return null
+    }
+
+    override suspend fun listPairedDevices(): GatewayResult<List<PairedDeviceInfo>> {
+        val baseUrl = getGatewayBaseUrl()
+        val token = getActiveSessionToken()
+            ?: return GatewayResult.Error("尚未登录网关", httpCode = 401)
+        return apiClient.listPairedDevices(baseUrl, token)
+    }
+
+    override suspend fun revokeDevice(deviceId: String): GatewayResult<Boolean> {
+        val baseUrl = getGatewayBaseUrl()
+        val token = getActiveSessionToken()
+            ?: return GatewayResult.Error("尚未登录网关", httpCode = 401)
+        return apiClient.revokeDevice(baseUrl, token, deviceId)
+    }
+
+    override suspend fun signOut(revokeRefresh: Boolean): GatewayResult<Boolean> {
+        val baseUrl = getGatewayBaseUrl()
+        val token = (tokenVault.readTokens() as? VaultReadResult.Success)?.value?.sessionToken
+        val remoteRes = if (baseUrl.isNotBlank() && !token.isNullOrBlank()) {
+            apiClient.closeSession(baseUrl, token, revokeRefresh)
+        } else {
+            GatewayResult.Success(true)
+        }
+        tokenVault.clearAll()
+        serverCapabilityCache.resetForServer(baseUrl)
+        _authState.value = AuthState(
+            connectionState = ConnectionState.UNPAIRED,
+            baseUrl = baseUrl,
+            statusMessage = "已安全退出登录",
+        )
+        return remoteRes
+    }
+
+    override fun discoverLanGateways(): Flow<List<DiscoveredGateway>> =
+        lanMdnsDiscovery.discoverGateways()
+
+    private suspend fun restoreInitialAuthState() {
+        val settings = privacySettingsStore.currentSettings()
+        PrivateNetworkPolicy.setTrustedCleartextHosts(settings.trustedCleartextHosts)
+        val baseUrl = settings.gatewayBaseUrl.trim()
+        serverCapabilityCache.setActiveServer(baseUrl)
+        if (baseUrl.isBlank()) {
+            _authState.value = AuthState(connectionState = ConnectionState.UNPAIRED)
+            return
+        }
+
+        when (val read = tokenVault.readTokens(useCache = false)) {
+            VaultReadResult.Empty -> {
+                _authState.value = AuthState(
+                    connectionState = ConnectionState.UNPAIRED,
+                    baseUrl = baseUrl,
+                )
+            }
+            is VaultReadResult.TransientError -> {
+                _authState.value = AuthState(
+                    connectionState = ConnectionState.KEYSTORE_RETRY,
+                    baseUrl = baseUrl,
+                    statusMessage = read.message,
+                )
+            }
+            is VaultReadResult.PermanentlyInvalidated -> {
+                _authState.value = AuthState(
+                    connectionState = ConnectionState.AUTH_EXPIRED,
+                    baseUrl = baseUrl,
+                    statusMessage = "安全密钥已重置，请重新配对",
+                )
+            }
+            is VaultReadResult.Success -> {
+                val tokens = read.value
+                if (!tokens.hasAnyCredential) {
+                    _authState.value = AuthState(connectionState = ConnectionState.UNPAIRED, baseUrl = baseUrl)
+                } else {
+                    val isV2 = !tokens.refreshToken.isNullOrBlank()
+                    _authState.value = AuthState(
+                        connectionState = if (isV2) ConnectionState.CONNECTED_V2 else ConnectionState.CONNECTED_V1,
+                        baseUrl = baseUrl,
+                        deviceId = tokens.deviceId.orEmpty(),
+                        apiVersion = if (isV2) "2.0" else "1.0",
+                        statusMessage = "已恢复安全会话",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun handleAuthSuccess(
+        baseUrl: String,
+        result: GatewayResult<AuthSessionData>,
+        fallbackDeviceId: String,
+        deviceName: String,
+        v1FallbackPairingToken: String?,
+        fallbackUrls: List<String>? = null,
+    ): GatewayResult<AuthSessionData> {
+        return when (result) {
+            is GatewayResult.Error -> {
+                val nextConn = when {
+                    result.httpCode == 401 -> ConnectionState.AUTH_EXPIRED
+                    result.httpCode == 0 -> ConnectionState.OFFLINE
+                    else -> _authState.value.connectionState
+                }
+                _authState.value = _authState.value.copy(
+                    connectionState = nextConn,
+                    baseUrl = baseUrl,
+                    statusMessage = result.message,
+                )
+                result
+            }
+            is GatewayResult.Success -> {
+                val data = result.data
+                val resolvedDeviceId = data.deviceId?.takeIf { it.isNotBlank() } ?: fallbackDeviceId
+                val hasRefreshToken = !data.refreshToken.isNullOrBlank()
+                val isV2 = data.apiVersion.startsWith("2.") || hasRefreshToken
+
+                // Prefer 30-day rotating refreshToken; avoid long-term storage of master pairingToken on v2!
+                val tokensToStore = VaultTokens(
+                    sessionToken = data.sessionToken,
+                    refreshToken = data.refreshToken,
+                    pairingToken = if (hasRefreshToken) null else v1FallbackPairingToken,
+                    deviceId = resolvedDeviceId,
+                    sessionExpiresAt = data.sessionExpiresAt,
+                    refreshExpiresAt = data.refreshExpiresAt ?: 0.0,
+                )
+                tokenVault.saveTokens(tokensToStore)
+
+                privacySettingsStore.update { current ->
+                    val mergedFallbacks = if (fallbackUrls != null) {
+                        fallbackUrls
+                            .map { PrivateNetworkPolicy.normalizeBaseUrl(it) }
+                            .filter { it.isNotBlank() && !it.equals(baseUrl, ignoreCase = true) }
+                            .distinct()
+                    } else {
+                        current.gatewayFallbackUrls
+                            .filterNot { it.equals(baseUrl, ignoreCase = true) }
+                    }
+                    current.copy(
+                        gatewayBaseUrl = baseUrl,
+                        gatewayFallbackUrls = mergedFallbacks,
+                        deviceName = current.deviceName.ifBlank { deviceName },
+                        customRoleAlias = current.customRoleAlias.ifBlank { data.roleName.orEmpty() },
+                    )
+                }
+
+                _authState.value = AuthState(
+                    connectionState = if (isV2) ConnectionState.CONNECTED_V2 else ConnectionState.CONNECTED_V1,
+                    baseUrl = baseUrl,
+                    userId = data.userId,
+                    deviceId = resolvedDeviceId,
+                    apiVersion = if (isV2) data.apiVersion.ifBlank { "2.0" } else "1.0",
+                    statusMessage = if (isV2) "已连接陪伴小屋（实时模式）" else "已连接陪伴小屋（兼容模式）",
+                )
+
+                // Fire-and-forget post-pair room/tunnel warmup (`POST /room/prepare`)
+                if (data.sessionToken.isNotBlank()) {
+                    scope.launch {
+                        runCatching { apiClient.prepareRooms(baseUrl, data.sessionToken) }
+                    }
+                }
+                result
+            }
+        }
+    }
+
+    private suspend fun resolveDeviceName(): String {
+        val custom = privacySettingsStore.currentSettings().deviceName.trim()
+        if (custom.isNotBlank()) return custom
+        val brand = runCatching { Build.MANUFACTURER.orEmpty() }.getOrDefault("")
+        val model = runCatching { Build.MODEL.orEmpty() }.getOrDefault("Android")
+        return listOf(brand, model).filter { it.isNotBlank() }.distinct().joinToString(" ").take(48)
+            .ifBlank { "Android 设备" }
+    }
+}

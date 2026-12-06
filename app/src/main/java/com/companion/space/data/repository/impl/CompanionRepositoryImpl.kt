@@ -1,0 +1,563 @@
+package com.companion.space.data.repository.impl
+
+import android.content.Context
+import com.companion.space.core.activity.NowPlayingListenerService
+import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.discovery.NetworkReconnectMonitor
+import com.companion.space.core.model.CompanionPresence
+import com.companion.space.core.model.GatewayResult
+import com.companion.space.core.model.GatewayStatusData
+import com.companion.space.core.model.HapticEmotion
+import com.companion.space.core.model.HapticFeedbackEngine
+import com.companion.space.core.model.HandoffOffer
+import com.companion.space.core.model.MapSceneState
+import com.companion.space.core.model.NowPlayingInfo
+import com.companion.space.core.network.CompanionAvatarSyncer
+import com.companion.space.core.network.CompanionEventsSocket
+import com.companion.space.core.network.CompanionPushEvent
+import com.companion.space.core.network.GatewayApiClient
+import com.companion.space.core.network.IoHostValidator
+import com.companion.space.core.network.SafeWebViewProxyHelper
+import com.companion.space.core.preferences.MapFeatureGate
+import com.companion.space.core.preferences.MapFeatureMode
+import com.companion.space.core.preferences.ServerCapabilities
+import com.companion.space.core.preferences.ServerCapabilityCache
+import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.CompanionRepository
+import com.companion.space.widget.WidgetStateStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class CompanionRepositoryImpl @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val authRepository: AuthRepository,
+    private val privacySettingsStore: PrivacySettingsStore,
+    private val apiClient: GatewayApiClient,
+    private val eventsSocket: CompanionEventsSocket,
+    private val hostValidator: IoHostValidator,
+    private val networkReconnectMonitor: NetworkReconnectMonitor,
+    private val hapticFeedbackEngine: HapticFeedbackEngine,
+    private val avatarSyncer: CompanionAvatarSyncer,
+    private val okHttpClient: OkHttpClient,
+    private val serverCapabilityCache: ServerCapabilityCache,
+    private val mapFeatureGate: MapFeatureGate,
+) : CompanionRepository {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _presence = MutableStateFlow(
+        CompanionPresence(avatarUrl = avatarSyncer.getExistingCachedAvatarPath()),
+    )
+    override val presence: StateFlow<CompanionPresence> = _presence.asStateFlow()
+
+    private val _gatewayStatus = MutableStateFlow<GatewayStatusData?>(null)
+    override val gatewayStatus: StateFlow<GatewayStatusData?> = _gatewayStatus.asStateFlow()
+
+    override val serverCapabilities: StateFlow<ServerCapabilities> =
+        serverCapabilityCache.activeCapabilities
+
+    override val serverMapAvailable: StateFlow<Boolean> =
+        mapFeatureGate.serverMapAvailable
+
+    override val mapFeatureMode: StateFlow<MapFeatureMode> =
+        mapFeatureGate.mapFeatureMode
+
+    override val effectiveMapEnabled: StateFlow<Boolean> =
+        mapFeatureGate.effectiveMapEnabled
+
+    override val isMapExperienceEnabled: StateFlow<Boolean>
+        get() = effectiveMapEnabled
+
+    private val _mapSceneState = MutableStateFlow<MapSceneState?>(null)
+    override val mapSceneState: StateFlow<MapSceneState?> = _mapSceneState.asStateFlow()
+
+    private val _mapLiveEvents = MutableSharedFlow<CompanionPushEvent>(extraBufferCapacity = 32)
+    override val mapLiveEvents: Flow<CompanionPushEvent> = _mapLiveEvents.asSharedFlow()
+
+    private val _handoffOffer = MutableStateFlow<HandoffOffer?>(null)
+    override val handoffOffer: StateFlow<HandoffOffer?> = _handoffOffer.asStateFlow()
+
+    override val nowPlaying: StateFlow<NowPlayingInfo?> = NowPlayingListenerService.nowPlaying
+
+    private var eventCollectorJob: Job? = null
+    private var networkCollectorJob: Job? = null
+    private var mapRefreshJob: Job? = null
+
+    override suspend fun refreshAll(): GatewayResult<CompanionPresence> {
+        var baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) {
+            return GatewayResult.Error("尚未配置电脑端连接地址")
+        }
+        serverCapabilityCache.setActiveServer(baseUrl)
+
+        var statusRes = withAutoAuthRetry(baseUrl) { token ->
+            apiClient.fetchStatus(baseUrl, token)
+        }
+        if (statusRes is GatewayResult.Error && statusRes.httpCode == 0) {
+            val switched = authRepository.probeAndSwitchHealthyEndpoint()
+            if (!switched.isNullOrBlank() && switched != baseUrl) {
+                baseUrl = switched
+                serverCapabilityCache.setActiveServer(baseUrl)
+                eventsSocket.start(baseUrl) { authRepository.getActiveSessionToken() }
+                statusRes = withAutoAuthRetry(baseUrl) { token ->
+                    apiClient.fetchStatus(baseUrl, token)
+                }
+            }
+        }
+        if (statusRes is GatewayResult.Success) {
+            _gatewayStatus.value = statusRes.data
+            serverCapabilityCache.updateFromStatus(baseUrl, statusRes.data)
+        }
+
+        val presenceRes = withAutoAuthRetry(baseUrl) { token ->
+            apiClient.fetchCompanionPresence(
+                baseUrl = baseUrl,
+                sessionToken = token,
+                cachedStatus = (statusRes as? GatewayResult.Success)?.data,
+            )
+        }
+        if (statusRes !is GatewayResult.Success && presenceRes is GatewayResult.Success) {
+            serverCapabilityCache.markMapAvailability(baseUrl, presenceRes.data.mapAvailable)
+        }
+
+        // Strict map gate: when `!effectiveMapEnabled` (PURE_COMPANION, or AUTO with serverMapAvailable=false),
+        // emit ZERO `/map/api/{scene,bootstrap,state}` calls!
+        val mapEnabledNow = mapFeatureGate.currentEffectiveMapEnabled(baseUrl)
+        val sceneRes = if (mapEnabledNow) {
+            runCatching {
+                withAutoAuthRetry(baseUrl) { token ->
+                    apiClient.fetchMapScene(baseUrl, token)
+                }
+            }.getOrNull()
+        } else {
+            _mapSceneState.value = null
+            null
+        }
+        val fetchedScene = (sceneRes as? GatewayResult.Success)?.data
+        if (fetchedScene != null) {
+            _mapSceneState.value = fetchedScene
+        }
+
+        if (presenceRes is GatewayResult.Success) {
+            val enriched = enrichPresenceWithMapScene(presenceRes.data, fetchedScene)
+            val resolved = normalizePresence(baseUrl, enriched).copy(mapAvailable = mapEnabledNow)
+            _presence.value = resolved
+            WidgetStateStore.updateFromPresence(context, resolved)
+            return GatewayResult.Success(resolved)
+        }
+        if (fetchedScene != null) {
+            val fallbackPresence = enrichPresenceWithMapScene(_presence.value, fetchedScene)
+            val resolved = normalizePresence(baseUrl, fallbackPresence).copy(mapAvailable = mapEnabledNow)
+            _presence.value = resolved
+            WidgetStateStore.updateFromPresence(context, resolved)
+            return GatewayResult.Success(resolved)
+        }
+        return presenceRes
+    }
+
+    override suspend fun updateRoleAlias(alias: String): GatewayResult<String> {
+        val clean = alias.trim()
+        if (clean.isEmpty()) return GatewayResult.Error("称呼不能为空")
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接网关")
+
+        val res = withAutoAuthRetry(baseUrl) { token ->
+            apiClient.updatePersona(baseUrl, token, clean)
+        }
+        if (res is GatewayResult.Success) {
+            privacySettingsStore.update { it.copy(customRoleAlias = res.data) }
+            val updated = _presence.value.copy(roleName = res.data)
+            _presence.value = updated
+            WidgetStateStore.updateFromPresence(context, updated)
+        }
+        return res
+    }
+
+    override fun startRealtimePush() {
+        networkReconnectMonitor.startMonitoring()
+
+        if (eventCollectorJob?.isActive != true) {
+            eventCollectorJob = scope.launch {
+                eventsSocket.events.collect { event ->
+                    val baseUrl = authRepository.getGatewayBaseUrl()
+                    when (event) {
+                        is CompanionPushEvent.PresenceUpdate -> {
+                            val resolved = normalizePresence(baseUrl, event.presence)
+                            _presence.value = resolved
+                            WidgetStateStore.updateFromPresence(context, resolved)
+                        }
+                        is CompanionPushEvent.HandoffOfferReceived -> {
+                            _handoffOffer.value = event.offer
+                            hapticFeedbackEngine.perform(HapticEmotion.GENTLE_ALERT)
+                        }
+                        is CompanionPushEvent.LocationEnriched -> {
+                            _gatewayStatus.value = _gatewayStatus.value?.copy(location = event.snapshot)
+                        }
+                        is CompanionPushEvent.RoomCoBuildDelta -> {
+                            _mapLiveEvents.tryEmit(event)
+                            val delta = event.delta
+                            if (!delta.actor.equals("user", ignoreCase = true)) {
+                                hapticFeedbackEngine.perform(HapticEmotion.COMPANION_REPLY)
+                            }
+                            val summaryQuote = delta.narration.ifBlank {
+                                delta.diffSummary.firstOrNull().orEmpty()
+                            }
+                            WidgetStateStore.updateFromMapActivity(
+                                context = context,
+                                roomName = delta.roomName,
+                                activityHint = if (summaryQuote.isNotBlank()) "布置房间" else "",
+                                shortQuote = summaryQuote,
+                            )
+                            scheduleMapSceneRefresh()
+                        }
+                        is CompanionPushEvent.RoomProposalCreated -> {
+                            _mapLiveEvents.tryEmit(event)
+                            val prop = event.proposal
+                            if (!prop.actor.equals("user", ignoreCase = true)) {
+                                hapticFeedbackEngine.perform(HapticEmotion.GENTLE_ALERT)
+                            }
+                            val quote = prop.narration.ifBlank { prop.summary }
+                            if (quote.isNotBlank()) {
+                                WidgetStateStore.updateFromMapActivity(
+                                    context = context,
+                                    activityHint = "发来房间改造提案",
+                                    shortQuote = quote,
+                                )
+                            }
+                            scheduleMapSceneRefresh()
+                        }
+                        is CompanionPushEvent.RoomProposalDecided -> {
+                            _mapLiveEvents.tryEmit(event)
+                            if (event.decision.decision.equals("approved", ignoreCase = true) ||
+                                event.decision.status.equals("approved", ignoreCase = true)
+                            ) {
+                                scheduleMapSceneRefresh()
+                            }
+                        }
+                        is CompanionPushEvent.IndoorLayoutUpdated -> {
+                            _mapLiveEvents.tryEmit(event)
+                            scheduleMapSceneRefresh()
+                        }
+                        is CompanionPushEvent.PhotoPinned -> {
+                            _mapLiveEvents.tryEmit(event)
+                            hapticFeedbackEngine.perform(HapticEmotion.COMPANION_REPLY)
+                            val pin = event.pin
+                            val quote = pin.caption.ifBlank { pin.title }
+                            WidgetStateStore.updateFromMapActivity(
+                                context = context,
+                                activityHint = "贴了一张新照片",
+                                shortQuote = quote,
+                            )
+                            scheduleMapSceneRefresh()
+                        }
+                        is CompanionPushEvent.MemoryAdded -> {
+                            _mapLiveEvents.tryEmit(event)
+                            val mem = event.memory
+                            val quote = mem.title.ifBlank { mem.content }
+                            WidgetStateStore.updateFromMapActivity(
+                                context = context,
+                                activityHint = "封存了新记忆胶囊",
+                                shortQuote = quote,
+                            )
+                            scheduleMapSceneRefresh()
+                        }
+                        is CompanionPushEvent.Hello -> Unit
+                    }
+                }
+            }
+        }
+
+        if (networkCollectorJob?.isActive != true) {
+            networkCollectorJob = scope.launch {
+                networkReconnectMonitor.transitions.collect { transition ->
+                    if (transition.isOnline) {
+                        val healthy = authRepository.probeAndSwitchHealthyEndpoint()
+                        if (!healthy.isNullOrBlank()) {
+                            eventsSocket.start(healthy) { authRepository.getActiveSessionToken() }
+                        } else {
+                            eventsSocket.triggerReconnectNow()
+                        }
+                        refreshAll()
+                    }
+                }
+            }
+        }
+
+        scope.launch {
+            val baseUrl = authRepository.getGatewayBaseUrl()
+            if (baseUrl.isNotBlank()) {
+                eventsSocket.start(baseUrl) {
+                    authRepository.getActiveSessionToken()
+                }
+                // Immediately hydrate live status, presence & map scene on foreground start!
+                runCatching { refreshAll() }
+            }
+        }
+    }
+
+    override fun stopRealtimePush() {
+        eventsSocket.stop()
+        eventCollectorJob?.cancel()
+        eventCollectorJob = null
+        networkCollectorJob?.cancel()
+        networkCollectorJob = null
+        mapRefreshJob?.cancel()
+        mapRefreshJob = null
+    }
+
+    /**
+     * Coalesces back-to-back map/co-build socket pushes (e.g. `room_cobuild_delta` +
+     * `indoor_layout_updated`) into one clean `/map/api/scene` + `/bootstrap` + `/state` sync
+     * and Glance widget refresh.
+     */
+    private fun scheduleMapSceneRefresh() {
+        if (!effectiveMapEnabled.value) return
+        mapRefreshJob?.cancel()
+        mapRefreshJob = scope.launch {
+            delay(MAP_EVENT_REFRESH_DEBOUNCE_MS)
+            if (mapFeatureGate.currentEffectiveMapEnabled()) {
+                runCatching { fetchMapScene() }
+            }
+        }
+    }
+
+    companion object {
+        private const val MAP_EVENT_REFRESH_DEBOUNCE_MS = 180L
+    }
+
+    override fun dismissHandoff() {
+        _handoffOffer.value = null
+    }
+
+    override suspend fun fetchMapScene(): GatewayResult<MapSceneState> {
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接网关")
+        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) {
+            _mapSceneState.value = null
+            return GatewayResult.Error("当前为纯陪伴模式，已跳过地图同步", errorCode = "map_disabled")
+        }
+        val res = withAutoAuthRetry(baseUrl) { token ->
+            apiClient.fetchMapScene(baseUrl, token)
+        }
+        if (res is GatewayResult.Success) {
+            _mapSceneState.value = res.data
+            val enriched = enrichPresenceWithMapScene(_presence.value, res.data)
+            if (enriched != _presence.value) {
+                _presence.value = enriched
+                WidgetStateStore.updateFromPresence(context, enriched)
+            }
+        }
+        return res
+    }
+
+    override suspend fun sendSceneChat(message: String): GatewayResult<String> {
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接网关")
+        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) {
+            return GatewayResult.Error("当前为纯陪伴模式，场景对话未开启", errorCode = "map_disabled")
+        }
+        val res = withAutoAuthRetry(baseUrl) { token ->
+            apiClient.sendMapSceneChat(baseUrl, token, message)
+        }
+        if (res is GatewayResult.Success) {
+            hapticFeedbackEngine.perform(HapticEmotion.COMPANION_REPLY)
+        }
+        return res
+    }
+
+    override suspend fun triggerSceneAction(action: String): GatewayResult<MapSceneState> =
+        triggerSceneAction(action, roomId = null, placeId = null)
+
+    override suspend fun triggerSceneAction(
+        action: String,
+        roomId: String?,
+        placeId: String?,
+    ): GatewayResult<MapSceneState> {
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接网关")
+        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) {
+            return GatewayResult.Error("当前为纯陪伴模式，地图互动未开启", errorCode = "map_disabled")
+        }
+        val res = withAutoAuthRetry(baseUrl) { token ->
+            apiClient.triggerMapPresenceAction(baseUrl, token, action, roomId = roomId, placeId = placeId)
+        }
+        if (res is GatewayResult.Success) {
+            val prev = _mapSceneState.value
+            val merged = if (prev != null) {
+                res.data.copy(
+                    indoorSpaces = res.data.indoorSpaces.ifEmpty { prev.indoorSpaces },
+                    backdropImageUrl = res.data.backdropImageUrl.ifBlank { prev.backdropImageUrl },
+                    worldMapImageUrl = res.data.worldMapImageUrl.ifBlank { prev.worldMapImageUrl },
+                    virtualNodes = res.data.virtualNodes.ifEmpty { prev.virtualNodes },
+                    virtualRoutes = res.data.virtualRoutes.ifEmpty { prev.virtualRoutes },
+                )
+            } else {
+                res.data
+            }
+            _mapSceneState.value = merged
+            val enriched = enrichPresenceWithMapScene(_presence.value, merged)
+            if (enriched != _presence.value) {
+                _presence.value = enriched
+                WidgetStateStore.updateFromPresence(context, enriched)
+            }
+            return GatewayResult.Success(merged)
+        }
+        return res
+    }
+
+    private fun enrichPresenceWithMapScene(
+        raw: CompanionPresence,
+        scene: MapSceneState?,
+    ): CompanionPresence {
+        if (scene == null) return raw
+        val resolvedWeather = if (raw.weather.label.isBlank() && scene.weatherLabel.isNotBlank()) {
+            raw.weather.copy(
+                label = scene.weatherLabel,
+                temperatureC = raw.weather.temperatureC ?: scene.weatherTempC,
+            )
+        } else if (raw.weather.temperatureC == null && scene.weatherTempC != null) {
+            raw.weather.copy(temperatureC = scene.weatherTempC)
+        } else {
+            raw.weather
+        }
+        val resolvedWorldMode = raw.worldMode.ifBlank { scene.worldMode }
+        return raw.copy(
+            localCity = raw.localCity.ifBlank { scene.city },
+            companionCoords = raw.companionCoords ?: scene.companionCoords,
+            distanceKm = raw.distanceKm ?: scene.distanceKm,
+            weather = resolvedWeather,
+            room = scene.roomName.ifBlank { raw.room },
+            placeName = scene.placeName.ifBlank { raw.placeName },
+            worldMode = resolvedWorldMode,
+            worldName = raw.worldName.ifBlank { scene.worldName },
+            shortQuote = raw.shortQuote.ifBlank { scene.narrative },
+            localTimeDisplay = raw.localTimeDisplay.ifBlank { scene.timeLabel },
+            moodLabel = raw.moodLabel.ifBlank { scene.characterMood },
+            mapAvailable = true,
+        )
+    }
+
+    override suspend fun buildAuthenticatedMapUrl(): String? =
+        buildAuthenticatedMapUrl(isDarkTheme = false)
+
+    override suspend fun buildAuthenticatedMapUrl(isDarkTheme: Boolean): String? {
+        val baseUrl = authRepository.getGatewayBaseUrl().trimEnd('/')
+        if (baseUrl.isBlank()) return null
+        val token = authRepository.getActiveSessionToken() ?: return null
+        val encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+        val candidate = SafeWebViewProxyHelper.buildEmbeddedMapUrl(
+            baseUrl = baseUrl,
+            encodedToken = encodedToken,
+            isDarkTheme = isDarkTheme,
+        )
+        return hostValidator.validateUrl(candidate).getOrNull()
+    }
+
+    override suspend fun primeMapSessionCookies(): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val baseUrl = authRepository.getGatewayBaseUrl().trimEnd('/')
+        if (baseUrl.isBlank()) return@withContext emptyList()
+        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) return@withContext emptyList()
+        val token = authRepository.getActiveSessionToken()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return@withContext emptyList()
+        val encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+        val probeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$baseUrl/map/?token=$encodedToken")
+        if (hostValidator.validateUrl(probeUrl).isFailure) return@withContext emptyList()
+
+        val result = mutableListOf<Pair<String, String>>()
+        val request = Request.Builder()
+            .url(probeUrl)
+            .header("Authorization", "Bearer $token")
+            .header("X-Companion-Mobile-Token", token)
+            .head()
+            .build()
+        val receivedCookies = runCatching {
+            okHttpClient.newCall(request).execute().use { resp ->
+                if (resp.code == 405) {
+                    // Fallback to lightweight /map/health GET if HEAD is not allowed
+                    val fallbackReq = Request.Builder()
+                        .url("$baseUrl/map/health")
+                        .header("Authorization", "Bearer $token")
+                        .header("X-Companion-Mobile-Token", token)
+                        .get()
+                        .build()
+                    okHttpClient.newCall(fallbackReq).execute().use { fb ->
+                        fb.headers("Set-Cookie")
+                    }
+                } else {
+                    resp.headers("Set-Cookie")
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        receivedCookies.forEach { cookieHeader ->
+            if (cookieHeader.isNotBlank()) {
+                result += baseUrl to cookieHeader
+            }
+        }
+        if (result.isEmpty()) {
+            val secureFlag = if (baseUrl.startsWith("https://", ignoreCase = true)) "; Secure" else ""
+            result += "$baseUrl/map/" to "companion_map_token=$encodedToken; Path=/map; SameSite=Lax$secureFlag"
+        }
+        result
+    }
+
+    override suspend fun validateRoomUrlOnIo(url: String): Result<String> =
+        hostValidator.validateUrl(url)
+
+    private suspend fun normalizePresence(baseUrl: String, raw: CompanionPresence): CompanionPresence {
+        val settings = privacySettingsStore.currentSettings()
+        val token = runCatching { authRepository.getActiveSessionToken() }.getOrNull()
+        val syncedAvatar = runCatching {
+            avatarSyncer.syncAndCacheAvatar(
+                baseUrl = baseUrl,
+                bearerToken = token,
+                rawAvatarUrl = raw.avatarUrl,
+            )
+        }.getOrElse {
+            CompanionAvatarSyncer.resolveAvatarUrl(baseUrl, raw.avatarUrl)
+                .ifBlank { avatarSyncer.getExistingCachedAvatarPath() }
+        }
+        val resolvedRole = raw.roleName.ifBlank {
+            settings.customRoleAlias.ifBlank { "伙伴" }
+        }
+        return raw.copy(
+            roleName = resolvedRole,
+            avatarUrl = syncedAvatar,
+        )
+    }
+
+    private suspend fun <T> withAutoAuthRetry(
+        baseUrl: String,
+        call: suspend (token: String) -> GatewayResult<T>,
+    ): GatewayResult<T> {
+        val token = authRepository.getActiveSessionToken()
+            ?: return GatewayResult.Error("尚未登录网关，请先配对", httpCode = 401)
+        val first = call(token)
+        if (first is GatewayResult.Error && first.httpCode == 401) {
+            val refreshed = authRepository.refreshOrRecoverSession()
+            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
+                return call(refreshed.data.sessionToken)
+            }
+        }
+        return first
+    }
+}

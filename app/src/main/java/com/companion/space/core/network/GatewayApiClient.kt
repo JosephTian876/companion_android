@@ -1,0 +1,2274 @@
+package com.companion.space.core.network
+
+import com.companion.space.core.model.AuthSessionData
+import com.companion.space.core.model.CompanionPresence
+import com.companion.space.core.model.DeviceActivityRequest
+import com.companion.space.core.model.DeviceActivitySnapshot
+import com.companion.space.core.model.DeviceStatusRequest
+import com.companion.space.core.model.DeviceStatusSnapshot
+import com.companion.space.core.model.GameRoomCreateRequest
+import com.companion.space.core.model.GatewayHealthData
+import com.companion.space.core.model.GatewayResult
+import com.companion.space.core.model.GatewayStatusData
+import com.companion.space.core.model.GeoPoint
+import com.companion.space.core.model.IndoorDoorwaySpec
+import com.companion.space.core.model.IndoorFloorLayout
+import com.companion.space.core.model.IndoorFurnitureItem
+import com.companion.space.core.model.IndoorLightingSpec
+import com.companion.space.core.model.IndoorRoomLayout
+import com.companion.space.core.model.IndoorSpaceLayout
+import com.companion.space.core.model.IndoorVoxelLayer
+import com.companion.space.core.model.IndoorWindowSpec
+import com.companion.space.core.model.LifeSignalBatchRequest
+import com.companion.space.core.model.LifeSignalPushResponse
+import com.companion.space.core.model.LocationSnapshot
+import com.companion.space.core.model.LocationUploadRequest
+import com.companion.space.core.model.MapSceneState
+import com.companion.space.core.model.VirtualWorldNode
+import com.companion.space.core.model.VirtualWorldRoute
+import com.companion.space.core.model.MomentUploadRequest
+import com.companion.space.core.model.MomentUploadResult
+import com.companion.space.core.model.PairRequest
+import com.companion.space.core.model.PairedDeviceInfo
+import com.companion.space.core.model.QrRedeemRequest
+import com.companion.space.core.model.RefreshTokenRequest
+import com.companion.space.core.model.RoomCreateRequest
+import com.companion.space.core.model.RoomCreateResult
+import com.companion.space.core.model.RoomInviteRequest
+import com.companion.space.core.model.RoomInviteResult
+import com.companion.space.core.model.RoomJoinRequest
+import com.companion.space.core.model.RoomPrepareResult
+import com.companion.space.core.model.ScreenHeartbeatRequest
+import com.companion.space.core.model.TelemetryUploadRequest
+import com.companion.space.core.model.TravelEventResponse
+import com.companion.space.core.model.TravelEventUploadRequest
+import com.companion.space.core.model.TripPlan
+import com.companion.space.core.preferences.ServerCapabilityCache
+import com.companion.space.core.security.PrivateNetworkPolicy
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.math.round
+
+@Serializable
+data class PersonaInfo(
+    val roleName: String = "伙伴",
+    val source: String = "",
+)
+
+/**
+ * Singleton OkHttp3 + Kotlinx Serialization client implementing ALL v1 + v2 Reality Mobile Gateway
+ * routes with deterministic v1 graceful fallbacks.
+ */
+@Singleton
+class GatewayApiClient(
+    private val okHttpClient: OkHttpClient,
+    private val json: Json,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val capabilityCache: ServerCapabilityCache? = null,
+) {
+
+    @Inject
+    constructor(
+        okHttpClient: OkHttpClient,
+        json: Json,
+        capabilityCache: ServerCapabilityCache,
+    ) : this(okHttpClient, json, Dispatchers.IO, capabilityCache)
+
+    constructor(
+        okHttpClient: OkHttpClient,
+        json: Json,
+    ) : this(okHttpClient, json, Dispatchers.IO, null)
+
+    /**
+     * Dedicated 90-second read-timeout OkHttp client sharing connection pool & dispatcher
+     * with the singleton client for long-running cold-start, upload, & LLM endpoints
+     * (`/room/create`, `/game/room/create`, `/room/invite`, `/room/join`, `/map/api/scene/chat`,
+     * `/api/novels/import`).
+     */
+    internal val longRequestClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .readTimeout(LONG_REQUEST_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Backwards-compatible alias for [longRequestClient]. */
+    internal val roomCreationClient: OkHttpClient
+        get() = longRequestClient
+
+    internal val fastProbeClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(4L, TimeUnit.SECONDS)
+            .readTimeout(5L, TimeUnit.SECONDS)
+            .build()
+    }
+
+    // region Health & Auth
+
+    suspend fun fetchHealth(
+        baseUrl: String,
+        fastProbe: Boolean = false,
+    ): GatewayResult<GatewayHealthData> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/health",
+            method = "GET",
+            authToken = null,
+            bodyJson = null,
+            clientOverride = if (fastProbe) fastProbeClient else okHttpClient,
+        )
+        val decoded = raw.decodeEnvelopeData(GatewayHealthData.serializer())
+        if (decoded is GatewayResult.Success) {
+            capabilityCache?.updateFromHealth(baseUrl, decoded.data)
+        }
+        return decoded
+    }
+
+    suspend fun pair(
+        baseUrl: String,
+        pairingToken: String,
+        request: PairRequest,
+        preferAuthAlias: Boolean = false,
+    ): GatewayResult<AuthSessionData> {
+        val body = json.encodeToString(request)
+        if (preferAuthAlias) {
+            val v2Attempt = executeJson(
+                baseUrl = baseUrl,
+                path = "/auth/pair",
+                method = "POST",
+                authToken = pairingToken,
+                bodyJson = body,
+            )
+            if (v2Attempt is RawResponse.Http && v2Attempt.code !in setOf(404, 405)) {
+                return v2Attempt.decodeEnvelopeData(AuthSessionData.serializer())
+            }
+            if (v2Attempt is RawResponse.Failure) {
+                return v2Attempt.toError()
+            }
+        }
+        val primary = executeJson(
+            baseUrl = baseUrl,
+            path = "/pair",
+            method = "POST",
+            authToken = pairingToken,
+            bodyJson = body,
+        )
+        return primary.decodeEnvelopeData(AuthSessionData.serializer())
+    }
+
+    suspend fun redeemQr(
+        baseUrl: String,
+        request: QrRedeemRequest,
+    ): GatewayResult<AuthSessionData> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/auth/qr-redeem",
+            method = "POST",
+            authToken = null,
+            bodyJson = json.encodeToString(request),
+        )
+        if (raw is RawResponse.Http && raw.code in setOf(404, 405)) {
+            capabilityCache?.markQrPairingUnsupported(baseUrl)
+        }
+        val decoded = raw.decodeEnvelopeData(AuthSessionData.serializer())
+        if (decoded is GatewayResult.Success) {
+            capabilityCache?.markQrPairingSupported(baseUrl)
+        }
+        return decoded
+    }
+
+    /**
+     * Calls v2 `POST /auth/refresh`.
+     * When connected to a v1 gateway returning 404/405 and [fallbackPairingToken] is available,
+     * automatically falls back to `POST /pair`.
+     */
+    suspend fun refreshSession(
+        baseUrl: String,
+        request: RefreshTokenRequest,
+        fallbackPairingToken: String? = null,
+        fallbackUserId: String = "",
+    ): GatewayResult<AuthSessionData> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/auth/refresh",
+            method = "POST",
+            authToken = null,
+            bodyJson = json.encodeToString(request),
+        )
+        if (raw is RawResponse.Http && raw.code in setOf(404, 405) && !fallbackPairingToken.isNullOrBlank()) {
+            return pair(
+                baseUrl = baseUrl,
+                pairingToken = fallbackPairingToken,
+                request = PairRequest(
+                    deviceName = request.deviceName.ifBlank { "Android" },
+                    deviceId = request.deviceId,
+                    userId = fallbackUserId,
+                ),
+                preferAuthAlias = false,
+            )
+        }
+        return raw.decodeEnvelopeData(AuthSessionData.serializer())
+    }
+
+    suspend fun listPairedDevices(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<List<PairedDeviceInfo>> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/auth/devices",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                if (raw.code in setOf(404, 405)) {
+                    return GatewayResult.Success(emptyList())
+                }
+                val root = raw.parseJsonObjectOrError()
+                    ?: return raw.toHttpError("设备列表响应格式异常")
+                if (!raw.isEnvelopeOk(root)) {
+                    return raw.toEnvelopeError(root)
+                }
+                val dataElem = root["data"]
+                val listElem: JsonArray? = when (dataElem) {
+                    is JsonArray -> dataElem
+                    is JsonObject -> dataElem["devices"] as? JsonArray
+                    else -> root["devices"] as? JsonArray
+                }
+                val devices = listElem?.mapNotNull { elem ->
+                    runCatching { json.decodeFromJsonElement(PairedDeviceInfo.serializer(), elem) }.getOrNull()
+                }.orEmpty()
+                GatewayResult.Success(devices)
+            }
+        }
+    }
+
+    suspend fun revokeDevice(
+        baseUrl: String,
+        sessionToken: String,
+        deviceId: String,
+    ): GatewayResult<Boolean> {
+        val payload = buildJsonObject { put("device_id", deviceId) }.toString()
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/auth/revoke",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = payload,
+        )
+        return raw.decodeOkBoolean()
+    }
+
+    suspend fun closeSession(
+        baseUrl: String,
+        sessionToken: String,
+        revokeRefresh: Boolean = true,
+    ): GatewayResult<Boolean> {
+        val payload = buildJsonObject { put("revoke_refresh", revokeRefresh) }.toString()
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/session/close",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = payload,
+        )
+        return raw.decodeOkBoolean()
+    }
+
+    // endregion
+
+    // region Status, Persona & Presence
+
+    suspend fun fetchStatus(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<GatewayStatusData> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/status",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        val decoded = raw.decodeEnvelopeData(GatewayStatusData.serializer())
+        if (decoded is GatewayResult.Success) {
+            capabilityCache?.updateFromStatus(baseUrl, decoded.data)
+        }
+        return decoded
+    }
+
+    suspend fun fetchPersona(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<PersonaInfo> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/persona",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                val root = raw.parseJsonObjectOrError()
+                    ?: return raw.toHttpError("角色资料响应格式异常")
+                if (!raw.isEnvelopeOk(root)) {
+                    return raw.toEnvelopeError(root)
+                }
+                val dataObj = root["data"] as? JsonObject
+                val name = firstNonBlank(
+                    root.stringField("bot_name"),
+                    root.stringField("role_name"),
+                    dataObj?.stringField("bot_name"),
+                    dataObj?.stringField("role_name"),
+                ) ?: "伙伴"
+                val source = firstNonBlank(
+                    root.stringField("source"),
+                    dataObj?.stringField("source"),
+                ).orEmpty()
+                GatewayResult.Success(PersonaInfo(roleName = name, source = source))
+            }
+        }
+    }
+
+    suspend fun updatePersona(
+        baseUrl: String,
+        sessionToken: String,
+        alias: String,
+    ): GatewayResult<String> {
+        val cleanAlias = alias.trim()
+        val payload = buildJsonObject { put("bot_name", cleanAlias) }.toString()
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/persona",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = payload,
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                val root = raw.parseJsonObjectOrError()
+                    ?: return raw.toHttpError("更新称呼响应格式异常")
+                if (!raw.isEnvelopeOk(root)) {
+                    return raw.toEnvelopeError(root)
+                }
+                val dataObj = root["data"] as? JsonObject
+                val saved = firstNonBlank(
+                    root.stringField("bot_name"),
+                    root.stringField("role_name"),
+                    dataObj?.stringField("bot_name"),
+                    dataObj?.stringField("role_name"),
+                    cleanAlias,
+                ) ?: cleanAlias
+                GatewayResult.Success(saved)
+            }
+        }
+    }
+
+    /**
+     * Fetches rich v2 `GET /companion/presence`.
+     * Automatically synthesizes a graceful fallback from v1 `GET /persona` + `GET /status`
+     * when the gateway responds with HTTP 404/405 (and caches per server URL to prevent repeat 404s).
+     */
+    suspend fun fetchCompanionPresence(
+        baseUrl: String,
+        sessionToken: String,
+        cachedStatus: GatewayStatusData? = null,
+    ): GatewayResult<CompanionPresence> {
+        if (capabilityCache != null && !capabilityCache.get(baseUrl).presenceSupported) {
+            return synthesizeV1Presence(baseUrl, sessionToken, cachedStatus)
+        }
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/companion/presence",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        if (raw is RawResponse.Http && raw.code in setOf(404, 405)) {
+            capabilityCache?.markPresenceUnsupported(baseUrl)
+            return synthesizeV1Presence(baseUrl, sessionToken, cachedStatus)
+        }
+        val decoded = raw.decodeEnvelopeData(CompanionPresence.serializer())
+        if (decoded is GatewayResult.Success) {
+            capabilityCache?.markPresenceSupported(baseUrl)
+        }
+        return decoded
+    }
+
+    private suspend fun synthesizeV1Presence(
+        baseUrl: String,
+        sessionToken: String,
+        cachedStatus: GatewayStatusData? = null,
+    ): GatewayResult<CompanionPresence> {
+        val personaRes = fetchPersona(baseUrl, sessionToken)
+        val statusRes = if (cachedStatus != null) {
+            GatewayResult.Success(cachedStatus)
+        } else {
+            fetchStatus(baseUrl, sessionToken)
+        }
+        if (personaRes is GatewayResult.Error && statusRes is GatewayResult.Error) {
+            return statusRes
+        }
+        val roleName = (personaRes as? GatewayResult.Success)?.data?.roleName?.takeIf { it.isNotBlank() }
+            ?: "伙伴"
+        val status = (statusRes as? GatewayResult.Success)?.data
+        val userCity = status?.location?.resolvedAmap?.city
+            ?.takeIf { it.isNotBlank() }
+            ?: status?.location?.resolvedAmap?.district.orEmpty()
+        return GatewayResult.Success(
+            CompanionPresence(
+                roleName = roleName,
+                avatarUrl = "",
+                mood = "calm_warm",
+                moodLabel = "安静陪伴中",
+                moodEmoji = "🌿",
+                localCity = "",
+                timezone = "",
+                localTimeDisplay = "",
+                room = "",
+                activity = "在线等待你的消息",
+                shortQuote = "今天也要好好照顾自己。",
+                userCity = userCity,
+                mapAvailable = status?.map?.available == true || status?.capabilities?.map == true,
+                updatedAt = System.currentTimeMillis() / 1000.0,
+                source = "v1_synthesized",
+            )
+        )
+    }
+
+    // endregion
+
+    // region Location, Device Status, Activity & Telemetry
+
+    suspend fun uploadLocation(
+        baseUrl: String,
+        sessionToken: String,
+        request: LocationUploadRequest,
+    ): GatewayResult<LocationSnapshot> {
+        // Strictly preserve 6-decimal precision (1e-6 deg ~= 0.11m), NEVER truncate to 3 decimals!
+        val normalizedRequest = request.copy(
+            latitude = roundToSixDecimals(request.latitude),
+            longitude = roundToSixDecimals(request.longitude),
+        )
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/location",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(normalizedRequest),
+        )
+        return raw.decodeEnvelopeData(LocationSnapshot.serializer())
+    }
+
+    suspend fun sendLocationHeartbeat(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<LocationSnapshot> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/location/heartbeat",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = "{}",
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                val root = raw.parseJsonObjectOrError()
+                val codeField = root?.stringField("code").orEmpty()
+                val dataObj = root?.get("data") as? JsonObject
+                val reacquireFlag = root?.booleanField("reacquire_location") == true ||
+                    dataObj?.booleanField("reacquire_location") == true ||
+                    raw.code == 409 ||
+                    codeField == "mobile_location_reacquire_required"
+                if (reacquireFlag && (raw.code == 409 || root == null || !raw.isEnvelopeOk(root))) {
+                    return GatewayResult.Error(
+                        message = root?.stringField("message").orEmpty().ifBlank { "位置心跳已过期，需要重新定位" },
+                        httpCode = raw.code,
+                        errorCode = codeField.ifBlank { "mobile_location_reacquire_required" },
+                        reacquireLocation = true,
+                    )
+                }
+                raw.decodeEnvelopeData(LocationSnapshot.serializer())
+            }
+        }
+    }
+
+    suspend fun revokeLocation(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<Boolean> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/location/revoke",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = "{}",
+        )
+        return raw.decodeOkBoolean()
+    }
+
+    suspend fun uploadDeviceStatus(
+        baseUrl: String,
+        sessionToken: String,
+        request: DeviceStatusRequest,
+    ): GatewayResult<DeviceStatusSnapshot> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/device/status",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+        )
+        return raw.decodeEnvelopeData(DeviceStatusSnapshot.serializer())
+    }
+
+    suspend fun uploadDeviceActivity(
+        baseUrl: String,
+        sessionToken: String,
+        request: DeviceActivityRequest,
+    ): GatewayResult<DeviceActivitySnapshot> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/device/activity",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+        )
+        return raw.decodeEnvelopeData(DeviceActivitySnapshot.serializer())
+    }
+
+    suspend fun uploadTelemetry(
+        baseUrl: String,
+        sessionToken: String,
+        request: TelemetryUploadRequest,
+    ): GatewayResult<Boolean> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/telemetry",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+        )
+        return raw.decodeOkBoolean()
+    }
+
+    /**
+     * Uploads throttled structured life-signal cards and/or system native context (`POST /device/life-signals`).
+     * Gracefully degrades with `serverUnsupported = true` when connected to older gateways returning 404/405!
+     */
+    suspend fun uploadLifeSignals(
+        baseUrl: String,
+        sessionToken: String,
+        request: LifeSignalBatchRequest,
+    ): GatewayResult<LifeSignalPushResponse> {
+        if (capabilityCache != null && !capabilityCache.get(baseUrl).lifeSignalsSupported) {
+            return GatewayResult.Success(
+                LifeSignalPushResponse(
+                    accepted = false,
+                    count = 0,
+                    serverUnsupported = true,
+                ),
+            )
+        }
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/device/life-signals",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                if (raw.code in setOf(404, 405)) {
+                    capabilityCache?.markLifeSignalsUnsupported(baseUrl)
+                    return GatewayResult.Success(
+                        LifeSignalPushResponse(
+                            accepted = false,
+                            count = 0,
+                            serverUnsupported = true,
+                        ),
+                    )
+                }
+                val root = raw.parseJsonObjectOrError()
+                    ?: return if (raw.code in 200..299) {
+                        capabilityCache?.markLifeSignalsSupported(baseUrl)
+                        GatewayResult.Success(
+                            LifeSignalPushResponse(
+                                accepted = true,
+                                count = request.cards.size,
+                                serverUnsupported = false,
+                            ),
+                        )
+                    } else {
+                        raw.toHttpError("生活感知信号同步失败 (HTTP ${raw.code})")
+                    }
+                if (!raw.isEnvelopeOk(root)) {
+                    return raw.toEnvelopeError(root)
+                }
+                capabilityCache?.markLifeSignalsSupported(baseUrl)
+                val dataObj = root["data"] as? JsonObject
+                GatewayResult.Success(
+                    LifeSignalPushResponse(
+                        accepted = dataObj?.booleanField("accepted") ?: true,
+                        count = dataObj?.intField("count") ?: request.cards.size,
+                        serverUnsupported = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Uploads a structured user travel milestone (`POST /travel/event`), idempotent on `event_id`.
+     * Gracefully degrades and caches per-server unsupported state on 404/405.
+     */
+    suspend fun uploadTravelEvent(
+        baseUrl: String,
+        sessionToken: String,
+        request: TravelEventUploadRequest,
+    ): GatewayResult<TravelEventResponse> {
+        if (capabilityCache != null && !capabilityCache.get(baseUrl).travelEventsSupported) {
+            return GatewayResult.Success(
+                TravelEventResponse(
+                    accepted = false,
+                    eventId = request.eventId,
+                    serverUnsupported = true,
+                ),
+            )
+        }
+        val normalized = request.copy(
+            lat = request.lat?.let { roundToSixDecimals(it) },
+            lng = request.lng?.let { roundToSixDecimals(it) },
+            trailPoints = request.trailPoints.takeLast(64),
+        )
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/travel/event",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(normalized),
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                if (raw.code in setOf(404, 405)) {
+                    capabilityCache?.markTravelEventsUnsupported(baseUrl)
+                    return GatewayResult.Success(
+                        TravelEventResponse(
+                            accepted = false,
+                            eventId = normalized.eventId,
+                            serverUnsupported = true,
+                        ),
+                    )
+                }
+                val root = raw.parseJsonObjectOrError()
+                    ?: return if (raw.code in 200..299) {
+                        capabilityCache?.markTravelEventsSupported(baseUrl)
+                        GatewayResult.Success(TravelEventResponse(accepted = true, eventId = normalized.eventId))
+                    } else {
+                        raw.toHttpError("旅途事件上报失败 (HTTP ${raw.code})")
+                    }
+                if (!raw.isEnvelopeOk(root)) {
+                    return raw.toEnvelopeError(root)
+                }
+                capabilityCache?.markTravelEventsSupported(baseUrl)
+                val dataObj = root["data"] as? JsonObject
+                GatewayResult.Success(
+                    TravelEventResponse(
+                        accepted = dataObj?.booleanField("accepted") ?: true,
+                        deduplicated = dataObj?.booleanField("deduplicated") == true,
+                        eventId = firstNonBlank(
+                            dataObj?.stringField("event_id"),
+                            root.stringField("event_id"),
+                            normalized.eventId,
+                        ).orEmpty(),
+                        phase = firstNonBlank(
+                            dataObj?.stringField("phase"),
+                            dataObj?.stringField("travel_phase"),
+                            root.stringField("phase"),
+                        ).orEmpty(),
+                        serverUnsupported = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Fetches the active user trip plan (`GET /travel/plan`).
+     * Gracefully returns `null` when no active plan exists or server returns 404/405.
+     */
+    suspend fun fetchTravelPlan(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<TripPlan?> {
+        if (capabilityCache != null && !capabilityCache.get(baseUrl).travelPlanSupported) {
+            return GatewayResult.Success(null)
+        }
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/travel/plan",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                if (raw.code in setOf(404, 405)) {
+                    capabilityCache?.markTravelPlanUnsupported(baseUrl)
+                    return GatewayResult.Success(null)
+                }
+                val root = raw.parseJsonObjectOrError()
+                    ?: return raw.toHttpError("出行计划响应格式异常")
+                if (!raw.isEnvelopeOk(root)) {
+                    return raw.toEnvelopeError(root)
+                }
+                capabilityCache?.markTravelPlanSupported(baseUrl)
+                val dataElem = root["data"]
+                val planObj: JsonObject? = when {
+                    dataElem is JsonObject -> (dataElem["plan"] as? JsonObject)
+                        ?: (dataElem["trip_plan"] as? JsonObject)
+                        ?: dataElem.takeIf { it.containsKey("dest_city") || it.containsKey("plan_id") || it.containsKey("mode") }
+                    else -> (root["plan"] as? JsonObject) ?: (root["trip_plan"] as? JsonObject)
+                }
+                val decoded = planObj?.let { obj ->
+                    runCatching { json.decodeFromJsonElement(TripPlan.serializer(), obj) }.getOrNull()
+                }?.takeIf { it.destCity.isNotBlank() || it.title.isNotBlank() || it.flightNo.isNotBlank() }
+                GatewayResult.Success(decoded)
+            }
+        }
+    }
+
+    /**
+     * Creates or updates the active trip plan (`POST /travel/plan`).
+     * Gracefully succeeds with the local plan when connected to an older gateway (404/405).
+     */
+    suspend fun saveTravelPlan(
+        baseUrl: String,
+        sessionToken: String,
+        plan: TripPlan,
+    ): GatewayResult<TripPlan> {
+        if (capabilityCache != null && !capabilityCache.get(baseUrl).travelPlanSupported) {
+            return GatewayResult.Success(plan)
+        }
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/travel/plan",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(plan),
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                if (raw.code in setOf(404, 405)) {
+                    capabilityCache?.markTravelPlanUnsupported(baseUrl)
+                    return GatewayResult.Success(plan)
+                }
+                val root = raw.parseJsonObjectOrError()
+                    ?: return if (raw.code in 200..299) {
+                        capabilityCache?.markTravelPlanSupported(baseUrl)
+                        GatewayResult.Success(plan)
+                    } else {
+                        raw.toHttpError("保存出行计划失败 (HTTP ${raw.code})")
+                    }
+                if (!raw.isEnvelopeOk(root)) {
+                    return raw.toEnvelopeError(root)
+                }
+                capabilityCache?.markTravelPlanSupported(baseUrl)
+                val dataObj = root["data"] as? JsonObject
+                val planObj = (dataObj?.get("plan") as? JsonObject)
+                    ?: (dataObj?.get("trip_plan") as? JsonObject)
+                    ?: dataObj?.takeIf { it.containsKey("dest_city") || it.containsKey("plan_id") || it.containsKey("mode") }
+                val decoded = planObj?.let {
+                    runCatching { json.decodeFromJsonElement(TripPlan.serializer(), it) }.getOrNull()
+                }
+                GatewayResult.Success(decoded ?: plan)
+            }
+        }
+    }
+
+    /**
+     * Clears or cancels the active trip plan (`DELETE /travel/plan`).
+     * Gracefully returns success on HTTP 404/405.
+     */
+    suspend fun deleteTravelPlan(
+        baseUrl: String,
+        sessionToken: String,
+        planId: String? = null,
+    ): GatewayResult<Boolean> {
+        if (capabilityCache != null && !capabilityCache.get(baseUrl).travelPlanSupported) {
+            return GatewayResult.Success(true)
+        }
+        val cleanId = planId?.trim().orEmpty()
+        val path = if (cleanId.isNotEmpty()) {
+            "/travel/plan?plan_id=${java.net.URLEncoder.encode(cleanId, "UTF-8")}"
+        } else {
+            "/travel/plan"
+        }
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = path,
+            method = "DELETE",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        if (raw is RawResponse.Http && raw.code in setOf(404, 405)) {
+            capabilityCache?.markTravelPlanUnsupported(baseUrl)
+            return GatewayResult.Success(true)
+        }
+        val decoded = raw.decodeOkBoolean()
+        if (decoded is GatewayResult.Success) {
+            capabilityCache?.markTravelPlanSupported(baseUrl)
+        }
+        return decoded
+    }
+
+    // endregion
+
+    // region Moment, Rooms, Map Proxy & Novel Import
+
+    suspend fun uploadMoment(
+        baseUrl: String,
+        sessionToken: String,
+        request: MomentUploadRequest,
+    ): GatewayResult<MomentUploadResult> {
+        if (capabilityCache != null && !capabilityCache.get(baseUrl).momentSupported) {
+            return GatewayResult.Success(MomentUploadResult.savedLocalOnly(kind = request.kind))
+        }
+        val sanitizedRequest = request.copy(
+            location = request.location?.copy(
+                latitude = roundToSixDecimals(request.location.latitude),
+                longitude = roundToSixDecimals(request.location.longitude),
+            )
+        )
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/moment",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(sanitizedRequest),
+        )
+        if (raw is RawResponse.Http && raw.code in setOf(404, 405)) {
+            capabilityCache?.markMomentUnsupported(baseUrl)
+            return GatewayResult.Success(MomentUploadResult.savedLocalOnly(kind = request.kind))
+        }
+        val decoded = raw.decodeEnvelopeData(MomentUploadResult.serializer())
+        if (decoded is GatewayResult.Success) {
+            capabilityCache?.markMomentSupported(baseUrl)
+        }
+        return decoded
+    }
+
+    suspend fun sendScreenHeartbeat(
+        baseUrl: String,
+        sessionToken: String,
+        request: ScreenHeartbeatRequest,
+    ): GatewayResult<Boolean> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/screen/heartbeat",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+        )
+        return raw.decodeOkBoolean()
+    }
+
+    suspend fun prepareRooms(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<RoomPrepareResult> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/room/prepare",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = "{}",
+        )
+        return raw.decodeEnvelopeData(RoomPrepareResult.serializer())
+    }
+
+    suspend fun createRoom(
+        baseUrl: String,
+        sessionToken: String,
+        request: RoomCreateRequest,
+    ): GatewayResult<RoomCreateResult> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/room/create",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+            clientOverride = longRequestClient,
+        )
+        return raw.decodeEnvelopeData(RoomCreateResult.serializer())
+    }
+
+    suspend fun createGameRoom(
+        baseUrl: String,
+        sessionToken: String,
+        request: GameRoomCreateRequest,
+    ): GatewayResult<RoomCreateResult> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/game/room/create",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+            clientOverride = longRequestClient,
+        )
+        return raw.decodeEnvelopeData(RoomCreateResult.serializer())
+    }
+
+    /**
+     * Best-effort non-blocking close/leave notification for both V2 native game rooms
+     * (`/native/<token>` -> `POST /api/native/<token>/action`) and upstream v0.5.1 rooms
+     * (`/room/<token>` -> `POST /api/room/<token>/leave`), freeing `max_private_rooms: 1` immediately.
+     * Never throws; uses [fastProbeClient] (5s timeout) so room teardown stays lightweight.
+     */
+    suspend fun closeNativeGameRoom(
+        roomUrl: String,
+        sessionToken: String? = null,
+    ): GatewayResult<Boolean> = withContext(ioDispatcher) {
+        val trimmed = roomUrl.trim()
+        if (trimmed.isBlank()) return@withContext GatewayResult.Success(true)
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
+            ?: return@withContext GatewayResult.Success(true)
+        val scheme = uri.scheme?.lowercase() ?: return@withContext GatewayResult.Success(true)
+        val authority = uri.rawAuthority?.takeIf { it.isNotBlank() }
+            ?: return@withContext GatewayResult.Success(true)
+        val origin = "$scheme://$authority"
+        val endpoints = com.companion.space.feature.games.GameRoomBridge.resolveRoomTeardownEndpoints(trimmed)
+        if (endpoints.isEmpty()) return@withContext GatewayResult.Success(true)
+
+        var lastResult: GatewayResult<Boolean> = GatewayResult.Success(true)
+        for ((endpointUrl, payload) in endpoints) {
+            val raw = executeSingleJsonCall(
+                client = fastProbeClient,
+                url = endpointUrl,
+                method = "POST",
+                authToken = sessionToken,
+                bodyJson = payload,
+                extraHeaders = mapOf("Origin" to origin),
+            )
+            val parsed = raw.decodeOkBoolean()
+            lastResult = parsed
+            if (parsed is GatewayResult.Success) {
+                return@withContext parsed
+            }
+            // Only fall through to secondary `/api/room/<token>/leave` when primary returned 404/405
+            if (raw !is RawResponse.Http || (raw.code != 404 && raw.code != 405)) {
+                return@withContext parsed
+            }
+        }
+        lastResult
+    }
+
+    suspend fun inviteRoom(
+        baseUrl: String,
+        sessionToken: String,
+        request: RoomInviteRequest,
+    ): GatewayResult<RoomInviteResult> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/room/invite",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+            clientOverride = longRequestClient,
+        )
+        return raw.decodeEnvelopeData(RoomInviteResult.serializer())
+    }
+
+    suspend fun joinRoom(
+        baseUrl: String,
+        sessionToken: String,
+        request: RoomJoinRequest,
+    ): GatewayResult<RoomCreateResult> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/room/join",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+            clientOverride = longRequestClient,
+        )
+        return raw.decodeEnvelopeData(RoomCreateResult.serializer())
+    }
+
+    suspend fun fetchMapHealth(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<Boolean> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/map/health",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                if (raw.code in 200..299) {
+                    val root = raw.parseJsonObjectOrError()
+                    val ok = root?.booleanField("ok") ?: true
+                    GatewayResult.Success(ok)
+                } else {
+                    raw.toHttpError("陪伴地图插件未安装或未启动")
+                }
+            }
+        }
+    }
+
+    suspend fun fetchMapScene(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<MapSceneState> {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/map/api/scene",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        val sceneRes = raw.decodeMapScene(baseUrl)
+
+        // Fetch /map/api/bootstrap (rich indoor_spaces + floors + furniture + world/places/edges)
+        // AND /map/api/state (v2.3.0 world_mode, world_map_image_url, nodes, routes, indoor_floors).
+        val bootstrapRaw = runCatching {
+            executeJson(
+                baseUrl = baseUrl,
+                path = "/map/api/bootstrap",
+                method = "GET",
+                authToken = sessionToken,
+                bodyJson = null,
+            )
+        }.getOrNull()
+        val stateRaw = runCatching {
+            executeJson(
+                baseUrl = baseUrl,
+                path = "/map/api/state",
+                method = "GET",
+                authToken = sessionToken,
+                bodyJson = null,
+            )
+        }.getOrNull()
+
+        val bootstrapState = (bootstrapRaw as? RawResponse.Http)
+            ?.takeIf { it.code in 200..299 }
+            ?.decodeMapScene(baseUrl) as? GatewayResult.Success
+        val liveState = (stateRaw as? RawResponse.Http)
+            ?.takeIf { it.code in 200..299 }
+            ?.decodeMapScene(baseUrl) as? GatewayResult.Success
+
+        val merged = mergeMapSceneStates(
+            scene = (sceneRes as? GatewayResult.Success)?.data,
+            state = liveState?.data,
+            bootstrap = bootstrapState?.data,
+        )
+        return if (merged != null) {
+            GatewayResult.Success(merged)
+        } else {
+            sceneRes
+        }
+    }
+
+    suspend fun sendMapSceneChat(
+        baseUrl: String,
+        sessionToken: String,
+        message: String,
+    ): GatewayResult<String> {
+        // map_companion /api/scene/chat reads `text`; send both `text` and `message` for compatibility.
+        val payload = buildJsonObject {
+            put("text", message)
+            put("message", message)
+        }.toString()
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/map/api/scene/chat",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = payload,
+            clientOverride = longRequestClient,
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                val root = raw.parseJsonObjectOrError()
+                    ?: return raw.toHttpError("场景对话响应异常")
+                if (raw.code !in 200..299 || root.booleanField("ok") == false || root.stringField("status") == "error") {
+                    return raw.toEnvelopeError(root)
+                }
+                val dataObj = root["data"] as? JsonObject ?: root
+                val replyMsgObj = dataObj["reply_message"] as? JsonObject
+                val snapObj = dataObj["scene_snapshot"] as? JsonObject
+                val reply = firstNonBlank(
+                    replyMsgObj?.stringField("text"),
+                    dataObj.stringField("reply"),
+                    dataObj.stringField("text"),
+                    dataObj.stringField("message"),
+                    dataObj.stringField("narrative"),
+                    snapObj?.stringField("status_line"),
+                    root.stringField("reply"),
+                    root.stringField("message"),
+                ) ?: "已收到你的话语。"
+                GatewayResult.Success(reply)
+            }
+        }
+    }
+
+    suspend fun triggerMapPresenceAction(
+        baseUrl: String,
+        sessionToken: String,
+        action: String,
+        roomId: String? = null,
+        placeId: String? = null,
+    ): GatewayResult<MapSceneState> {
+        val payload = buildJsonObject {
+            put("action", action)
+            if (!roomId.isNullOrBlank()) put("room_id", roomId)
+            if (!placeId.isNullOrBlank()) put("place_id", placeId)
+        }.toString()
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/map/api/presence/action",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = payload,
+        )
+        return raw.decodeMapScene(baseUrl)
+    }
+
+    suspend fun importNovelToTogether(
+        baseUrl: String,
+        sessionToken: String,
+        roomId: String,
+        resumeToken: String,
+        fileName: String,
+        bytes: ByteArray,
+    ): GatewayResult<Boolean> = withContext(ioDispatcher) {
+        try {
+            val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
+            val url = "$cleanBase/api/novels/import"
+            val mediaType = if (fileName.endsWith(".epub", ignoreCase = true)) {
+                "application/epub+zip".toMediaType()
+            } else {
+                "text/plain; charset=utf-8".toMediaType()
+            }
+            val multipartBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", fileName, bytes.toRequestBody(mediaType))
+                .build()
+
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .post(multipartBody)
+                .header("Accept", "application/json")
+                .header("X-Companion-Mobile-Token", sessionToken)
+                .header("Authorization", "Bearer $sessionToken")
+            if (roomId.isNotBlank()) {
+                requestBuilder.header("X-Together-Room", roomId)
+            }
+            if (resumeToken.isNotBlank()) {
+                requestBuilder.header("X-Together-Resume", resumeToken)
+            }
+
+            longRequestClient.newCall(requestBuilder.build()).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                val raw = RawResponse.Http(response.code, text)
+                raw.decodeOkBoolean()
+            }
+        } catch (t: Throwable) {
+            GatewayResult.Error(message = NetworkErrorFormatter.toUserMessage(t, baseUrl))
+        }
+    }
+
+    // endregion
+
+    // region Low-level Execution & Flexible Decoding
+
+    private sealed interface RawResponse {
+        data class Http(val code: Int, val body: String) : RawResponse
+        data class Failure(val cause: Throwable, val targetUrl: String = "") : RawResponse
+    }
+
+    private suspend fun executeJson(
+        baseUrl: String,
+        path: String,
+        method: String,
+        authToken: String?,
+        bodyJson: String?,
+        clientOverride: OkHttpClient = okHttpClient,
+    ): RawResponse = withContext(ioDispatcher) {
+        val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
+        if (cleanBase.isBlank()) {
+            return@withContext RawResponse.Failure(IllegalArgumentException("请先配置电脑端连接地址"))
+        }
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+
+        val primary = executeSingleJsonCall(
+            client = clientOverride,
+            url = "$cleanBase$cleanPath",
+            method = method,
+            authToken = authToken,
+            bodyJson = bodyJson,
+        )
+
+        // HTTP 404 legacy AstrBot dashboard reverse-proxy prefix fallback
+        // Excludes v2-only probes where 404 intentionally signals a v1 gateway.
+        if (primary is RawResponse.Http &&
+            primary.code == 404 &&
+            shouldRetryWithLegacyPrefix(cleanPath)
+        ) {
+            val legacyUrl = "$cleanBase$LEGACY_MOBILE_PREFIX$cleanPath"
+            val fallback = executeSingleJsonCall(
+                client = clientOverride,
+                url = legacyUrl,
+                method = method,
+                authToken = authToken,
+                bodyJson = bodyJson,
+            )
+            if (fallback is RawResponse.Http && fallback.code != 404) {
+                return@withContext fallback
+            }
+        }
+        primary
+    }
+
+    private suspend fun executeSingleJsonCall(
+        client: OkHttpClient,
+        url: String,
+        method: String,
+        authToken: String?,
+        bodyJson: String?,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): RawResponse {
+        val request = try {
+            val requestBody: RequestBody? = when (method) {
+                "POST", "PUT", "PATCH" -> (bodyJson ?: "{}").toRequestBody(JSON_MEDIA_TYPE)
+                else -> null
+            }
+
+            val builder = Request.Builder()
+                .url(url)
+                .method(method, requestBody)
+                .header("Accept", "application/json")
+
+            if (!authToken.isNullOrBlank()) {
+                builder.header("X-Companion-Mobile-Token", authToken)
+                builder.header("Authorization", "Bearer $authToken")
+            }
+            extraHeaders.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    builder.header(k, v)
+                }
+            }
+            builder.build()
+        } catch (t: Throwable) {
+            return RawResponse.Failure(t, targetUrl = url)
+        }
+
+        return suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation {
+                runCatching { call.cancel() }
+            }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) {
+                            cont.resume(RawResponse.Failure(e, targetUrl = url))
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val result = try {
+                            response.use { resp ->
+                                RawResponse.Http(
+                                    code = resp.code,
+                                    body = resp.body?.string().orEmpty(),
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            RawResponse.Failure(t, targetUrl = url)
+                        }
+                        if (cont.isActive) {
+                            cont.resume(result)
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    private fun shouldRetryWithLegacyPrefix(cleanPath: String): Boolean {
+        if (cleanPath.startsWith(LEGACY_MOBILE_PREFIX)) return false
+        if (cleanPath in V2_ONLY_404_PATHS) return false
+        if (cleanPath.startsWith("/map/")) return false
+        return true
+    }
+
+    private fun RawResponse.Failure.toError(): GatewayResult.Error =
+        GatewayResult.Error(
+            message = NetworkErrorFormatter.toUserMessage(cause, targetUrl),
+            httpCode = 0,
+            errorCode = cause.javaClass.simpleName,
+        )
+
+    private fun RawResponse.Http.parseJsonObjectOrError(): JsonObject? {
+        if (body.isBlank()) return null
+        return runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+    }
+
+    private fun RawResponse.Http.isEnvelopeOk(root: JsonObject): Boolean {
+        val okField = root.booleanField("ok")
+        if (okField != null) return okField && code in 200..299
+        return code in 200..299
+    }
+
+    private fun RawResponse.Http.toEnvelopeError(root: JsonObject): GatewayResult.Error {
+        val rawMsg = firstNonBlank(
+            root.stringField("message"),
+            root.stringField("error"),
+            root.stringField("detail"),
+        )
+        val errCode = root.stringField("code").orEmpty()
+        val dataObj = root["data"] as? JsonObject
+        val uncertainFlag = root.booleanField("uncertain") == true ||
+            dataObj?.booleanField("uncertain") == true
+        val formattedMsg = NetworkErrorFormatter.formatHttpError(
+            httpCode = code,
+            serverMessage = rawMsg,
+            errorCode = errCode,
+            uncertain = uncertainFlag,
+        )
+        return GatewayResult.Error(
+            message = formattedMsg,
+            httpCode = code,
+            errorCode = errCode,
+            reacquireLocation = code == 409 && !uncertainFlag || errCode == "mobile_location_reacquire_required",
+            uncertain = uncertainFlag,
+        )
+    }
+
+    private fun RawResponse.Http.toHttpError(fallback: String): GatewayResult.Error =
+        GatewayResult.Error(
+            message = NetworkErrorFormatter.formatHttpError(
+                httpCode = code,
+                serverMessage = null,
+                contextHint = fallback,
+            ),
+            httpCode = code,
+            errorCode = "http_$code",
+        )
+
+    private fun <T> RawResponse.decodeEnvelopeData(
+        deserializer: DeserializationStrategy<T>,
+    ): GatewayResult<T> {
+        return when (this) {
+            is RawResponse.Failure -> toError()
+            is RawResponse.Http -> {
+                val root = parseJsonObjectOrError()
+                    ?: return toHttpError("网关返回非 JSON 响应 (HTTP $code)")
+                if (!isEnvelopeOk(root)) {
+                    return toEnvelopeError(root)
+                }
+                val payloadElement: JsonElement = root["data"] ?: root
+                runCatching {
+                    json.decodeFromJsonElement(deserializer, payloadElement)
+                }.fold(
+                    onSuccess = { GatewayResult.Success(it) },
+                    onFailure = { err ->
+                        GatewayResult.Error(
+                            message = "数据解析失败：${err.message.orEmpty()}",
+                            httpCode = code,
+                            errorCode = "json_decode_error",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    private fun RawResponse.decodeOkBoolean(): GatewayResult<Boolean> = when (this) {
+        is RawResponse.Failure -> toError()
+        is RawResponse.Http -> {
+            if (body.isBlank()) {
+                if (code in 200..299) GatewayResult.Success(true)
+                else toHttpError("请求失败 (HTTP $code)")
+            } else {
+                val root = parseJsonObjectOrError()
+                if (root == null) {
+                    if (code in 200..299) GatewayResult.Success(true)
+                    else toHttpError("请求失败 (HTTP $code)")
+                } else if (isEnvelopeOk(root)) {
+                    GatewayResult.Success(true)
+                } else {
+                    toEnvelopeError(root)
+                }
+            }
+        }
+    }
+
+    private fun mergeMapSceneStates(
+        scene: MapSceneState?,
+        state: MapSceneState?,
+        bootstrap: MapSceneState?,
+    ): MapSceneState? {
+        val sources = listOfNotNull(scene, state, bootstrap)
+        if (sources.isEmpty()) return null
+
+        fun pickStr(selector: (MapSceneState) -> String): String =
+            sources.firstNotNullOfOrNull { selector(it).trim().takeIf { s -> s.isNotEmpty() } }.orEmpty()
+
+        val spaces = bootstrap?.indoorSpaces?.takeIf { it.isNotEmpty() }
+            ?: state?.indoorSpaces?.takeIf { it.isNotEmpty() }
+            ?: scene?.indoorSpaces.orEmpty()
+
+        val nodes = state?.virtualNodes?.takeIf { it.isNotEmpty() }
+            ?: bootstrap?.virtualNodes?.takeIf { it.isNotEmpty() }
+            ?: scene?.virtualNodes.orEmpty()
+
+        val routes = state?.virtualRoutes?.takeIf { it.isNotEmpty() }
+            ?: bootstrap?.virtualRoutes?.takeIf { it.isNotEmpty() }
+            ?: scene?.virtualRoutes.orEmpty()
+
+        val worldMode = sources.map { it.worldMode.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.equals("real_earth", ignoreCase = true) && !it.equals("real", ignoreCase = true) }
+            ?: pickStr { it.worldMode }.ifBlank { "real_earth" }
+
+        val activeSpaceId = pickStr { it.activeSpaceId }.ifBlank { spaces.firstOrNull()?.id.orEmpty() }
+        val activeSpace = spaces.firstOrNull { it.id == activeSpaceId } ?: spaces.firstOrNull()
+        val backdrop = activeSpace?.backdropImageUrl?.takeIf { it.isNotBlank() }
+            ?: pickStr { it.backdropImageUrl }
+
+        return MapSceneState(
+            worldName = pickStr { it.worldName },
+            placeName = pickStr { it.placeName },
+            roomName = pickStr { it.roomName },
+            characterMood = pickStr { it.characterMood },
+            weatherLabel = pickStr { it.weatherLabel },
+            timeLabel = pickStr { it.timeLabel },
+            narrative = pickStr { it.narrative },
+            actions = sources.firstOrNull { it.actions.isNotEmpty() }?.actions.orEmpty(),
+            activeSpaceId = activeSpaceId,
+            backdropImageUrl = backdrop,
+            indoorSpaces = spaces,
+            worldMode = worldMode,
+            city = pickStr { it.city },
+            weatherTempC = sources.firstNotNullOfOrNull { it.weatherTempC },
+            companionCoords = sources.firstNotNullOfOrNull { it.companionCoords },
+            distanceKm = sources.firstNotNullOfOrNull { it.distanceKm },
+            placeId = pickStr { it.placeId },
+            roomId = pickStr { it.roomId },
+            floorId = pickStr { it.floorId },
+            floorLabel = pickStr { it.floorLabel },
+            worldMapImageUrl = pickStr { it.worldMapImageUrl },
+            terrainStyle = pickStr { it.terrainStyle }.ifBlank { "coastal" },
+            virtualNodes = nodes,
+            virtualRoutes = routes,
+        )
+    }
+
+    private fun RawResponse.decodeMapScene(baseUrl: String = ""): GatewayResult<MapSceneState> {
+        return when (this) {
+            is RawResponse.Failure -> toError()
+            is RawResponse.Http -> {
+                if (code == 503 || code in setOf(404, 405)) {
+                    val root = parseJsonObjectOrError()
+                    val msg = root?.stringField("message").orEmpty().ifBlank { "陪伴地图插件未安装或未启动" }
+                    return GatewayResult.Error(
+                        message = msg,
+                        httpCode = code,
+                        errorCode = root?.stringField("code").orEmpty().ifBlank { "map_companion_unavailable" },
+                    )
+                }
+                val root = parseJsonObjectOrError()
+                    ?: return toHttpError("地图场景响应格式异常")
+                if (code !in 200..299 || root.booleanField("ok") == false || root.stringField("status") == "error") {
+                    return toEnvelopeError(root)
+                }
+                val dataObj = (root["data"] as? JsonObject) ?: root
+                val snapObj = (dataObj["scene_snapshot"] as? JsonObject)
+                val sceneObj = snapObj ?: (dataObj["scene"] as? JsonObject) ?: dataObj
+                val presenceObj = dataObj["presence"] as? JsonObject
+                val worldObj = dataObj["world"] as? JsonObject
+                val vectorMapObj = worldObj?.get("vector_map") as? JsonObject
+                val placeObj = dataObj["place"] as? JsonObject
+                val weatherObj = (sceneObj["weather"] as? JsonObject)
+                    ?: (dataObj["weather"] as? JsonObject)
+                val distArcObj = (sceneObj["distance_arc"] as? JsonObject)
+                    ?: (dataObj["distance_arc"] as? JsonObject)
+
+                val actionsList = extractActions(sceneObj["actions"] ?: dataObj["actions"])
+                val spaces = extractIndoorSpaces(dataObj, baseUrl).ifEmpty {
+                    extractIndoorSpaces(sceneObj, baseUrl)
+                }
+                val activeSpaceId = firstNonBlank(
+                    sceneObj.stringField("indoor_space_id"),
+                    sceneObj.stringField("space_id"),
+                    dataObj.stringField("active_space_id"),
+                    (dataObj["indoor_floors"] as? JsonObject)?.stringField("space_id"),
+                    spaces.firstOrNull()?.id,
+                ).orEmpty()
+
+                val activeSpace = spaces.firstOrNull { it.id == activeSpaceId } ?: spaces.firstOrNull()
+                val backdropRaw = firstNonBlank(
+                    activeSpace?.backdropImageUrl,
+                    sceneObj.stringField("backdrop_image_url"),
+                    sceneObj.stringField("backdropImageUrl"),
+                    sceneObj.stringField("background_image_url"),
+                    dataObj.stringField("backdrop_image_url"),
+                ).orEmpty()
+
+                val lat = sceneObj.doubleField("latitude")
+                    ?: presenceObj?.doubleField("current_lat")
+                    ?: dataObj.doubleField("latitude")
+                val lng = sceneObj.doubleField("longitude")
+                    ?: presenceObj?.doubleField("current_lng")
+                    ?: dataObj.doubleField("longitude")
+                val coords = if (lat != null && lng != null && (lat != 0.0 || lng != 0.0)) {
+                    GeoPoint(latitude = lat, longitude = lng)
+                } else {
+                    null
+                }
+
+                val worldModeRaw = firstNonBlank(
+                    dataObj.stringField("world_mode"),
+                    sceneObj.stringField("world_mode"),
+                    worldObj?.stringField("world_mode"),
+                    worldObj?.stringField("mode"),
+                ).orEmpty().ifBlank { "real_earth" }
+
+                val vectorBackdropMode = vectorMapObj?.stringField("backdrop_mode")?.lowercase().orEmpty()
+                val worldMapRaw = firstNonBlank(
+                    dataObj.stringField("world_map_image_url"),
+                    when (vectorBackdropMode) {
+                        "custom_image" -> firstNonBlank(
+                            vectorMapObj?.stringField("custom_backdrop_url"),
+                            vectorMapObj?.stringField("backdrop_image_url"),
+                        )
+                        "ai_art" -> firstNonBlank(
+                            vectorMapObj?.stringField("ai_backdrop_url"),
+                            vectorMapObj?.stringField("backdrop_image_url"),
+                        )
+                        "vector" -> null
+                        else -> vectorMapObj?.stringField("backdrop_image_url")
+                    },
+                ).orEmpty()
+
+                val currentPlaceId = firstNonBlank(
+                    sceneObj.stringField("place_id"),
+                    presenceObj?.stringField("current_place_id"),
+                    placeObj?.stringField("place_id"),
+                    placeObj?.stringField("id"),
+                ).orEmpty()
+
+                val virtualNodes = extractVirtualNodes(dataObj, worldObj, currentPlaceId)
+                val virtualRoutes = extractVirtualRoutes(dataObj, vectorMapObj)
+
+                GatewayResult.Success(
+                    MapSceneState(
+                        worldName = firstNonBlank(
+                            dataObj.stringField("world_name"),
+                            worldObj?.stringField("name"),
+                            sceneObj.stringField("worldName"),
+                            sceneObj.stringField("world_name"),
+                        ).orEmpty(),
+                        placeName = firstNonBlank(
+                            sceneObj.stringField("placeName"),
+                            sceneObj.stringField("place_name"),
+                            dataObj.stringField("place_name"),
+                            placeObj?.stringField("name"),
+                        ).orEmpty(),
+                        roomName = firstNonBlank(
+                            sceneObj.stringField("roomName"),
+                            sceneObj.stringField("room_name"),
+                            dataObj.stringField("room_name"),
+                            dataObj.stringField("room"),
+                        ).orEmpty(),
+                        characterMood = firstNonBlank(
+                            sceneObj.stringField("mood_label"),
+                            presenceObj?.stringField("mood_label"),
+                            sceneObj.stringField("characterMood"),
+                            sceneObj.stringField("character_mood"),
+                            sceneObj.stringField("mood"),
+                            dataObj.stringField("mood"),
+                        ).orEmpty(),
+                        weatherLabel = firstNonBlank(
+                            sceneObj.stringField("weatherLabel"),
+                            sceneObj.stringField("weather_label"),
+                            weatherObj?.stringField("label"),
+                            weatherObj?.stringField("condition"),
+                        ).orEmpty(),
+                        timeLabel = firstNonBlank(
+                            sceneObj.stringField("local_time_label"),
+                            sceneObj.stringField("timeLabel"),
+                            sceneObj.stringField("time_label"),
+                            dataObj.stringField("local_time_display"),
+                        ).orEmpty(),
+                        narrative = firstNonBlank(
+                            sceneObj.stringField("status_line"),
+                            presenceObj?.stringField("status_line"),
+                            sceneObj.stringField("narrative"),
+                            sceneObj.stringField("description"),
+                            sceneObj.stringField("summary"),
+                            dataObj.stringField("narrative"),
+                        ).orEmpty(),
+                        actions = actionsList,
+                        activeSpaceId = activeSpaceId,
+                        backdropImageUrl = resolveRelativeAssetUrl(baseUrl, backdropRaw),
+                        indoorSpaces = spaces,
+                        worldMode = worldModeRaw,
+                        city = firstNonBlank(
+                            sceneObj.stringField("city"),
+                            dataObj.stringField("city"),
+                        ).orEmpty(),
+                        weatherTempC = weatherObj?.doubleField("temperature_c"),
+                        companionCoords = coords,
+                        distanceKm = distArcObj?.doubleField("distance_km")
+                            ?: dataObj.doubleField("distance_km"),
+                        placeId = currentPlaceId,
+                        roomId = firstNonBlank(
+                            sceneObj.stringField("room_id"),
+                            presenceObj?.stringField("room_id"),
+                        ).orEmpty(),
+                        floorId = firstNonBlank(
+                            sceneObj.stringField("floor_id"),
+                            dataObj.stringField("floor_id"),
+                        ).orEmpty(),
+                        floorLabel = firstNonBlank(
+                            sceneObj.stringField("floor_label"),
+                            dataObj.stringField("floor_label"),
+                        ).orEmpty(),
+                        worldMapImageUrl = resolveRelativeAssetUrl(baseUrl, worldMapRaw),
+                        terrainStyle = firstNonBlank(
+                            vectorMapObj?.stringField("terrain_style"),
+                            dataObj.stringField("terrain_style"),
+                        ).orEmpty().ifBlank { "coastal" },
+                        virtualNodes = virtualNodes,
+                        virtualRoutes = virtualRoutes,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun extractIndoorSpaces(container: JsonObject, baseUrl: String): List<IndoorSpaceLayout> {
+        val rawSpaces = (container["indoor_spaces"] as? JsonArray)
+            ?: (container["spaces"] as? JsonArray)
+            ?: (container["indoor"] as? JsonObject)?.get("spaces") as? JsonArray
+            ?: (container["world"] as? JsonObject)?.get("indoor_spaces") as? JsonArray
+
+        if (rawSpaces != null) {
+            val parsed = rawSpaces.mapIndexedNotNull { idx, elem ->
+                val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+                parseSingleIndoorSpace(obj, idx, baseUrl)
+            }
+            if (parsed.isNotEmpty()) return parsed
+        }
+
+        // Support v2.3.0 compact `indoor_floors` object in `/api/state`
+        val indoorFloorsObj = container["indoor_floors"] as? JsonObject
+        if (indoorFloorsObj != null) {
+            parseSingleIndoorSpace(indoorFloorsObj, 0, baseUrl)?.let { return listOf(it) }
+        }
+
+        val directRooms = extractRoomsArray(container["rooms"] as? JsonArray, vbW = null, vbH = null, floorId = "F1")
+        if (directRooms.isNotEmpty()) {
+            val backdrop = resolveRelativeAssetUrl(
+                baseUrl,
+                firstNonBlank(
+                    container.stringField("backdrop_image_url"),
+                    container.stringField("background_image_url"),
+                ).orEmpty(),
+            )
+            return listOf(
+                IndoorSpaceLayout(
+                    id = "space_main",
+                    name = firstNonBlank(container.stringField("place_name"), container.stringField("world_name")) ?: "室内空间",
+                    backdropImageUrl = backdrop,
+                    rooms = directRooms,
+                    floors = listOf(IndoorFloorLayout(floorId = "F1", label = "1层", level = 1, rooms = directRooms)),
+                ),
+            )
+        }
+        return emptyList()
+    }
+
+    private fun parseSingleIndoorSpace(
+        obj: JsonObject,
+        idx: Int,
+        baseUrl: String,
+    ): IndoorSpaceLayout? {
+        val name = firstNonBlank(obj.stringField("name"), obj.stringField("title")) ?: "室内空间 ${idx + 1}"
+        val id = firstNonBlank(obj.stringField("space_id"), obj.stringField("id")) ?: "space_$idx"
+        val placeId = obj.stringField("place_id").orEmpty()
+        val subtitle = obj.stringField("subtitle").orEmpty()
+        val exteriorLabel = obj.stringField("exterior_label").orEmpty()
+        val (vbW, vbH) = parseViewBox(obj["viewbox"])
+        val aspectRatio = (vbW / vbH).coerceIn(1.0f, 1.85f)
+        val backdropMode = obj.stringField("backdrop_mode")?.lowercase().orEmpty().ifBlank { "vector" }
+
+        // Respect backdrop_mode strictly: vector mode renders crisp vector floorplan!
+        val rawBackdrop = when (backdropMode) {
+            "ai_art" -> firstNonBlank(
+                obj.stringField("ai_backdrop_url"),
+                obj.stringField("backdrop_image_url"),
+            ).orEmpty()
+            "custom_image" -> firstNonBlank(
+                obj.stringField("custom_backdrop_url"),
+                obj.stringField("backdrop_image_url"),
+            ).orEmpty()
+            "vector" -> ""
+            else -> firstNonBlank(
+                obj.stringField("backdrop_image_url"),
+                obj.stringField("background_image_url"),
+                obj.stringField("image_url"),
+            ).orEmpty()
+        }
+        val backdrop = resolveRelativeAssetUrl(baseUrl, rawBackdrop)
+
+        val floorsArr = obj["floors"] as? JsonArray
+        val parsedFloors: List<IndoorFloorLayout> = if (floorsArr != null && floorsArr.isNotEmpty()) {
+            floorsArr.mapIndexedNotNull { fIdx, fElem ->
+                val fObj = fElem as? JsonObject ?: return@mapIndexedNotNull null
+                val fid = firstNonBlank(fObj.stringField("floor_id"), fObj.stringField("id")) ?: "F${fIdx + 1}"
+                val flabel = firstNonBlank(fObj.stringField("label"), fObj.stringField("name")) ?: "${fIdx + 1}层"
+                val level = fObj.intField("level") ?: (fIdx + 1)
+                val fRooms = extractRoomsArray(fObj["rooms"] as? JsonArray, vbW = vbW, vbH = vbH, floorId = fid)
+                if (fRooms.isEmpty()) null else IndoorFloorLayout(
+                    floorId = fid,
+                    label = flabel,
+                    level = level,
+                    rooms = fRooms,
+                )
+            }
+        } else {
+            val flatRooms = extractRoomsArray(obj["rooms"] as? JsonArray, vbW = vbW, vbH = vbH, floorId = "F1")
+            if (flatRooms.isEmpty()) emptyList()
+            else listOf(IndoorFloorLayout(floorId = "F1", label = "1层", level = 1, rooms = flatRooms))
+        }
+
+        val allRooms = parsedFloors.flatMap { it.rooms }
+        if (allRooms.isEmpty() && backdrop.isBlank()) return null
+
+        return IndoorSpaceLayout(
+            id = id,
+            name = name,
+            backdropImageUrl = backdrop,
+            rooms = parsedFloors.firstOrNull()?.rooms ?: allRooms,
+            placeId = placeId,
+            subtitle = subtitle,
+            exteriorLabel = exteriorLabel,
+            backdropMode = backdropMode,
+            viewboxAspectRatio = aspectRatio,
+            isMobileBase = obj.booleanField("is_mobile_base") == true,
+            mobileBaseKind = obj.stringField("mobile_base_kind").orEmpty(),
+            mobileBaseLabel = obj.stringField("mobile_base_label").orEmpty(),
+            floors = parsedFloors,
+            renderMode = firstNonBlank(obj.stringField("render_mode"), obj.stringField("renderMode")),
+            layoutRev = obj.intField("layout_rev") ?: obj.intField("layoutRev"),
+            houseStyle = firstNonBlank(obj.stringField("house_style"), obj.stringField("houseStyle")),
+            palette = parseStringMap(obj["palette"]),
+            lighting = parseLightingSpec(obj["lighting"]),
+            voxels = parseVoxelLayer(obj["voxels"]),
+        )
+    }
+
+    private fun parseStringMap(elem: JsonElement?): Map<String, String>? {
+        val obj = elem as? JsonObject ?: return null
+        val out = linkedMapOf<String, String>()
+        for ((k, v) in obj) {
+            val s = (v as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!s.isNullOrEmpty()) {
+                out[k] = s
+            }
+        }
+        return out.takeIf { it.isNotEmpty() }
+    }
+
+    private fun parseLightingSpec(elem: JsonElement?): IndoorLightingSpec? {
+        val obj = elem as? JsonObject ?: return null
+        return runCatching {
+            json.decodeFromJsonElement(IndoorLightingSpec.serializer(), obj)
+        }.getOrNull()
+    }
+
+    private fun parseVoxelLayer(elem: JsonElement?): IndoorVoxelLayer? {
+        val obj = elem as? JsonObject ?: return null
+        return runCatching {
+            json.decodeFromJsonElement(IndoorVoxelLayer.serializer(), obj)
+        }.getOrNull()
+    }
+
+    private fun parseViewBox(elem: JsonElement?): Pair<Float, Float> {
+        val defaultPair = 640f to 440f
+        if (elem == null) return defaultPair
+        return when (elem) {
+            is JsonArray -> {
+                val w = (elem.getOrNull(2) as? JsonPrimitive)?.floatOrNull ?: 640f
+                val h = (elem.getOrNull(3) as? JsonPrimitive)?.floatOrNull ?: 440f
+                (if (w > 0f) w else 640f) to (if (h > 0f) h else 440f)
+            }
+            is JsonPrimitive -> {
+                val parts = elem.content.trim().split(Regex("\\s+")).mapNotNull { it.toFloatOrNull() }
+                if (parts.size >= 4 && parts[2] > 0f && parts[3] > 0f) {
+                    parts[2] to parts[3]
+                } else {
+                    defaultPair
+                }
+            }
+            else -> defaultPair
+        }
+    }
+
+    private fun extractRoomsArray(
+        arr: JsonArray?,
+        vbW: Float?,
+        vbH: Float?,
+        floorId: String,
+    ): List<IndoorRoomLayout> {
+        if (arr == null) return emptyList()
+        val raw = arr.mapIndexedNotNull { idx, elem ->
+            val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+            val name = firstNonBlank(obj.stringField("name"), obj.stringField("label")) ?: return@mapIndexedNotNull null
+            val id = firstNonBlank(obj.stringField("room_id"), obj.stringField("id")) ?: "room_$idx"
+            val kind = firstNonBlank(obj.stringField("kind"), obj.stringField("type")).orEmpty().ifBlank { "room" }
+            val flooring = obj.stringField("flooring").orEmpty().ifBlank { defaultFlooringForKind(kind) }
+            val desc = firstNonBlank(obj.stringField("description"), obj.stringField("subtitle"), obj.stringField("atmosphere")).orEmpty()
+            val bounds = obj["bounds"] as? JsonArray
+            val xVal = obj.floatField("x") ?: (bounds?.getOrNull(0) as? JsonPrimitive)?.floatOrNull
+            val yVal = obj.floatField("y") ?: (bounds?.getOrNull(1) as? JsonPrimitive)?.floatOrNull
+            val wVal = obj.floatField("w") ?: obj.floatField("width") ?: (bounds?.getOrNull(2) as? JsonPrimitive)?.floatOrNull
+            val hVal = obj.floatField("h") ?: obj.floatField("height") ?: (bounds?.getOrNull(3) as? JsonPrimitive)?.floatOrNull
+
+            val furnNames = mutableListOf<String>()
+            val furnItems = mutableListOf<IndoorFurnitureItem>()
+            (obj["furniture"] as? JsonArray)?.forEach { item ->
+                when (item) {
+                    is JsonPrimitive -> item.content.trim().takeIf { it.isNotEmpty() }?.let { furnNames.add(it) }
+                    is JsonObject -> {
+                        val fType = firstNonBlank(item.stringField("type"), item.stringField("kind")).orEmpty()
+                        val fLabel = firstNonBlank(item.stringField("label"), item.stringField("name"), fType).orEmpty()
+                        if (fLabel.isNotBlank()) furnNames.add(fLabel)
+                        val fx = item.floatField("x")
+                        val fy = item.floatField("y")
+                        val fw = item.floatField("w") ?: item.floatField("width")
+                        val fh = item.floatField("h") ?: item.floatField("height")
+                        if (fx != null && fy != null && fw != null && fh != null && fw > 0f && fh > 0f) {
+                            furnItems.add(
+                                IndoorFurnitureItem(
+                                    type = fType.lowercase(),
+                                    label = fLabel,
+                                    x = fx,
+                                    y = fy,
+                                    width = fw,
+                                    height = fh,
+                                    rotation = item.intField("rotation") ?: 0,
+                                    itemId = firstNonBlank(
+                                        item.stringField("item_id"),
+                                        item.stringField("itemId"),
+                                        item.stringField("id"),
+                                    ),
+                                    z = item.floatField("z"),
+                                    elevation = item.floatField("elevation"),
+                                    style = item.stringField("style"),
+                                    surface = item.stringField("surface"),
+                                    placedBy = firstNonBlank(
+                                        item.stringField("placed_by"),
+                                        item.stringField("placedBy"),
+                                    ),
+                                    updatedAt = firstNonBlank(
+                                        item.stringField("updated_at"),
+                                        item.stringField("updatedAt"),
+                                    ),
+                                    photoRef = firstNonBlank(
+                                        item.stringField("photo_ref"),
+                                        item.stringField("photoRef"),
+                                    ),
+                                    glbUrl = firstNonBlank(
+                                        item.stringField("glb_url"),
+                                        item.stringField("glbUrl"),
+                                    ),
+                                    lampOn = item.booleanField("lamp_on") ?: item.booleanField("lampOn"),
+                                ),
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            val doorways = buildList {
+                (obj["doorways"] as? JsonArray)?.forEach { d ->
+                    (d as? JsonObject)?.let { dObj ->
+                        val dx = dObj.floatField("x")
+                        val dy = dObj.floatField("y")
+                        if (dx != null && dy != null) {
+                            add(
+                                IndoorDoorwaySpec(
+                                    x = dx,
+                                    y = dy,
+                                    orientation = dObj.stringField("orientation").orEmpty().ifBlank { "right" },
+                                    radiusNorm = dObj.floatField("radius") ?: 24f,
+                                ),
+                            )
+                        }
+                    }
+                }
+                if (isEmpty()) {
+                    (obj["door"] as? JsonObject)?.let { dObj ->
+                        val dx = dObj.floatField("x")
+                        val dy = dObj.floatField("y")
+                        if (dx != null && dy != null) {
+                            add(
+                                IndoorDoorwaySpec(
+                                    x = dx,
+                                    y = dy,
+                                    orientation = dObj.stringField("orientation").orEmpty().ifBlank { "right" },
+                                    radiusNorm = dObj.floatField("radius") ?: 24f,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val windows = (obj["windows"] as? JsonArray)?.mapNotNull { wElem ->
+                val wObj = wElem as? JsonObject ?: return@mapNotNull null
+                val wx = wObj.floatField("x") ?: return@mapNotNull null
+                val wy = wObj.floatField("y") ?: return@mapNotNull null
+                IndoorWindowSpec(
+                    x = wx,
+                    y = wy,
+                    lengthNorm = wObj.floatField("w") ?: wObj.floatField("length") ?: 80f,
+                    side = wObj.stringField("side").orEmpty().ifBlank { "top" },
+                )
+            }.orEmpty()
+
+            IndoorRoomLayout(
+                id = id,
+                name = name,
+                x = xVal ?: -1f,
+                y = yVal ?: -1f,
+                width = wVal ?: -1f,
+                height = hVal ?: -1f,
+                kind = kind,
+                description = desc,
+                furniture = furnNames,
+                floorId = obj.stringField("floor_id").orEmpty().ifBlank { floorId },
+                flooring = flooring,
+                furnitureItems = furnItems,
+                doorways = doorways,
+                windows = windows,
+                renderMode = firstNonBlank(obj.stringField("render_mode"), obj.stringField("renderMode")),
+                layoutRev = obj.intField("layout_rev") ?: obj.intField("layoutRev"),
+                houseStyle = firstNonBlank(obj.stringField("house_style"), obj.stringField("houseStyle")),
+                wallMaterial = firstNonBlank(obj.stringField("wall_material"), obj.stringField("wallMaterial")),
+                palette = parseStringMap(obj["palette"]),
+                lighting = parseLightingSpec(obj["lighting"]),
+                voxels = parseVoxelLayer(obj["voxels"]),
+            )
+        }
+        if (raw.isEmpty()) return emptyList()
+
+        val maxX = raw.maxOf { it.x + it.width }
+        val maxY = raw.maxOf { it.y + it.height }
+        val maxCoord = maxOf(maxX, maxY)
+        val needsGridLayout = raw.any { it.x < 0f || it.y < 0f || it.width <= 0f || it.height <= 0f }
+
+        return if (needsGridLayout) {
+            val cols = if (raw.size <= 4) 2 else 3
+            val rows = (raw.size + cols - 1) / cols
+            val cellW = 0.92f / cols
+            val cellH = 0.90f / rows
+            raw.mapIndexed { i, room ->
+                val col = i % cols
+                val row = i / cols
+                room.copy(
+                    x = 0.04f + col * cellW,
+                    y = 0.05f + row * cellH,
+                    width = (cellW - 0.02f).coerceAtLeast(0.18f),
+                    height = (cellH - 0.03f).coerceAtLeast(0.20f),
+                    furnitureItems = emptyList(),
+                    doorways = emptyList(),
+                    windows = emptyList(),
+                )
+            }
+        } else if (maxCoord > 1.05f) {
+            // Normalize cleanly by viewBox (e.g. 640 x 440) when coordinates exceed [0, 1]
+            val scaleX = when {
+                vbW != null && vbW > 10f && maxX <= vbW * 1.15f -> vbW
+                maxCoord <= 100f -> 100f
+                else -> maxX.coerceAtLeast(1f)
+            }
+            val scaleY = when {
+                vbH != null && vbH > 10f && maxY <= vbH * 1.15f -> vbH
+                maxCoord <= 100f -> 100f
+                else -> maxY.coerceAtLeast(1f)
+            }
+            raw.map { r ->
+                r.copy(
+                    x = (r.x / scaleX).coerceIn(0f, 0.95f),
+                    y = (r.y / scaleY).coerceIn(0f, 0.95f),
+                    width = (r.width / scaleX).coerceIn(0.08f, 1f),
+                    height = (r.height / scaleY).coerceIn(0.08f, 1f),
+                    furnitureItems = r.furnitureItems.map { f ->
+                        f.copy(
+                            x = (f.x / scaleX).coerceIn(0f, 1f),
+                            y = (f.y / scaleY).coerceIn(0f, 1f),
+                            width = (f.width / scaleX).coerceIn(0.01f, 1f),
+                            height = (f.height / scaleY).coerceIn(0.01f, 1f),
+                        )
+                    },
+                    doorways = r.doorways.map { d ->
+                        val refScale = minOf(scaleX, scaleY)
+                        d.copy(
+                            x = (d.x / scaleX).coerceIn(0f, 1f),
+                            y = (d.y / scaleY).coerceIn(0f, 1f),
+                            radiusNorm = (d.radiusNorm / refScale).coerceIn(0.02f, 0.14f),
+                        )
+                    },
+                    windows = r.windows.map { w ->
+                        val axisScale = if (w.side == "left" || w.side == "right") scaleY else scaleX
+                        w.copy(
+                            x = (w.x / scaleX).coerceIn(0f, 1f),
+                            y = (w.y / scaleY).coerceIn(0f, 1f),
+                            lengthNorm = (w.lengthNorm / axisScale).coerceIn(0.03f, 0.5f),
+                        )
+                    },
+                )
+            }
+        } else {
+            raw
+        }
+    }
+
+    private fun extractVirtualNodes(
+        dataObj: JsonObject,
+        worldObj: JsonObject?,
+        currentPlaceId: String,
+    ): List<VirtualWorldNode> {
+        // 1. Prefer v2.3.0 explicit `nodes` array in `/api/state` or `/api/bootstrap`
+        val rawNodes = (dataObj["nodes"] as? JsonArray)
+        if (rawNodes != null && rawNodes.isNotEmpty()) {
+            return rawNodes.mapIndexedNotNull { idx, elem ->
+                val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+                val pid = firstNonBlank(obj.stringField("place_id"), obj.stringField("id")) ?: "node_$idx"
+                val name = firstNonBlank(obj.stringField("name"), obj.stringField("label")) ?: return@mapIndexedNotNull null
+                val x = (obj.floatField("x_pct") ?: obj.floatField("canvas_x") ?: 0.5f).coerceIn(0.04f, 0.96f)
+                val y = (obj.floatField("y_pct") ?: obj.floatField("canvas_y") ?: 0.5f).coerceIn(0.06f, 0.94f)
+                val fog = obj.stringField("fog_state").orEmpty().ifBlank {
+                    if (obj.booleanField("discovered") == false) "unknown" else "discovered"
+                }
+                VirtualWorldNode(
+                    placeId = pid,
+                    name = name,
+                    city = obj.stringField("city").orEmpty(),
+                    kind = obj.stringField("kind").orEmpty().ifBlank { "landmark" },
+                    xPct = x,
+                    yPct = y,
+                    fogState = fog,
+                    discovered = obj.booleanField("discovered") ?: (fog != "unknown"),
+                    isHome = obj.booleanField("is_home") == true,
+                    isCurrent = obj.booleanField("is_current") == true || (currentPlaceId.isNotBlank() && pid == currentPlaceId),
+                    indoorSpaceId = obj.stringField("indoor_space_id").orEmpty(),
+                    summary = firstNonBlank(obj.stringField("summary"), obj.stringField("description")).orEmpty(),
+                )
+            }
+        }
+
+        // 2. Fallback to `places` array + `world.vector_map.anchors` + `world.discovered_place_ids`
+        val places = dataObj["places"] as? JsonArray ?: return emptyList()
+        val anchors = (worldObj?.get("vector_map") as? JsonObject)?.get("anchors") as? JsonObject
+        val discoveredSet = (worldObj?.get("discovered_place_ids") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.toSet()
+            .orEmpty()
+        val familiarity = worldObj?.stringField("world_familiarity").orEmpty()
+        return places.mapIndexedNotNull { idx, elem ->
+            val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+            val pid = firstNonBlank(obj.stringField("place_id"), obj.stringField("id")) ?: "place_$idx"
+            val name = firstNonBlank(obj.stringField("name"), obj.stringField("label")) ?: return@mapIndexedNotNull null
+            val anchorArr = anchors?.get(pid) as? JsonArray
+            val x = ((anchorArr?.getOrNull(0) as? JsonPrimitive)?.floatOrNull
+                ?: obj.floatField("canvas_x")
+                ?: obj.floatField("x_pct")
+                ?: (0.2f + (idx % 4) * 0.2f)).coerceIn(0.05f, 0.95f)
+            val y = ((anchorArr?.getOrNull(1) as? JsonPrimitive)?.floatOrNull
+                ?: obj.floatField("canvas_y")
+                ?: obj.floatField("y_pct")
+                ?: (0.25f + (idx / 4) * 0.25f)).coerceIn(0.08f, 0.92f)
+            val isDisc = familiarity != "fog_explore" || pid == currentPlaceId || pid in discoveredSet
+            VirtualWorldNode(
+                placeId = pid,
+                name = name,
+                city = obj.stringField("city").orEmpty(),
+                kind = obj.stringField("kind").orEmpty().ifBlank { "landmark" },
+                xPct = x,
+                yPct = y,
+                fogState = if (isDisc) "discovered" else "unknown",
+                discovered = isDisc,
+                isHome = obj.stringField("kind").equals("home", ignoreCase = true),
+                isCurrent = currentPlaceId.isNotBlank() && pid == currentPlaceId,
+                indoorSpaceId = obj.stringField("indoor_space_id").orEmpty(),
+                summary = firstNonBlank(obj.stringField("summary"), obj.stringField("description")).orEmpty(),
+            )
+        }
+    }
+
+    private fun extractVirtualRoutes(
+        dataObj: JsonObject,
+        vectorMapObj: JsonObject?,
+    ): List<VirtualWorldRoute> {
+        val rawRoutes = (dataObj["routes"] as? JsonArray)
+            ?: (dataObj["edges"] as? JsonArray)
+            ?: (vectorMapObj?.get("routes") as? JsonArray)
+            ?: return emptyList()
+        return rawRoutes.mapIndexedNotNull { idx, elem ->
+            val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+            val fromId = firstNonBlank(obj.stringField("from_place_id"), obj.stringField("from")).orEmpty()
+            val toId = firstNonBlank(obj.stringField("to_place_id"), obj.stringField("to")).orEmpty()
+            if (fromId.isBlank() || toId.isBlank()) return@mapIndexedNotNull null
+            VirtualWorldRoute(
+                edgeId = firstNonBlank(obj.stringField("edge_id"), obj.stringField("id")) ?: "edge_$idx",
+                fromPlaceId = fromId,
+                toPlaceId = toId,
+                mode = obj.stringField("mode").orEmpty().ifBlank { "walk" },
+                durationMinutes = obj.intField("duration_minutes") ?: 0,
+                label = obj.stringField("label").orEmpty(),
+            )
+        }
+    }
+
+    private fun defaultFlooringForKind(kind: String): String = when (kind.lowercase()) {
+        "music", "study" -> "herringbone"
+        "balcony", "courtyard", "alchemy", "observatory" -> "slate_tile"
+        "kitchen", "hallway" -> "terrazzo"
+        "tea" -> "tatami"
+        else -> "oak_plank"
+    }
+
+    private fun resolveRelativeAssetUrl(baseUrl: String, raw: String): String {
+        var clean = raw.trim()
+        if (clean.isEmpty()) return ""
+        if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            return clean
+        }
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) return ""
+        while (clean.startsWith("./")) {
+            clean = clean.removePrefix("./")
+        }
+        return when {
+            clean.startsWith("/map/") -> "$cleanBase$clean"
+            clean.startsWith("/") -> "$cleanBase/map$clean"
+            else -> "$cleanBase/map/$clean"
+        }
+    }
+
+    private fun extractActions(elem: JsonElement?): List<String> {
+        val array = elem as? JsonArray ?: return emptyList()
+        return array.mapNotNull { item ->
+            when (item) {
+                is JsonPrimitive -> item.contentOrNull?.takeIf { it.isNotBlank() }
+                is JsonObject -> firstNonBlank(
+                    item.stringField("label"),
+                    item.stringField("title"),
+                    item.stringField("name"),
+                    item.stringField("action"),
+                )
+                else -> null
+            }
+        }
+    }
+
+    private fun JsonObject.stringField(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    private fun JsonObject.booleanField(key: String): Boolean? =
+        (this[key] as? JsonPrimitive)?.booleanOrNull
+
+    private fun JsonObject.doubleField(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.doubleOrNull
+
+    private fun JsonObject.floatField(key: String): Float? =
+        (this[key] as? JsonPrimitive)?.floatOrNull
+
+    private fun JsonObject.intField(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.intOrNull
+
+    private fun firstNonBlank(vararg values: String?): String? =
+        values.firstOrNull { !it.isNullOrBlank() }
+
+    private fun roundToSixDecimals(value: Double): Double =
+        round(value * 1_000_000.0) / 1_000_000.0
+
+    // endregion
+
+    companion object {
+        const val LONG_REQUEST_READ_TIMEOUT_SEC = 90L
+        const val ROOM_CREATE_READ_TIMEOUT_SEC = LONG_REQUEST_READ_TIMEOUT_SEC
+        const val LEGACY_MOBILE_PREFIX = "/astrbot_plugin_reality_companion/mobile"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val V2_ONLY_404_PATHS = setOf(
+            "/companion/presence",
+            "/auth/pair",
+            "/auth/refresh",
+            "/auth/qr-redeem",
+            "/auth/devices",
+            "/auth/revoke",
+            "/moment",
+            "/room/invite",
+            "/room/join",
+            "/travel/event",
+            "/travel/plan",
+            "/device/life-signals",
+        )
+    }
+}

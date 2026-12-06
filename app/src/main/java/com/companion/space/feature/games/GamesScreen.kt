@@ -1,0 +1,736 @@
+package com.companion.space.feature.games
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.companion.space.core.search.botanicalPulseHighlight
+import com.companion.space.ui.components.CompanionAvatar
+import com.companion.space.ui.components.GlassCard
+import com.companion.space.ui.theme.BotanicalTheme
+import kotlinx.coroutines.delay
+
+@Composable
+fun GamesScreen(
+    onOpenGameRoom: (gameType: String, title: String, roomUrl: String) -> Unit,
+    embeddedInTogether: Boolean = false,
+    focusGameIdSignal: Pair<Int, String>? = null,
+    onConsumeFocusGameId: () -> Unit = {},
+    viewModel: GamesViewModel = hiltViewModel(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = BotanicalTheme.colors
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val listState = rememberLazyListState()
+    var highlightedGameId by remember { mutableStateOf<String?>(null) }
+
+    // Strictly at-most-once Channel delivery so popping back from GameRoomScreen can NEVER bounce back!
+    LaunchedEffect(viewModel) {
+        viewModel.launchEvents.collect { launch ->
+            viewModel.consumePendingLaunch()
+            onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl)
+        }
+    }
+
+    LaunchedEffect(focusGameIdSignal, state.games.size) {
+        val targetGameId = focusGameIdSignal?.second ?: return@LaunchedEffect
+        if (state.games.isEmpty()) return@LaunchedEffect
+        viewModel.selectCategory(GameCategory.ALL)
+        val idxInGames = state.games.indexOfFirst {
+            it.canonicalKind.equals(targetGameId, ignoreCase = true) ||
+                it.gameType.equals(targetGameId, ignoreCase = true)
+        }
+        onConsumeFocusGameId()
+        if (idxInGames >= 0) {
+            val headerOffset = (if (!embeddedInTogether) 1 else 0) + 2 +
+                (if (state.launchingGameType != null) 1 else 0) +
+                (if (state.errorMessage != null) 1 else 0)
+            runCatching { listState.animateScrollToItem((headerOffset + idxInGames).coerceAtLeast(0)) }
+            highlightedGameId = state.games[idxInGames].gameType
+            delay(1_260L)
+            highlightedGameId = null
+        }
+    }
+
+    val listModifier = if (embeddedInTogether) {
+        Modifier.fillMaxSize()
+    } else {
+        Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(colors.backgroundAccent, colors.background),
+                ),
+            )
+            .statusBarsPadding()
+            .displayCutoutPadding()
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = listModifier,
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = if (embeddedInTogether) 4.dp else 14.dp,
+            bottom = 116.dp + navBarBottom,
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // 1. Crisp Header (omitted when embedded under TogetherHubScreen's CompanionSegmentedBar)
+        if (!embeddedInTogether) {
+            item(key = "games_header") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "和${state.roleName}玩一局",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (state.isGamesServiceReady) {
+                            "选一款喜欢的小游戏，随时默契开局"
+                        } else {
+                            "连接陪伴小屋后，随时开启实时默契对局"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // 2. Flagship Total Scoreboard Overview Banner
+        item(key = "games_total_scoreboard") {
+            TotalScoreboardCard(
+                roleName = state.roleName,
+                avatarUrl = state.avatarUrl,
+                isServiceReady = state.isGamesServiceReady,
+                userWins = state.totalUserWins,
+                draws = state.totalDraws,
+                companionWins = state.totalCompanionWins,
+                totalMatches = state.totalMatches,
+            )
+        }
+
+        // 3. Clean Pill Category Filter Row (全部 · 棋类 · 互动 · 休闲)
+        item(key = "games_category_filters") {
+            GameCategoryFilterRow(
+                selected = state.selectedCategory,
+                onSelect = viewModel::selectCategory,
+            )
+        }
+
+        // 4. Airy Cancellable Room-Creation Progress Banner
+        if (state.launchingGameType != null) {
+            item(key = "games_launching_banner") {
+                GlassCard(
+                    containerColor = colors.accentSoft,
+                    borderColor = colors.accentBorder,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.accentPrimary,
+                                strokeWidth = 2.2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "正在为「${state.launchingGameTitle ?: "游戏"}」准备房间…",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = colors.frostedCard,
+                                border = BorderStroke(1.dp, colors.accentBorder),
+                            ) {
+                                Text(
+                                    text = "${state.launchingElapsedSeconds}s",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = colors.accentPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                        state.busyHintMessage?.let { hint ->
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            OutlinedButton(
+                                onClick = viewModel::cancelGameLaunch,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.accentBorder),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                modifier = Modifier.height(36.dp),
+                            ) {
+                                Text(
+                                    text = "取消准备",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.accentPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Airy Refined Error Banner (icon + warm plain Chinese on top, cleanly spaced action pills below)
+        state.errorMessage?.let { err ->
+            item(key = "games_error") {
+                GlassCard(
+                    containerColor = colors.coralAlertSoft,
+                    borderColor = colors.coralAlertBorder,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = colors.coralAlert,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(20.dp),
+                            )
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = viewModel::clearError,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.coralAlertBorder),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                modifier = Modifier.height(36.dp),
+                            ) {
+                                Text(
+                                    text = "知道了",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (state.canRetryLastFailed) {
+                                Button(
+                                    onClick = viewModel::retryLastFailedGame,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.accentPrimary,
+                                        contentColor = colors.accentOnPrimary,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "重试",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Refined Game Cards with Bespoke Emblem Badges + Category Tags + Never-Truncated Scores
+        items(state.filteredGames, key = { it.gameType }) { game ->
+            val isLaunching = state.launchingGameType == game.gameType
+            val userWins = game.stats?.userWins ?: 0
+            val companionWins = game.stats?.companionWins ?: 0
+            val draws = game.stats?.draws ?: 0
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .botanicalPulseHighlight(
+                        active = highlightedGameId == game.gameType,
+                        cornerRadius = 22.dp,
+                    ),
+            ) {
+                GameCatalogCard(
+                    game = game,
+                    roleName = state.roleName,
+                    userWins = userWins,
+                    companionWins = companionWins,
+                    draws = draws,
+                    isLaunching = isLaunching,
+                    onClick = { viewModel.launchGame(game) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TotalScoreboardCard(
+    roleName: String,
+    avatarUrl: String,
+    isServiceReady: Boolean,
+    userWins: Int,
+    draws: Int,
+    companionWins: Int,
+    totalMatches: Int,
+) {
+    val colors = BotanicalTheme.colors
+    GlassCard(
+        containerColor = colors.frostedCardStrong,
+        borderColor = colors.accentBorder,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CompanionAvatar(
+                    avatarUrl = avatarUrl,
+                    roleName = roleName,
+                    isPaired = isServiceReady,
+                    fallbackIconSize = 18.dp,
+                    initialStyle = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.size(38.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "默契总战绩",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = if (totalMatches > 0) "本机已记录 $totalMatches 场对局" else "胜负战绩自动保存在本机",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isServiceReady) colors.accentSoft else colors.surfaceElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isServiceReady) colors.accentBorder else colors.hairlineRim,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isServiceReady) colors.success else colors.textTertiary),
+                        )
+                        Text(
+                            text = if (isServiceReady) "在线" else "待连接",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (isServiceReady) colors.accentPrimary else colors.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ScoreboardStatCell(
+                    label = "我赢了",
+                    value = userWins,
+                    valueColor = colors.accentPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                ScoreboardStatCell(
+                    label = "平局",
+                    value = draws,
+                    valueColor = colors.warmLamp,
+                    modifier = Modifier.weight(1f),
+                )
+                ScoreboardStatCell(
+                    label = "${roleName}赢",
+                    value = companionWins,
+                    valueColor = colors.coralAlert,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScoreboardStatCell(
+    label: String,
+    value: Int,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BotanicalTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceElevated)
+            .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp))
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = value.toString(),
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = valueColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun GameCategoryFilterRow(
+    selected: GameCategory,
+    onSelect: (GameCategory) -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        GameCategory.entries.forEach { cat ->
+            val isSelected = cat == selected
+            Surface(
+                onClick = { onSelect(cat) },
+                shape = RoundedCornerShape(999.dp),
+                color = if (isSelected) colors.accentPrimary else colors.frostedCard,
+                border = BorderStroke(
+                    1.dp,
+                    if (isSelected) colors.accentPrimary else colors.hairlineRim,
+                ),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = cat.label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (isSelected) colors.accentOnPrimary else colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameCatalogCard(
+    game: GameCatalogItem,
+    roleName: String,
+    userWins: Int,
+    companionWins: Int,
+    draws: Int,
+    isLaunching: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    GlassCard(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            GameEmblemBadge(gameKind = game.canonicalKind)
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(
+                        text = game.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = colors.accentSoft,
+                        border = BorderStroke(0.75.dp, colors.accentBorder),
+                    ) {
+                        Text(
+                            text = game.categoryTag,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.accentPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        )
+                    }
+                }
+
+                Text(
+                    text = game.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Spacer(modifier = Modifier.height(1.dp))
+
+                // Never-truncated compact score pill: digits ALWAYS 100% visible!
+                NeverTruncatedScorePill(
+                    userWins = userWins,
+                    partnerName = roleName,
+                    companionWins = companionWins,
+                    draws = draws,
+                )
+            }
+
+            // Tactile Emerald Start CTA Pill
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.accentPrimary,
+                contentColor = colors.accentOnPrimary,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (isLaunching) {
+                        CircularProgressIndicator(
+                            color = colors.accentOnPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "开始${game.title}",
+                            tint = colors.accentOnPrimary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Text(
+                            text = "开局",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.accentOnPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Displays both win counts inside a crisp pill so BOTH score numbers are mathematically
+ * guaranteed NEVER to be clipped by `…` regardless of partner name length.
+ */
+@Composable
+private fun NeverTruncatedScorePill(
+    userWins: Int,
+    partnerName: String,
+    companionWins: Int,
+    draws: Int,
+) {
+    val colors = BotanicalTheme.colors
+    val cleanName = partnerName.trim().ifBlank { "伙伴" }
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = colors.surfaceElevated,
+        border = BorderStroke(0.75.dp, colors.hairlineRim),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (cleanName.length <= 3) {
+                Text(
+                    text = GameRoomBridge.formatCompactScorePill(
+                        userWins = userWins,
+                        partnerName = cleanName,
+                        companionWins = companionWins,
+                        draws = draws,
+                    ),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colors.accentPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            } else {
+                // Front-load both score digits so they are NEVER truncated even for long names!
+                Text(
+                    text = "我 $userWins : $companionWins",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colors.accentPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    text = cleanName,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (draws > 0) {
+                    Text(
+                        text = "· 平$draws",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = colors.textTertiary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}

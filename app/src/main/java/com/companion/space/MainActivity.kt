@@ -1,0 +1,378 @@
+package com.companion.space
+
+import android.app.PictureInPictureParams
+import android.content.ComponentCallbacks2
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.os.Bundle
+import android.util.Rational
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.companion.space.core.activity.DeviceContextSyncManager
+import com.companion.space.core.activity.NowPlayingListenerService
+import com.companion.space.core.model.HapticFeedbackEngine
+import com.companion.space.core.model.LocationShareMode
+import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.network.CompanionAvatarSyncer
+import com.companion.space.data.repository.CompanionRepository
+import com.companion.space.data.repository.HealthTelemetryRepository
+import com.companion.space.data.repository.LocationRepository
+import com.companion.space.data.repository.PrivacySettingsRepository
+import com.companion.space.data.repository.TogetherRepository
+import com.companion.space.feature.map.LocalRetainedMapWebViewHost
+import com.companion.space.feature.map.RetainedMapWebViewHost
+import com.companion.space.feature.settings.LocationTileComponentController
+import com.companion.space.ui.navigation.CompanionNavHost
+import com.companion.space.ui.navigation.IncomingAppAction
+import com.companion.space.ui.navigation.parseIntentToAppAction
+import com.companion.space.ui.theme.AvatarDynamicThemeEngine
+import com.companion.space.ui.theme.CompanionSpaceTheme
+import com.companion.space.ui.theme.LocalBotanicalGlassBackdrop
+import com.companion.space.ui.theme.rememberAvatarSeedColor
+import com.companion.space.ui.theme.rememberBotanicalGlassBackdropState
+import com.companion.space.ui.theme.resolveSystemBarAppearance
+import com.companion.space.widget.WidgetStateStore
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import javax.inject.Inject
+
+/**
+ * Thin Edge-to-Edge host Activity for Companion Space.
+ * Dynamically synchronizes system status/navigation bar contrast with [CompanionSpaceTheme],
+ * guards `companion://map` deep links safely in map-free Pure Companion mode, and delegates
+ * all feature logic to ViewModels and [CompanionNavHost].
+ */
+@AndroidEntryPoint
+class MainActivity : ComponentActivity() {
+
+    @Inject lateinit var privacySettingsRepository: PrivacySettingsRepository
+    @Inject lateinit var companionRepository: CompanionRepository
+    @Inject lateinit var togetherRepository: TogetherRepository
+    @Inject lateinit var locationRepository: LocationRepository
+    @Inject lateinit var healthTelemetryRepository: HealthTelemetryRepository
+    @Inject lateinit var deviceContextSyncManager: DeviceContextSyncManager
+    @Inject lateinit var hapticEngine: HapticFeedbackEngine
+
+    private var pendingAction by mutableStateOf<IncomingAppAction?>(null)
+    private lateinit var retainedMapWebViewHost: RetainedMapWebViewHost
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        retainedMapWebViewHost = RetainedMapWebViewHost(
+            activityContext = this,
+            hapticEngine = hapticEngine,
+        )
+        pendingAction = parseIntentToAppAction(intent)
+
+        setContent {
+            val settings by privacySettingsRepository.settings.collectAsStateWithLifecycle(
+                initialValue = PrivacySettings(),
+            )
+            val presence by companionRepository.presence.collectAsStateWithLifecycle()
+            val gatewayStatus by companionRepository.gatewayStatus.collectAsStateWithLifecycle()
+            val effectiveMapEnabled by companionRepository.effectiveMapEnabled.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val systemBarAppearance = resolveSystemBarAppearance(
+                themeMode = settings.themeMode,
+                systemDark = systemDark,
+                companionIsNight = presence.weather.isNight,
+            )
+            val useDark = systemBarAppearance.isDarkTheme
+
+            // Dynamically sync system status bar & navigation bar icon contrast across all 4
+            // system/app dark-light combinations (including ATMOSPHERE_AUTO day/night transitions).
+            DisposableEffect(useDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = createStatusBarStyle(useDark = useDark),
+                    navigationBarStyle = createNavigationBarStyle(useDark = useDark),
+                )
+                onDispose {}
+            }
+
+            // Unified adaptive map feature gate: sync tiles, widgets, residual WebView & deep links
+            LaunchedEffect(effectiveMapEnabled) {
+                LocationTileComponentController.syncLocationTilesVisibility(
+                    context = this@MainActivity,
+                    enabled = effectiveMapEnabled,
+                )
+                runCatching {
+                    WidgetStateStore.updateMapEnabled(this@MainActivity, effectiveMapEnabled)
+                }
+                if (!effectiveMapEnabled && ::retainedMapWebViewHost.isInitialized) {
+                    runCatching { retainedMapWebViewHost.destroy() }
+                }
+            }
+
+            val mapDeepLinkAllowed = resolveMapDeepLinkAllowed(
+                presenceMapAvailable = presence.mapAvailable,
+                gatewayMapAvailable = gatewayStatus?.map?.available == true,
+                explicitMapFeatureEnabled = effectiveMapEnabled,
+            )
+            val guardedIncomingAction = sanitizeIncomingActionForMapAvailability(
+                action = pendingAction,
+                mapFeatureEnabled = mapDeepLinkAllowed,
+            )
+            LaunchedEffect(pendingAction, mapDeepLinkAllowed) {
+                if (pendingAction is IncomingAppAction.OpenMapTab && !mapDeepLinkAllowed) {
+                    pendingAction = null
+                }
+            }
+
+            // OKLCH avatar dynamic seed extraction & live synchronization to desktop Glance widgets
+            val syncedAvatarFallback = remember(presence.avatarUrl, settings.customAvatarPath) {
+                val synced = File(filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
+                if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
+            }
+            val effectiveAvatarSource = settings.customAvatarPath.trim()
+                .ifBlank { presence.avatarUrl.trim() }
+                .ifBlank { syncedAvatarFallback }
+            val dynamicAvatarSeedColor = rememberAvatarSeedColor(
+                avatarSource = effectiveAvatarSource,
+                enabled = settings.dynamicAvatarThemeEnabled,
+            )
+
+            LaunchedEffect(
+                settings.dynamicAvatarThemeEnabled,
+                dynamicAvatarSeedColor,
+                settings.accentPalette,
+                settings.themeMode,
+            ) {
+                val nextSeedArgb = if (settings.dynamicAvatarThemeEnabled && dynamicAvatarSeedColor != null) {
+                    AvatarDynamicThemeEngine.toOpaqueArgb(dynamicAvatarSeedColor).toLong() and 0xFFFFFFFFL
+                } else {
+                    null
+                }
+                val needsSync = withContext(Dispatchers.IO) {
+                    val current = WidgetStateStore.readSnapshot(this@MainActivity)
+                    current.accentPaletteName != settings.accentPalette.name ||
+                        current.themeModeName != settings.themeMode.name ||
+                        current.dynamicSeedArgb != nextSeedArgb
+                }
+                if (needsSync) {
+                    runCatching {
+                        WidgetStateStore.updateThemeAndAppearance(
+                            context = this@MainActivity,
+                            accentPalette = settings.accentPalette,
+                            themeMode = settings.themeMode,
+                            dynamicSeedArgb = nextSeedArgb,
+                            clearDynamicSeed = !settings.dynamicAvatarThemeEnabled,
+                        )
+                    }
+                }
+            }
+
+            val glassBackdropState = rememberBotanicalGlassBackdropState()
+
+            CompanionSpaceTheme(
+                themeMode = settings.themeMode,
+                accentPalette = settings.accentPalette,
+                frostedDepth = settings.frostedDepth,
+                companionIsNight = presence.weather.isNight,
+                dynamicAvatarSeedColor = dynamicAvatarSeedColor,
+            ) {
+                val resolvedDisplayName = settings.customRoleAlias.trim()
+                    .ifBlank { presence.roleName.trim() }
+                    .ifBlank { "伙伴" }
+                CompositionLocalProvider(
+                    LocalRetainedMapWebViewHost provides retainedMapWebViewHost,
+                    LocalBotanicalGlassBackdrop provides glassBackdropState,
+                ) {
+                    CompanionNavHost(
+                        incomingAction = guardedIncomingAction,
+                        onConsumeIncomingAction = { pendingAction = null },
+                        onEnterPip = ::enterCompanionPipMode,
+                        hapticEngine = hapticEngine,
+                        companionRepository = companionRepository,
+                        togetherRepository = togetherRepository,
+                        companionDisplayName = resolvedDisplayName,
+                        effectiveMapEnabledOverride = effectiveMapEnabled,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::retainedMapWebViewHost.isInitialized) {
+            retainedMapWebViewHost.resumeFromBackground()
+        }
+        companionRepository.startRealtimePush()
+        deviceContextSyncManager.onAppForegrounded()
+        lifecycleScope.launch {
+            val settings = privacySettingsRepository.currentSettings()
+            if (shouldTriggerForegroundLocationSync(
+                    mode = settings.effectiveLocationShareMode,
+                    isStealthActive = settings.isLocationStealthActive(),
+                    lastSuccessfulUploadAtMs = locationRepository.lastSuccessfulUploadAtMs.value,
+                )
+            ) {
+                runCatching { locationRepository.uploadCurrentLocationNow() }
+            }
+            if (settings.healthConnectEnabled) {
+                runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
+            }
+            if (settings.nowPlayingEnabled || settings.lifeSignalsEnabled) {
+                NowPlayingListenerService.requestRebindSafely(this@MainActivity)
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isInPictureInPictureMode) {
+            if (::retainedMapWebViewHost.isInitialized) {
+                retainedMapWebViewHost.pauseForBackground()
+            }
+            companionRepository.stopRealtimePush()
+            deviceContextSyncManager.onAppBackgrounded()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::retainedMapWebViewHost.isInitialized && shouldTrimMapGpuMemory(level)) {
+            retainedMapWebViewHost.trimGpuMemory()
+        }
+    }
+
+    override fun onDestroy() {
+        if (::retainedMapWebViewHost.isInitialized) {
+            retainedMapWebViewHost.destroy()
+        }
+        super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        parseIntentToAppAction(intent)?.let { action ->
+            pendingAction = action
+        }
+    }
+
+    private fun enterCompanionPipMode() {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .build()
+        runCatching { enterPictureInPictureMode(params) }
+    }
+
+    companion object {
+        const val FOREGROUND_RESUME_STALE_THRESHOLD_MS = 60_000L
+
+        // Standard Material / Now in Android translucent scrims for legacy 3-button nav contrast.
+        private val LIGHT_SYSTEM_BAR_DARK_SCRIM = AndroidColor.argb(0x80, 0x1B, 0x1B, 0x1B)
+
+        /**
+         * Builds the edge-to-edge status bar style for the resolved theme polarity:
+         * - `useDark = true` -> dark bar with light (white) status icons/clock
+         * - `useDark = false` -> light bar with dark status icons/clock
+         */
+        fun createStatusBarStyle(useDark: Boolean): SystemBarStyle = if (useDark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(
+                scrim = AndroidColor.TRANSPARENT,
+                darkScrim = LIGHT_SYSTEM_BAR_DARK_SCRIM,
+            )
+        }
+
+        /**
+         * Builds the edge-to-edge navigation bar style matching [useDark].
+         */
+        fun createNavigationBarStyle(useDark: Boolean): SystemBarStyle = if (useDark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(
+                scrim = AndroidColor.TRANSPARENT,
+                darkScrim = LIGHT_SYSTEM_BAR_DARK_SCRIM,
+            )
+        }
+
+        /**
+         * Resolves whether `companion://map` / `OpenMapTab` deep links are allowed to navigate to
+         * the map screen. Accepts an optional [explicitMapFeatureEnabled] override so
+         * `MapFeatureMode` / `effectiveMapEnabled` state plugs in cleanly with a single argument.
+         */
+        fun resolveMapDeepLinkAllowed(
+            presenceMapAvailable: Boolean,
+            gatewayMapAvailable: Boolean,
+            explicitMapFeatureEnabled: Boolean? = null,
+        ): Boolean = explicitMapFeatureEnabled ?: (presenceMapAvailable || gatewayMapAvailable)
+
+        /**
+         * Safe deep-link fallback guard for map-free Pure Companion mode.
+         * When [mapFeatureEnabled] is `false`, `companion://map` (`IncomingAppAction.OpenMapTab`)
+         * is safely intercepted and converted to [fallbackAction] (default `null`, keeping the user
+         * safely on Home without blank screens or dead routes). All non-map actions pass through.
+         */
+        fun sanitizeIncomingActionForMapAvailability(
+            action: IncomingAppAction?,
+            mapFeatureEnabled: Boolean,
+            fallbackAction: IncomingAppAction? = null,
+        ): IncomingAppAction? {
+            if (action is IncomingAppAction.OpenMapTab && !mapFeatureEnabled) {
+                return fallbackAction
+            }
+            return action
+        }
+
+        /**
+         * Determines whether foreground resume (`MainActivity.onStart`) should trigger an immediate
+         * silent location sync:
+         * - `FOREGROUND_ONLY`: always sync on resume unless stealth active.
+         * - `CONTINUOUS_BACKGROUND`: sync immediately whenever last successful upload age > 60s.
+         */
+        fun shouldTriggerForegroundLocationSync(
+            mode: LocationShareMode,
+            isStealthActive: Boolean,
+            lastSuccessfulUploadAtMs: Long,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Boolean {
+            if (isStealthActive) return false
+            return when (mode) {
+                LocationShareMode.FOREGROUND_ONLY -> true
+                LocationShareMode.CONTINUOUS_BACKGROUND -> {
+                    lastSuccessfulUploadAtMs <= 0L ||
+                        (nowMs - lastSuccessfulUploadAtMs) > FOREGROUND_RESUME_STALE_THRESHOLD_MS
+                }
+                LocationShareMode.OFF -> false
+            }
+        }
+
+        /**
+         * Determines whether Android's [ComponentCallbacks2.onTrimMemory] level warrants trimming
+         * non-visible WebGL tile/texture caches inside [RetainedMapWebViewHost].
+         */
+        @Suppress("DEPRECATION")
+        fun shouldTrimMapGpuMemory(level: Int): Boolean = when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+            -> true
+            else -> false
+        }
+    }
+}

@@ -1,0 +1,647 @@
+package com.companion.space.ui.components
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.companion.space.core.network.SafeWebViewProxyHelper
+import com.companion.space.core.network.SafeWebViewResourceInterceptor
+import com.companion.space.ui.theme.BotanicalTheme
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.URI
+import java.util.Collections
+
+private sealed interface SafeWebViewPhase {
+    data object Validating : SafeWebViewPhase
+    data class Ready(val validatedUrl: String, val trustedOrigin: WebOrigin?) : SafeWebViewPhase
+    data class BlockedOrError(val reason: String) : SafeWebViewPhase
+}
+
+data class WebOrigin(
+    val scheme: String,
+    val host: String,
+    val port: Int,
+)
+
+/**
+ * Pure helper verifying strict same-origin containment (scheme + host + effective port).
+ */
+internal object SafeWebViewOriginGuard {
+    fun extractOrigin(rawUrl: String?): WebOrigin? {
+        if (rawUrl.isNullOrBlank()) return null
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" } ?: return null
+        val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+        val port = when {
+            uri.port > 0 -> uri.port
+            scheme == "https" -> 443
+            else -> 80
+        }
+        return WebOrigin(scheme = scheme, host = host, port = port)
+    }
+
+    fun isSameOrigin(trustedOrigin: WebOrigin?, candidateUrl: String?): Boolean {
+        if (trustedOrigin == null) return false
+        val target = extractOrigin(candidateUrl) ?: return false
+        return trustedOrigin == target
+    }
+}
+
+/**
+ * Reusable Compose WebView wrapper that:
+ * 1. Validates every URL asynchronously on Dispatchers.IO BEFORE loading.
+ * 2. Enforces strict same-origin navigation containment for Work/Game/Map rooms.
+ * 3. Supports `WebChromeClient.onPermissionRequest` (audio/video ONLY on trusted room origin)
+ *    with Android runtime permission prompting.
+ * 4. Supports `WebChromeClient.onShowFileChooser` via ActivityResult picker without ever freezing.
+ */
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+@Composable
+fun SafeWebView(
+    url: String,
+    validateUrlOnIo: suspend (String) -> Result<String>,
+    modifier: Modifier = Modifier,
+    enforceSameOrigin: Boolean = true,
+    refreshKey: Int = 0,
+    resourceInterceptor: SafeWebViewResourceInterceptor? = null,
+    onFatalAssetLoadFailure: (() -> Unit)? = null,
+    jsBridge: Pair<String, Any>? = null,
+    onPageFinishedScript: String? = null,
+    onWebViewReady: ((WebView) -> Unit)? = null,
+) {
+    val colors = BotanicalTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val normalizedInputUrl = remember(url) { SafeWebViewProxyHelper.normalizeMapProxyUrl(url) }
+    val logicalInputUrl = remember(normalizedInputUrl) { SafeWebViewProxyHelper.stripUrlFragment(normalizedInputUrl) }
+    var retryCounter by remember { mutableIntStateOf(0) }
+    val effectiveAttempt = refreshKey + retryCounter
+    var phase by remember(logicalInputUrl, effectiveAttempt) { mutableStateOf<SafeWebViewPhase>(SafeWebViewPhase.Validating) }
+    var isPageLoading by remember { mutableStateOf(true) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var pageErrorMessage by remember(logicalInputUrl, effectiveAttempt) { mutableStateOf<String?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
+    var lastLoadedAttempt by remember { mutableIntStateOf(-1) }
+    val preApprovedUrls = remember(logicalInputUrl) { Collections.synchronizedSet(mutableSetOf<String>()) }
+    val criticalAssetFailed = remember(logicalInputUrl, effectiveAttempt) { AtomicBoolean(false) }
+    val latestOnFatalAssetFailure by rememberUpdatedState(onFatalAssetLoadFailure)
+    val latestInterceptor by rememberUpdatedState(resourceInterceptor)
+    val latestPageFinishedScript by rememberUpdatedState(onPageFinishedScript)
+
+    // Pending WebView permission & file chooser callbacks
+    var pendingPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+    var pendingFilePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grantMap ->
+        val req = pendingPermissionRequest
+        pendingPermissionRequest = null
+        if (req != null) {
+            val allowed = req.resources.filter { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                        grantMap[Manifest.permission.RECORD_AUDIO] == true ||
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                        grantMap[Manifest.permission.CAMERA] == true ||
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    else -> false
+                }
+            }.toTypedArray()
+            runCatching {
+                if (allowed.isNotEmpty()) req.grant(allowed) else req.deny()
+            }
+        }
+    }
+
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { activityResult ->
+        val callback = pendingFilePathCallback
+        pendingFilePathCallback = null
+        if (callback != null) {
+            val parsed = WebChromeClient.FileChooserParams.parseResult(
+                activityResult.resultCode,
+                activityResult.data,
+            )
+            runCatching { callback.onReceiveValue(parsed) }
+        }
+    }
+
+    LaunchedEffect(logicalInputUrl, effectiveAttempt) {
+        phase = SafeWebViewPhase.Validating
+        pageErrorMessage = null
+        criticalAssetFailed.set(false)
+        val validationResult = withContext(Dispatchers.IO) {
+            validateUrlOnIo(normalizedInputUrl)
+        }
+        validationResult.fold(
+            onSuccess = { safeUrl ->
+                val finalUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl(safeUrl)
+                preApprovedUrls.add(finalUrl)
+                preApprovedUrls.add(SafeWebViewProxyHelper.stripUrlFragment(finalUrl))
+                phase = SafeWebViewPhase.Ready(
+                    validatedUrl = finalUrl,
+                    trustedOrigin = SafeWebViewOriginGuard.extractOrigin(finalUrl),
+                )
+            },
+            onFailure = { error ->
+                phase = SafeWebViewPhase.BlockedOrError(
+                    error.message?.ifBlank { null } ?: "该地址未通过私网或加密连接校验，已拦截加载",
+                )
+            },
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { pendingPermissionRequest?.deny() }
+            pendingPermissionRequest = null
+            runCatching { pendingFilePathCallback?.onReceiveValue(null) }
+            pendingFilePathCallback = null
+            webViewRef?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                removeAllViews()
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        when (val current = phase) {
+            is SafeWebViewPhase.Validating -> {
+                SafeWebViewSkeleton(message = "正在安全校验连接地址…")
+            }
+
+            is SafeWebViewPhase.BlockedOrError -> {
+                SafeWebViewErrorCard(
+                    reason = current.reason,
+                    onRetry = { retryCounter++ },
+                )
+            }
+
+            is SafeWebViewPhase.Ready -> {
+                val trustedOrigin = current.trustedOrigin
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.cacheMode = WebSettings.LOAD_DEFAULT
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            runCatching {
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(this, false)
+                            }
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
+                                    if (newProgress >= 100) {
+                                        isPageLoading = false
+                                    }
+                                }
+
+                                override fun onPermissionRequest(request: PermissionRequest?) {
+                                    if (request == null) return
+                                    val reqOrigin = request.origin?.toString()
+                                    if (!SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, reqOrigin)) {
+                                        runCatching { request.deny() }
+                                        return
+                                    }
+
+                                    val desiredResources = request.resources.filter { res ->
+                                        res == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                                            res == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                                    }
+                                    if (desiredResources.isEmpty()) {
+                                        runCatching { request.deny() }
+                                        return
+                                    }
+
+                                    val missingAndroidPerms = mutableListOf<String>()
+                                    if (desiredResources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) &&
+                                        ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        missingAndroidPerms += Manifest.permission.RECORD_AUDIO
+                                    }
+                                    if (desiredResources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) &&
+                                        ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        missingAndroidPerms += Manifest.permission.CAMERA
+                                    }
+
+                                    if (missingAndroidPerms.isEmpty()) {
+                                        runCatching { request.grant(desiredResources.toTypedArray()) }
+                                    } else {
+                                        runCatching { pendingPermissionRequest?.deny() }
+                                        pendingPermissionRequest = request
+                                        mediaPermissionLauncher.launch(missingAndroidPerms.toTypedArray())
+                                    }
+                                }
+
+                                override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                                    if (pendingPermissionRequest === request) {
+                                        pendingPermissionRequest = null
+                                    }
+                                }
+
+                                override fun onShowFileChooser(
+                                    webView: WebView?,
+                                    filePathCallback: ValueCallback<Array<Uri>>?,
+                                    fileChooserParams: FileChooserParams?,
+                                ): Boolean {
+                                    if (filePathCallback == null) return false
+                                    // Always cancel any stale callback first so WebView never locks up
+                                    runCatching { pendingFilePathCallback?.onReceiveValue(null) }
+                                    pendingFilePathCallback = filePathCallback
+                                    val intent = runCatching { fileChooserParams?.createIntent() }.getOrNull()
+                                    if (intent == null) {
+                                        pendingFilePathCallback = null
+                                        filePathCallback.onReceiveValue(null)
+                                        return false
+                                    }
+                                    return runCatching {
+                                        fileChooserLauncher.launch(intent)
+                                        true
+                                    }.getOrElse {
+                                        pendingFilePathCallback = null
+                                        filePathCallback.onReceiveValue(null)
+                                        false
+                                    }
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): WebResourceResponse? {
+                                    val interceptor = latestInterceptor ?: return null
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    if (reqUrl.isBlank()) return null
+                                    val intercepted = interceptor.fetchSameOriginGet(
+                                        trustedOrigin = trustedOrigin,
+                                        requestUrl = reqUrl,
+                                        method = request?.method ?: "GET",
+                                        requestHeaders = request?.requestHeaders.orEmpty(),
+                                        isForMainFrame = request?.isForMainFrame == true,
+                                        bypassCache = effectiveAttempt > 0,
+                                    ) ?: return null
+                                    if (intercepted.isError && intercepted.isCriticalAsset) {
+                                        criticalAssetFailed.set(true)
+                                    }
+                                    return interceptor.toWebResourceResponse(intercepted)
+                                }
+
+                                override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: Bitmap?) {
+                                    isPageLoading = true
+                                    pageErrorMessage = null
+                                }
+
+                                override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+                                    isPageLoading = false
+                                    if (view == null || finishedUrl == "about:blank") return
+                                    // Inject optional trusted same-origin polish/bridge script (e.g. Game Room theme & auto-score)
+                                    val injectJs = latestPageFinishedScript
+                                    if (!injectJs.isNullOrBlank() &&
+                                        SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, finishedUrl)
+                                    ) {
+                                        runCatching { view.evaluateJavascript(injectJs, null) }
+                                    }
+                                    // Verify CSS stylesheets actually loaded so unstyled raw HTML never gets stuck!
+                                    runCatching {
+                                        view.evaluateJavascript(SafeWebViewProxyHelper.STYLESHEET_SANITY_PROBE_JS) { probe ->
+                                            val broken = SafeWebViewProxyHelper.isPageUnstyledOrBroken(
+                                                jsProbeResult = probe,
+                                                criticalAssetFailed = criticalAssetFailed.get(),
+                                            )
+                                            if (broken) {
+                                                val fallback = latestOnFatalAssetFailure
+                                                if (fallback != null) {
+                                                    fallback()
+                                                } else {
+                                                    pageErrorMessage = "实景页面样式未能完整加载，请点击重新加载"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val target = request?.url?.toString().orEmpty()
+                                    if (target.isBlank()) return true
+                                    val scheme = Uri.parse(target).scheme?.lowercase().orEmpty()
+                                    if (scheme != "http" && scheme != "https") {
+                                        return true
+                                    }
+                                    if (enforceSameOrigin && !SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, target)) {
+                                        return true
+                                    }
+                                    val normalizedTarget = SafeWebViewProxyHelper.normalizeMapProxyUrl(target)
+                                    if (preApprovedUrls.contains(normalizedTarget)) {
+                                        return false
+                                    }
+                                    // Always validate asynchronously on Dispatchers.IO so DNS never runs on Main Thread
+                                    scope.launch {
+                                        val check = withContext(Dispatchers.IO) {
+                                            validateUrlOnIo(normalizedTarget)
+                                        }
+                                        check.fold(
+                                            onSuccess = { approved ->
+                                                preApprovedUrls.add(approved)
+                                                view?.loadUrl(approved)
+                                            },
+                                            onFailure = { err ->
+                                                pageErrorMessage = err.message ?: "已拦截不安全的跳转地址"
+                                            },
+                                        )
+                                    }
+                                    return true
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?,
+                                ) {
+                                    val status = errorResponse?.statusCode ?: 0
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    if (status >= 400 && SafeWebViewProxyHelper.isCriticalAssetUrl(
+                                            url = reqUrl,
+                                            isForMainFrame = request?.isForMainFrame == true,
+                                        )
+                                    ) {
+                                        criticalAssetFailed.set(true)
+                                    }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?,
+                                ) {
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    if (request?.isForMainFrame == true) {
+                                        isPageLoading = false
+                                        criticalAssetFailed.set(true)
+                                        val fallback = latestOnFatalAssetFailure
+                                        if (fallback != null) {
+                                            fallback()
+                                        } else {
+                                            pageErrorMessage = "页面暂时无法打开，请检查网络或电脑端房间服务状态"
+                                        }
+                                    } else if (SafeWebViewProxyHelper.isCriticalAssetUrl(reqUrl, false)) {
+                                        criticalAssetFailed.set(true)
+                                    }
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?,
+                                ): Boolean {
+                                    isPageLoading = false
+                                    runCatching {
+                                        (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                                        view?.destroy()
+                                    }
+                                    if (webViewRef === view) {
+                                        webViewRef = null
+                                    }
+                                    pageErrorMessage = if (detail?.didCrash() == true) {
+                                        "页面渲染进程意外中断，点击下方按钮即可恢复"
+                                    } else {
+                                        "系统为节省内存暂停了页面渲染，点击下方按钮即可恢复"
+                                    }
+                                    return true
+                                }
+                            }
+
+                            if (jsBridge != null) {
+                                addJavascriptInterface(jsBridge.second, jsBridge.first)
+                            }
+                            webViewRef = this
+                            onWebViewReady?.invoke(this)
+                            lastLoadedUrl = current.validatedUrl
+                            lastLoadedAttempt = effectiveAttempt
+                            tag = current.validatedUrl
+                            loadUrl(current.validatedUrl)
+                        }
+                    },
+                    update = { webView ->
+                        val taggedLastUrl = (webView.tag as? String) ?: lastLoadedUrl
+                        val needsReload = effectiveAttempt != lastLoadedAttempt ||
+                            SafeWebViewProxyHelper.shouldReloadWebView(
+                                lastLoadedUrl = taggedLastUrl,
+                                currentWebViewUrl = webView.url,
+                                targetUrl = current.validatedUrl,
+                            )
+                        if (needsReload && pageErrorMessage == null) {
+                            val logical = SafeWebViewProxyHelper.stripUrlFragment(current.validatedUrl)
+                            if (preApprovedUrls.contains(current.validatedUrl) || preApprovedUrls.contains(logical)) {
+                                lastLoadedUrl = current.validatedUrl
+                                lastLoadedAttempt = effectiveAttempt
+                                webView.tag = current.validatedUrl
+                                webView.loadUrl(current.validatedUrl)
+                            }
+                        }
+                    },
+                )
+
+                if (isPageLoading && pageErrorMessage == null) {
+                    LinearProgressIndicator(
+                        progress = { (loadProgress / 100f).coerceIn(0.08f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.TopCenter),
+                        color = colors.accentPrimary,
+                        trackColor = colors.surface,
+                    )
+                }
+
+                pageErrorMessage?.let { err ->
+                    SafeWebViewErrorCard(
+                        reason = err,
+                        onRetry = {
+                            pageErrorMessage = null
+                            retryCounter++
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SafeWebViewSkeleton(message: String) {
+    val colors = BotanicalTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        CircularProgressIndicator(
+            color = colors.accentPrimary,
+            strokeWidth = 2.5.dp,
+            modifier = Modifier.size(32.dp),
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary,
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.75f)
+                .height(14.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.surfaceElevated),
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.55f)
+                .height(14.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.surfaceElevated),
+        )
+    }
+}
+
+@Composable
+private fun SafeWebViewErrorCard(
+    reason: String,
+    onRetry: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background.copy(alpha = 0.94f))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WifiOff,
+                    contentDescription = null,
+                    tint = colors.coralAlert,
+                    modifier = Modifier.size(34.dp),
+                )
+                Text(
+                    text = "暂时无法打开页面",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center,
+                )
+                Button(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentPrimary,
+                        contentColor = colors.accentOnPrimary,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(text = "重新加载", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}

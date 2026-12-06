@@ -1,0 +1,1393 @@
+package com.companion.space.feature.together
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.YuvImage
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Exposure
+import androidx.compose.material.icons.rounded.FlashOff
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.WbIncandescent
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.companion.space.core.model.CallTalkMode
+import com.companion.space.core.model.CallTranscriptEntry
+import com.companion.space.core.model.CallTtsLanguage
+import com.companion.space.ui.components.CompanionBottomSheet
+import com.companion.space.ui.components.CompanionAvatar
+import com.companion.space.ui.components.CompanionSegmentedBar
+import com.companion.space.ui.components.GlassCard
+import com.companion.space.ui.components.SegmentedTabItem
+import com.companion.space.ui.theme.BotanicalTheme
+import com.companion.space.ui.theme.CompanionPredictiveBackHandler
+import com.companion.space.ui.theme.predictiveBackGraphics
+import com.companion.space.ui.theme.rememberPredictiveBackState
+import com.companion.space.ui.theme.rememberPredictiveBackTransform
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CallScreen(
+    roomUrl: String? = null,
+    onEnterPip: () -> Unit,
+    onNavigateBack: () -> Unit,
+    viewModel: CallViewModel = hiltViewModel(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = BotanicalTheme.colors
+    val context = LocalContext.current
+    var whisperInput by remember { mutableStateOf("") }
+    var showTranscriptDrawer by remember { mutableStateOf(false) }
+    var showLanguageSheet by remember { mutableStateOf(false) }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            viewModel.startCallIfNeeded(roomUrl)
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            viewModel.setCameraEnabled(true)
+        }
+    }
+
+    LaunchedEffect(roomUrl) {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasAudio) {
+            viewModel.startCallIfNeeded(roomUrl)
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    // Predictive back closes sheets first, otherwise hangs up and exits with smooth gesture feedback
+    val backVisualState = rememberPredictiveBackState()
+    val backTransform = rememberPredictiveBackTransform(backVisualState)
+    CompanionPredictiveBackHandler(state = backVisualState) {
+        when {
+            showLanguageSheet -> showLanguageSheet = false
+            showTranscriptDrawer -> showTranscriptDrawer = false
+            else -> viewModel.hangUp(onNavigateBack)
+        }
+    }
+
+    // Graceful server-requested hangup after playback finishes (`after_playback_action == "hangup"`)
+    LaunchedEffect(state.audioState.remoteHangupRequested) {
+        if (state.audioState.remoteHangupRequested) {
+            viewModel.hangUp(onNavigateBack)
+        }
+    }
+
+    val transition = rememberInfiniteTransition(label = "call_halo")
+    val breath by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "halo_breath",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .predictiveBackGraphics(backTransform)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(colors.backgroundAccent, colors.background),
+                ),
+            ),
+    ) {
+        // Optional front-camera soft warm screen-flash fill ring
+        if (state.isCameraEnabled && state.useFrontCamera && state.isFrontScreenFlashOn) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x66FFF7E6))
+                    .border(16.dp, Color(0xEEFFF9EE)),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .displayCutoutPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Top bar with Back + Transcript History + PiP + DSP & Reconnect banner
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    IconButton(onClick = { viewModel.hangUp(onNavigateBack) }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "返回",
+                            tint = colors.textPrimary,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = state.roleName,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = when {
+                                state.audioState.reconnectingInSeconds != null ->
+                                    "连接中断 · ${state.audioState.reconnectingInSeconds} 秒后自动恢复"
+                                state.isConnecting -> "正在连线…"
+                                state.audioState.isConnected -> formatDurationMs(state.elapsedSeconds * 1000L)
+                                else -> "待接通"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.audioState.reconnectingInSeconds != null) colors.coralAlert else colors.accentPrimary,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showTranscriptDrawer = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Forum,
+                                contentDescription = "聊天记录",
+                                tint = colors.accentPrimary,
+                            )
+                        }
+                        IconButton(onClick = onEnterPip) {
+                            Icon(
+                                imageVector = Icons.Rounded.PictureInPictureAlt,
+                                contentDescription = "画中画",
+                                tint = colors.textPrimary,
+                            )
+                        }
+                    }
+                }
+
+                // Auto-reconnect countdown banner
+                AnimatedVisibility(visible = state.audioState.reconnectingInSeconds != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.coralAlertSoft,
+                        border = BorderStroke(1.dp, colors.coralAlertBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "连接中断 · ${state.audioState.reconnectingInSeconds ?: 0} 秒后自动恢复",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.coralAlert,
+                            )
+                            TextButton(
+                                onClick = viewModel::reconnectNow,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("立即重连", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+
+                // Voice/STT error notice banner (never swallow stt_unavailable / mic errors silently)
+                AnimatedVisibility(visible = !state.audioState.lastErrorMessage.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.coralAlertSoft,
+                        border = BorderStroke(1.dp, colors.coralAlertBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = colors.coralAlert,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = state.audioState.lastErrorMessage.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.coralAlert,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            IconButton(
+                                onClick = viewModel::dismissErrorNotice,
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭提示",
+                                    tint = colors.coralAlert,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Live AEC, NS, Companion TTS mute & TTS language status chips
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CallDspChip(
+                        label = "回声消除",
+                        active = state.audioState.isAecActive,
+                    )
+                    CallDspChip(
+                        label = "智能降噪",
+                        active = state.audioState.isNoiseSuppressorActive,
+                    )
+                    Surface(
+                        onClick = viewModel::toggleCompanionTts,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (state.audioState.isCompanionTtsEnabled) colors.accentSoft else colors.warmLampSoft,
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.audioState.isCompanionTtsEnabled) colors.accentBorder else colors.warmLampBorder,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (state.audioState.isCompanionTtsEnabled) {
+                                    Icons.Rounded.RecordVoiceOver
+                                } else {
+                                    Icons.Rounded.VolumeOff
+                                },
+                                contentDescription = null,
+                                tint = if (state.audioState.isCompanionTtsEnabled) colors.accentPrimary else colors.warmLamp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (state.audioState.isCompanionTtsEnabled) "伙伴发声" else "仅看字幕",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (state.audioState.isCompanionTtsEnabled) colors.accentPrimary else colors.warmLamp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { showLanguageSheet = true },
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.accentSoft,
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = null,
+                                tint = colors.accentPrimary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = state.audioState.callTtsLanguage.chipLabel(
+                                    effectiveLanguage = state.audioState.effectiveTtsLanguage,
+                                    pluginLanguage = state.audioState.pluginTtsLanguage,
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accentPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Center portrait + breathing halo + live captions + barge-in interrupt
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier.size(192.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val userRing = (state.audioState.inputLevel.coerceIn(0f, 1f) * 26f) + breath * 9f
+                    val compRing = (state.audioState.outputLevel.coerceIn(0f, 1f) * 32f) + (1f - breath) * 11f
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = this.center
+                        val baseR = 58.dp.toPx()
+                        drawCircle(
+                            color = colors.warmLamp.copy(
+                                alpha = if (state.audioState.isCompanionSpeaking) 0.42f else 0.16f,
+                            ),
+                            radius = baseR + compRing.dp.toPx() * 0.65f,
+                            center = center,
+                            style = Stroke(width = 3.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = colors.accentPrimary.copy(
+                                alpha = if (state.audioState.isUserSpeaking) 0.48f else 0.2f,
+                            ),
+                            radius = baseR + userRing.dp.toPx() * 0.45f,
+                            center = center,
+                            style = Stroke(width = 2.5.dp.toPx()),
+                        )
+                    }
+
+                    CompanionAvatar(
+                        avatarUrl = state.avatarUrl,
+                        roleName = state.roleName,
+                        isPaired = true,
+                        fallbackIconSize = 38.dp,
+                        initialStyle = MaterialTheme.typography.displaySmall,
+                        modifier = Modifier.size(114.dp),
+                    )
+                }
+
+                // Live captions card (tap to open full transcript drawer)
+                val captionText = when {
+                    !state.statusNote.isNullOrBlank() -> state.statusNote!!
+                    state.audioState.lastCompanionReply.isNotBlank() -> "${state.roleName}：${state.audioState.lastCompanionReply}"
+                    state.audioState.lastTranscript.isNotBlank() -> "你：${state.audioState.lastTranscript}"
+                    state.audioState.statusText.isNotBlank() -> state.audioState.statusText
+                    state.audioState.isCompanionSpeaking -> "${state.roleName}正在温柔回应…"
+                    state.audioState.isUserSpeaking -> "正在聆听你的声音…"
+                    state.audioState.talkMode == CallTalkMode.PUSH_TO_TALK -> "按住下方「按住说话」按钮即可开口"
+                    else -> "随时开口说话，或在下方轻声发一句文字"
+                }
+                GlassCard(
+                    onClick = { showTranscriptDrawer = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 20.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = captionText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val liveStatusHint = state.audioState.statusText.trim()
+                    if (
+                        liveStatusHint.isNotBlank() &&
+                        liveStatusHint != captionText &&
+                        state.audioState.lastErrorMessage.isNullOrBlank()
+                    ) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = liveStatusHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentPrimary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (state.audioState.isCompanionSpeaking) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            TextButton(
+                                onClick = viewModel::interruptCompanionVoice,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            ) {
+                                Text(
+                                    text = "轻点打断插话",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.warmLamp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom controls: PTT/VAD switcher, Hold-to-Talk pad (when PTT), whisper input, circular controls
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CompanionSegmentedBar(
+                    items = listOf(
+                        SegmentedTabItem(CallTalkMode.CONTINUOUS_VAD, "持续聆听", Icons.Rounded.Hearing),
+                        SegmentedTabItem(CallTalkMode.PUSH_TO_TALK, "按住说话", Icons.Rounded.TouchApp),
+                    ),
+                    selectedValue = state.audioState.talkMode,
+                    onSelect = viewModel::setTalkMode,
+                )
+
+                if (state.audioState.talkMode == CallTalkMode.PUSH_TO_TALK) {
+                    val pressed = state.audioState.isPttPressed
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (pressed) colors.accentPrimary else colors.accentSoft,
+                        border = BorderStroke(1.5.dp, colors.accentPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    viewModel.setPttPressed(true)
+                                    try {
+                                        waitForUpOrCancellation()
+                                    } finally {
+                                        viewModel.setPttPressed(false)
+                                    }
+                                }
+                            },
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = if (pressed) "正在说话 · 松开发送" else "按住说话（松开即发给${state.roleName}）",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (pressed) colors.accentOnPrimary else colors.accentPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            if (pressed) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { state.audioState.inputLevel.coerceIn(0.08f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.6f)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(999.dp)),
+                                    color = colors.accentOnPrimary,
+                                    trackColor = colors.accentOnPrimary.copy(alpha = 0.25f),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = whisperInput,
+                            onValueChange = { whisperInput = it },
+                            placeholder = { Text("轻声文字提示（给${state.roleName}）…") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = {
+                                val text = whisperInput.trim()
+                                if (text.isNotBlank()) {
+                                    viewModel.sendWhisper(text)
+                                    whisperInput = ""
+                                }
+                            },
+                            enabled = whisperInput.isNotBlank(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Send,
+                                contentDescription = "发送轻声提示",
+                                tint = colors.accentPrimary,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CallCircleControl(
+                        icon = if (state.audioState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        label = if (state.audioState.isMuted) "已静音" else "麦克风",
+                        active = !state.audioState.isMuted,
+                        onClick = viewModel::toggleMute,
+                    )
+                    CallCircleControl(
+                        icon = Icons.Rounded.VolumeUp,
+                        label = if (state.audioState.isSpeakerOn) "扬声器" else "听筒",
+                        active = state.audioState.isSpeakerOn,
+                        onClick = viewModel::toggleSpeaker,
+                    )
+                    CallCircleControl(
+                        icon = if (state.isCameraEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                        label = if (state.isCameraEnabled) "画面开" else "摄像头",
+                        active = state.isCameraEnabled,
+                        onClick = {
+                            if (state.isCameraEnabled) {
+                                viewModel.setCameraEnabled(false)
+                            } else {
+                                val hasCam = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasCam) {
+                                    viewModel.setCameraEnabled(true)
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
+                        },
+                    )
+                    if (state.isCameraEnabled) {
+                        CallCircleControl(
+                            icon = Icons.Rounded.Cameraswitch,
+                            label = if (state.useFrontCamera) "切后置" else "切前置",
+                            active = true,
+                            onClick = viewModel::flipCamera,
+                        )
+                    }
+                    CallCircleControl(
+                        icon = Icons.Rounded.CallEnd,
+                        label = "挂断",
+                        active = true,
+                        containerColor = colors.coralAlert,
+                        contentColor = colors.accentOnPrimary,
+                        onClick = { viewModel.hangUp(onNavigateBack) },
+                    )
+                }
+            }
+        }
+
+        // Floating CameraX self-preview with Camera Pro Controls (Pinch Zoom, Torch / Screen-Flash, Exposure)
+        if (state.isCameraEnabled) {
+            CallCameraSelfPreviewCard(
+                useFrontCamera = state.useFrontCamera,
+                rearTorchOn = state.isRearTorchOn,
+                frontScreenFlashOn = state.isFrontScreenFlashOn,
+                zoomRatio = state.zoomRatio,
+                onZoomRatioChanged = viewModel::updateZoomRatio,
+                onToggleTorch = viewModel::toggleRearTorch,
+                onToggleScreenFlash = viewModel::toggleFrontScreenFlash,
+                onLatestFrameCaptured = viewModel::updateLatestCameraFrame,
+                onPeriodicFrameJpeg = viewModel::sendVideoFrame,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(top = 104.dp, end = 14.dp),
+            )
+        }
+    }
+
+    if (showTranscriptDrawer) {
+        CallTranscriptHistorySheet(
+            roleName = state.roleName,
+            entries = state.audioState.transcriptHistory,
+            onSendWhisper = { text -> viewModel.sendWhisper(text) },
+            onDismiss = { showTranscriptDrawer = false },
+        )
+    }
+
+    if (showLanguageSheet) {
+        CallTtsLanguageSheet(
+            selected = state.audioState.callTtsLanguage,
+            pluginLanguageCode = state.audioState.pluginTtsLanguage,
+            effectiveLanguageCode = state.audioState.effectiveTtsLanguage,
+            onSelect = { language ->
+                viewModel.setCallTtsLanguage(language)
+                showLanguageSheet = false
+            },
+            onDismiss = { showLanguageSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun CallTtsLanguageSheet(
+    selected: CallTtsLanguage,
+    pluginLanguageCode: String,
+    effectiveLanguageCode: String,
+    onSelect: (CallTtsLanguage) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val pluginDisplay = CallTtsLanguage.displayNameForCode(
+        pluginLanguageCode.ifBlank { effectiveLanguageCode },
+    )
+
+    CompanionBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "通话播报语种",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = if (pluginDisplay.isNotBlank()) {
+                            "默认跟随陪伴插件 TTS 语种（当前：$pluginDisplay），切换后即时生效"
+                        } else {
+                            "默认跟随桌面端陪伴插件 TTS 语种，切换后即时生效"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = colors.textSecondary)
+                }
+            }
+
+            CallTtsLanguage.entries.forEach { option ->
+                val isSelected = option == selected
+                val subtitle = if (option == CallTtsLanguage.FOLLOW_PLUGIN && pluginDisplay.isNotBlank()) {
+                    "当前与陪伴插件同步：$pluginDisplay"
+                } else {
+                    option.subtitle
+                }
+                Surface(
+                    onClick = { onSelect(option) },
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isSelected) colors.accentSoft else colors.surfaceElevated,
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) colors.accentPrimary else colors.hairlineRim,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (isSelected) colors.accentPrimary else colors.textPrimary,
+                                )
+                                if (option == CallTtsLanguage.FOLLOW_PLUGIN) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = colors.warmLampSoft,
+                                        border = BorderStroke(1.dp, colors.warmLampBorder),
+                                    ) {
+                                        Text(
+                                            text = "默认",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.warmLamp,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "已选中",
+                                tint = colors.accentPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun CallTranscriptHistorySheet(
+    roleName: String,
+    entries: List<CallTranscriptEntry>,
+    onSendWhisper: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    var input by remember { mutableStateOf("") }
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+
+    LaunchedEffect(entries.size) {
+        if (entries.isNotEmpty()) {
+            listState.animateScrollToItem(entries.lastIndex)
+        }
+    }
+
+    CompanionBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "本次通话聊天记录",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = "实时记录与${roleName}的每一句对话，可随时补发文字",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "返回通话", tint = colors.textSecondary)
+                }
+            }
+
+            if (entries.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "暂时还没有通话记录，开口说句话试试吧。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(entries, key = { it.id }) { entry ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (entry.fromCompanion) Arrangement.Start else Arrangement.End,
+                        ) {
+                            Column(
+                                horizontalAlignment = if (entry.fromCompanion) Alignment.Start else Alignment.End,
+                                modifier = Modifier.fillMaxWidth(0.84f),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (entry.fromCompanion) colors.surfaceElevated else colors.accentSoft)
+                                        .border(
+                                            1.dp,
+                                            if (entry.fromCompanion) colors.hairlineRim else colors.accentBorder,
+                                            RoundedCornerShape(16.dp),
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    Text(
+                                        text = if (entry.fromCompanion) "$roleName：${entry.text}" else entry.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textPrimary,
+                                    )
+                                }
+                                Text(
+                                    text = timeFmt.format(Date(entry.timestampMs)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textTertiary,
+                                    modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text("发一条文字给${roleName}…") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = {
+                        val clean = input.trim()
+                        if (clean.isNotBlank()) {
+                            onSendWhisper(clean)
+                            input = ""
+                        }
+                    },
+                    enabled = input.isNotBlank(),
+                ) {
+                    Icon(Icons.Rounded.Send, contentDescription = "发送", tint = colors.accentPrimary)
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun CallDspChip(
+    label: String,
+    active: Boolean,
+) {
+    val colors = BotanicalTheme.colors
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (active) colors.accentSoft else colors.surfaceElevated,
+        border = BorderStroke(
+            1.dp,
+            if (active) colors.accentPrimary.copy(alpha = 0.4f) else colors.hairlineRim,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.GraphicEq,
+                contentDescription = null,
+                tint = if (active) colors.accentPrimary else colors.textTertiary,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (active) colors.accentPrimary else colors.textSecondary,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallCircleControl(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
+) {
+    val colors = BotanicalTheme.colors
+    val bg = containerColor ?: if (active) colors.surfaceElevated else colors.surface
+    val fg = contentColor ?: if (active) colors.accentPrimary else colors.textSecondary
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = bg,
+            border = BorderStroke(1.dp, colors.hairlineRim),
+            modifier = Modifier.size(54.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = fg,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = colors.textSecondary,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun CallCameraSelfPreviewCard(
+    useFrontCamera: Boolean,
+    rearTorchOn: Boolean,
+    frontScreenFlashOn: Boolean,
+    zoomRatio: Float,
+    onZoomRatioChanged: (Float) -> Unit,
+    onToggleTorch: () -> Unit,
+    onToggleScreenFlash: () -> Unit,
+    onLatestFrameCaptured: (ByteArray) -> Unit,
+    onPeriodicFrameJpeg: (ByteArray) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BotanicalTheme.colors
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val previewView = remember { PreviewView(context) }
+    val executor = remember { Executors.newSingleThreadExecutor() }
+
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
+    var showExposureSlider by remember { mutableStateOf(false) }
+    var exposureRangeMin by remember { mutableIntStateOf(0) }
+    var exposureRangeMax by remember { mutableIntStateOf(0) }
+    var exposureValue by remember { mutableFloatStateOf(0f) }
+
+    // Apply rear torch state cleanly whenever toggled
+    LaunchedEffect(boundCamera, rearTorchOn, useFrontCamera) {
+        val cam = boundCamera ?: return@LaunchedEffect
+        if (!useFrontCamera && cam.cameraInfo.hasFlashUnit()) {
+            runCatching { cam.cameraControl.enableTorch(rearTorchOn) }
+        } else {
+            runCatching { cam.cameraControl.enableTorch(false) }
+        }
+    }
+
+    // Apply zoom ratio cleanly
+    LaunchedEffect(boundCamera, zoomRatio) {
+        val cam = boundCamera ?: return@LaunchedEffect
+        val zoomState = cam.cameraInfo.zoomState.value
+        val minZoom = zoomState?.minZoomRatio ?: 1.0f
+        val maxZoom = zoomState?.maxZoomRatio ?: 4.0f
+        runCatching { cam.cameraControl.setZoomRatio(zoomRatio.coerceIn(minZoom, maxZoom)) }
+    }
+
+    DisposableEffect(lifecycleOwner, useFrontCamera) {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+        var lastPeriodicSentMs = 0L
+        var lastCachedAtMs = 0L
+
+        val runnable = Runnable {
+            runCatching {
+                val provider = cameraProviderFuture.get()
+                val preview = Preview.Builder().build().also {
+                    it.surfaceProvider = previewView.surfaceProvider
+                }
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(executor) { imageProxy ->
+                    val now = System.currentTimeMillis()
+                    val shouldSendPeriodic = (now - lastPeriodicSentMs) >= CALL_FRAME_INTERVAL_MS
+                    val shouldRefreshCache = (now - lastCachedAtMs) >= FRAME_CACHE_INTERVAL_MS
+                    if (shouldSendPeriodic || shouldRefreshCache) {
+                        val jpeg = encodeRotatedJpegMax720(imageProxy)
+                        if (jpeg != null) {
+                            lastCachedAtMs = now
+                            onLatestFrameCaptured(jpeg)
+                            if (shouldSendPeriodic) {
+                                lastPeriodicSentMs = now
+                                onPeriodicFrameJpeg(jpeg)
+                            }
+                        }
+                    }
+                    imageProxy.close()
+                }
+
+                val selector = if (useFrontCamera) {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                }
+                provider.unbindAll()
+                val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                boundCamera = camera
+                hasFlashUnit = camera.cameraInfo.hasFlashUnit()
+                val expState = camera.cameraInfo.exposureState
+                if (expState.isExposureCompensationSupported) {
+                    exposureRangeMin = expState.exposureCompensationRange.lower
+                    exposureRangeMax = expState.exposureCompensationRange.upper
+                    exposureValue = expState.exposureCompensationIndex.toFloat()
+                } else {
+                    exposureRangeMin = 0
+                    exposureRangeMax = 0
+                    exposureValue = 0f
+                }
+            }
+        }
+        cameraProviderFuture.addListener(runnable, mainExecutor)
+
+        onDispose {
+            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            boundCamera = null
+            runCatching { cameraProviderFuture.get().unbindAll() }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            executor.shutdown()
+        }
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 122.dp, height = 172.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .border(1.5.dp, colors.accentPrimary, RoundedCornerShape(18.dp))
+                .pointerInput(boundCamera, zoomRatio) {
+                    detectTransformGestures { _, _, zoomChange, _ ->
+                        if (zoomChange != 1f) {
+                            val maxZ = boundCamera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 5.0f
+                            val next = (zoomRatio * zoomChange).coerceIn(1.0f, maxZ)
+                            onZoomRatioChanged(next)
+                        }
+                    }
+                },
+        ) {
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            // Zoom ratio badge (1.0x)
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0x99000000),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp),
+            ) {
+                Text(
+                    text = String.format(Locale.US, "%.1f×", zoomRatio),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+
+            // Camera Pro Controls bar (Flash / Screen-Flash + Exposure)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0x88000000))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!useFrontCamera && hasFlashUnit) {
+                    IconButton(
+                        onClick = onToggleTorch,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (rearTorchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                            contentDescription = "后置补光灯",
+                            tint = if (rearTorchOn) Color(0xFFFFD54F) else Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                } else if (useFrontCamera) {
+                    IconButton(
+                        onClick = onToggleScreenFlash,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WbIncandescent,
+                            contentDescription = "前置柔光补光",
+                            tint = if (frontScreenFlashOn) Color(0xFFFFE082) else Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                if (exposureRangeMax > exposureRangeMin) {
+                    IconButton(
+                        onClick = { showExposureSlider = !showExposureSlider },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Exposure,
+                            contentDescription = "曝光调节",
+                            tint = if (showExposureSlider) colors.accentPrimary else Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = showExposureSlider && exposureRangeMax > exposureRangeMin) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.frostedCardStrong,
+                border = BorderStroke(1.dp, colors.hairlineRim),
+                modifier = Modifier.width(156.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "画面亮度 (${exposureValue.roundToInt()})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                    )
+                    Slider(
+                        value = exposureValue,
+                        onValueChange = { nextVal ->
+                            exposureValue = nextVal
+                            runCatching {
+                                boundCamera?.cameraControl?.setExposureCompensationIndex(nextVal.roundToInt())
+                            }
+                        },
+                        valueRange = exposureRangeMin.toFloat()..exposureRangeMax.toFloat(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Converts CameraX YUV_420_888 [ImageProxy] to a properly oriented, max-720px long-edge
+ * JPEG (quality 72) suitable for `call_frame` and `audio_utterance.frame`.
+ */
+private fun encodeRotatedJpegMax720(image: ImageProxy): ByteArray? = runCatching {
+    val yBuffer = image.planes[0].buffer
+    val uBuffer = image.planes[1].buffer
+    val vBuffer = image.planes[2].buffer
+    val ySize = yBuffer.remaining()
+    val uSize = uBuffer.remaining()
+    val vSize = vBuffer.remaining()
+    val nv21 = ByteArray(ySize + uSize + vSize)
+    yBuffer.get(nv21, 0, ySize)
+    vBuffer.get(nv21, ySize, vSize)
+    uBuffer.get(nv21, ySize + vSize, uSize)
+
+    val rawStream = ByteArrayOutputStream()
+    YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
+        .compressToJpeg(Rect(0, 0, image.width, image.height), 85, rawStream)
+    val rawBytes = rawStream.toByteArray()
+    val rawBmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return@runCatching null
+
+    val rotation = image.imageInfo.rotationDegrees
+    val maxDim = max(rawBmp.width, rawBmp.height)
+    val scale = if (maxDim > MAX_CALL_FRAME_EDGE_PX) {
+        MAX_CALL_FRAME_EDGE_PX.toFloat() / maxDim.toFloat()
+    } else {
+        1f
+    }
+
+    val finalBmp = if (rotation != 0 || scale < 1f) {
+        val matrix = Matrix().apply {
+            if (scale < 1f) postScale(scale, scale)
+            if (rotation != 0) postRotate(rotation.toFloat())
+        }
+        val transformed = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, matrix, true)
+        if (transformed !== rawBmp) rawBmp.recycle()
+        transformed
+    } else {
+        rawBmp
+    }
+
+    val out = ByteArrayOutputStream()
+    finalBmp.compress(Bitmap.CompressFormat.JPEG, CALL_FRAME_JPEG_QUALITY, out)
+    finalBmp.recycle()
+    out.toByteArray()
+}.getOrNull()
+
+private const val CALL_FRAME_INTERVAL_MS = 5_000L
+private const val FRAME_CACHE_INTERVAL_MS = 2_000L
+private const val MAX_CALL_FRAME_EDGE_PX = 720
+private const val CALL_FRAME_JPEG_QUALITY = 72

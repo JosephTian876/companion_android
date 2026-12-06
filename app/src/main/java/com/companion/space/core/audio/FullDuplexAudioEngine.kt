@@ -1,0 +1,1120 @@
+package com.companion.space.core.audio
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import androidx.core.content.ContextCompat
+import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.model.CallAudioState
+import com.companion.space.core.model.CallSessionController
+import com.companion.space.core.model.CallTalkMode
+import com.companion.space.core.model.CallTranscriptEntry
+import com.companion.space.core.model.CallTtsLanguage
+import com.companion.space.core.network.TogetherSocketClient
+import com.companion.space.core.network.TogetherSocketFrame
+import com.companion.space.core.network.TogetherTextSanitizer
+import com.companion.space.core.security.ResilientTokenVault
+import com.companion.space.core.security.VaultReadResult
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.sqrt
+
+/**
+ * Full-duplex voice/video call audio engine implementing [CallSessionController]:
+ * - Hardware `AcousticEchoCanceler` + `NoiseSuppressor` + `MODE_IN_COMMUNICATION` BT/Speaker routing
+ * - Continuous VAD vs Push-to-Talk (`CallTalkMode`) persisted in [PrivacySettingsStore]
+ * - Immediate **Barge-In** interrupting active server TTS & local Android [TextToSpeech] fallback
+ * - `set_call_tts` mute toggle + inbound `call_tts` state sync + `tts_fallback` local speech
+ * - `call_idle` heartbeat timer (`ready.room.call.idle_seconds`, default 120s)
+ * - Camera frame attachment (`frame`) in `audio_utterance` & `user_text`, plus `call_frame:{active}`
+ * - Multi-turn transcript history with `<pc_tts>` / `<tts>` sanitization
+ * - Automatic WS reconnect countdown using `resume_token` on unexpected drops
+ */
+@Singleton
+class FullDuplexAudioEngine @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val togetherSocketClient: TogetherSocketClient,
+    private val tokenVault: ResilientTokenVault,
+    private val privacySettingsStore: PrivacySettingsStore,
+    private val localTtsPlayer: LocalTtsFallbackPlayer,
+) : CallSessionController {
+
+    private val audioManager: AudioManager? =
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(CallAudioState())
+    override val state: StateFlow<CallAudioState> = _state.asStateFlow()
+
+    private var recordJob: Job? = null
+    private var incomingJob: Job? = null
+    private var connectionWatchJob: Job? = null
+    private var disconnectWatchJob: Job? = null
+    private var idleWatchJob: Job? = null
+    private var reconnectJob: Job? = null
+
+    private var audioRecord: AudioRecord? = null
+    private var audioTrack: AudioTrack? = null
+
+    @Volatile
+    private var activeMediaPlayer: MediaPlayer? = null
+
+    @Volatile
+    private var activeMediaTempFile: File? = null
+
+    @Volatile
+    private var latestCameraFrameJpeg: ByteArray? = null
+
+    @Volatile
+    private var activeCallSession: Boolean = false
+
+    @Volatile
+    private var idleSecondsThreshold: Int = DEFAULT_IDLE_SECONDS
+
+    @Volatile
+    private var lastActivityAtMs: Long = System.currentTimeMillis()
+
+    @Volatile
+    private var reconnectAttempt: Int = 0
+
+    @Volatile
+    private var pttPressedFlag: Boolean = false
+
+    @Volatile
+    private var desiredTtsLanguage: CallTtsLanguage = CallTtsLanguage.FOLLOW_PLUGIN
+
+    private var aec: AcousticEchoCanceler? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    private var callActiveAnnounced: Boolean = false
+    private val streamingReplyBuffer = StringBuilder()
+    private val transcriptIdSeq = AtomicLong(1L)
+
+    override suspend fun connect(roomUrl: String, roleName: String) {
+        disconnect()
+        configureCommunicationAudioMode(speakerOn = true)
+        activeCallSession = true
+        callActiveAnnounced = false
+        reconnectAttempt = 0
+        idleSecondsThreshold = DEFAULT_IDLE_SECONDS
+        lastActivityAtMs = System.currentTimeMillis()
+        streamingReplyBuffer.clear()
+        latestCameraFrameJpeg = null
+        pttPressedFlag = false
+
+        val savedSettings = runCatching { privacySettingsStore.currentSettings() }.getOrNull()
+        val savedMode = savedSettings?.callTalkMode ?: CallTalkMode.CONTINUOUS_VAD
+        val savedLang = CallTtsLanguage.fromWire(savedSettings?.callTtsLanguage)
+        desiredTtsLanguage = savedLang
+        _state.update {
+            it.copy(
+                talkMode = savedMode,
+                callTtsLanguage = savedLang,
+                lastErrorMessage = null,
+                lastErrorCode = null,
+                remoteHangupRequested = false,
+                reconnectingInSeconds = null,
+            )
+        }
+
+        val token = when (val res = tokenVault.readTokens()) {
+            is VaultReadResult.Success -> res.value.sessionToken
+            else -> null
+        }
+
+        val result = togetherSocketClient.connect(
+            roomUrl = roomUrl,
+            sessionToken = token,
+            nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_CALL,
+        )
+        if (result.isFailure) {
+            activeCallSession = false
+            restoreAudioMode()
+            return
+        }
+
+        connectionWatchJob = ioScope.launch {
+            togetherSocketClient.isConnected.collect { connected ->
+                _state.update {
+                    it.copy(
+                        isConnected = connected,
+                        reconnectingInSeconds = if (connected) null else it.reconnectingInSeconds,
+                    )
+                }
+                if (connected) {
+                    reconnectAttempt = 0
+                    reconnectJob?.cancel()
+                    reconnectJob = null
+                    touchActivity()
+                    if (!callActiveAnnounced) {
+                        callActiveAnnounced = true
+                        togetherSocketClient.sendCallState(active = true)
+                    }
+                }
+            }
+        }
+
+        disconnectWatchJob = ioScope.launch {
+            togetherSocketClient.disconnectEvents.collect { reason ->
+                if (activeCallSession) {
+                    scheduleReconnectCountdown(reason)
+                }
+            }
+        }
+
+        incomingJob = ioScope.launch {
+            togetherSocketClient.frames.collect { frame ->
+                handleIncomingFrameOnIo(frame)
+            }
+        }
+
+        startIdleHeartbeatLoop()
+        startMicrophoneCaptureOnIo()
+    }
+
+    override suspend fun disconnect() {
+        activeCallSession = false
+        pttPressedFlag = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        idleWatchJob?.cancel()
+        idleWatchJob = null
+        recordJob?.cancel()
+        recordJob = null
+        incomingJob?.cancel()
+        incomingJob = null
+        connectionWatchJob?.cancel()
+        connectionWatchJob = null
+        disconnectWatchJob?.cancel()
+        disconnectWatchJob = null
+        callActiveAnnounced = false
+        latestCameraFrameJpeg = null
+        streamingReplyBuffer.clear()
+
+        withContext(Dispatchers.IO) {
+            if (togetherSocketClient.isConnected.value) {
+                runCatching { togetherSocketClient.sendCallState(active = false) }
+            }
+            stopActivePlaybackOnIo()
+            releaseAudioEffects()
+            runCatching { audioRecord?.stop() }
+            runCatching { audioRecord?.release() }
+            audioRecord = null
+
+            runCatching { audioTrack?.stop() }
+            runCatching { audioTrack?.release() }
+            audioTrack = null
+
+            togetherSocketClient.disconnect()
+        }
+
+        restoreAudioMode()
+        _state.value = CallAudioState()
+    }
+
+    override fun setMuted(muted: Boolean) {
+        _state.update { it.copy(isMuted = muted, isUserSpeaking = if (muted) false else it.isUserSpeaking) }
+    }
+
+    override fun setSpeaker(enabled: Boolean) {
+        _state.update { it.copy(isSpeakerOn = enabled) }
+        applyAudioRouting(speakerOn = enabled)
+    }
+
+    override fun setTalkMode(mode: CallTalkMode) {
+        pttPressedFlag = false
+        _state.update { it.copy(talkMode = mode, isPttPressed = false) }
+        ioScope.launch {
+            runCatching { privacySettingsStore.update { it.copy(callTalkMode = mode) } }
+        }
+    }
+
+    override fun setPttPressed(pressed: Boolean) {
+        pttPressedFlag = pressed
+        _state.update { it.copy(isPttPressed = pressed) }
+        if (pressed) {
+            touchActivity()
+            // Barge-in immediately when user starts holding PTT
+            if (_state.value.isCompanionSpeaking) {
+                interruptCompanionAudio()
+            }
+        }
+    }
+
+    override suspend fun setCompanionTtsEnabled(enabled: Boolean) {
+        _state.update { it.copy(isCompanionTtsEnabled = enabled) }
+        if (!enabled) {
+            withContext(Dispatchers.IO) { stopActivePlaybackOnIo() }
+            _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+        }
+        if (togetherSocketClient.isConnected.value) {
+            togetherSocketClient.sendSetCallTts(enabled)
+        }
+    }
+
+    override suspend fun setCallTtsLanguage(language: CallTtsLanguage) {
+        desiredTtsLanguage = language
+        _state.update { cur ->
+            val previewEffective = when (language) {
+                CallTtsLanguage.FOLLOW_PLUGIN -> cur.pluginTtsLanguage.ifBlank { cur.effectiveTtsLanguage }
+                else -> language.wireValue
+            }
+            cur.copy(
+                callTtsLanguage = language,
+                effectiveTtsLanguage = previewEffective,
+            )
+        }
+        runCatching {
+            privacySettingsStore.update { it.copy(callTtsLanguage = language.wireValue) }
+        }
+        if (togetherSocketClient.isConnected.value) {
+            togetherSocketClient.sendSetCallTtsLanguage(language.wireValue)
+        }
+    }
+
+    override fun clearErrorNotice() {
+        _state.update { it.copy(lastErrorMessage = null, lastErrorCode = null) }
+    }
+
+    override suspend fun setCameraActive(active: Boolean) {
+        if (!active) {
+            latestCameraFrameJpeg = null
+        }
+        if (togetherSocketClient.isConnected.value) {
+            togetherSocketClient.sendCallFrameActive(active)
+        }
+    }
+
+    override fun updateLatestCameraFrame(jpegBytes: ByteArray?) {
+        latestCameraFrameJpeg = jpegBytes?.takeIf { it.isNotEmpty() }
+    }
+
+    override suspend fun sendVideoFrame(jpegBytes: ByteArray) {
+        if (jpegBytes.isEmpty()) return
+        latestCameraFrameJpeg = jpegBytes
+        togetherSocketClient.sendVideoFrame(jpegBytes)
+    }
+
+    override suspend fun sendTextPrompt(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        touchActivity()
+        if (_state.value.isCompanionSpeaking) {
+            interruptCompanionAudio()
+        }
+        streamingReplyBuffer.clear()
+        appendTranscriptEntry(fromCompanion = false, text = trimmed)
+        _state.update { it.copy(lastTranscript = trimmed) }
+        togetherSocketClient.sendTextPrompt(
+            text = trimmed,
+            frameJpegBytes = latestCameraFrameJpeg,
+            source = "android_native",
+        )
+    }
+
+    override fun interruptCompanionAudio() {
+        ioScope.launch {
+            stopActivePlaybackOnIo()
+            _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+            if (togetherSocketClient.isConnected.value) {
+                runCatching { togetherSocketClient.sendInterrupt() }
+            }
+        }
+    }
+
+    override suspend fun reconnectNow() {
+        if (!activeCallSession) return
+        reconnectJob?.cancel()
+        reconnectJob = null
+        _state.update { it.copy(reconnectingInSeconds = null, statusText = "正在重新连线…") }
+        val res = togetherSocketClient.reconnect()
+        if (res.isFailure && activeCallSession) {
+            scheduleReconnectCountdown("重连失败，稍后重试")
+        }
+    }
+
+    private fun startIdleHeartbeatLoop() {
+        idleWatchJob?.cancel()
+        idleWatchJob = ioScope.launch {
+            while (isActive && activeCallSession) {
+                delay(5_000L)
+                if (!togetherSocketClient.isConnected.value) continue
+                val idleMs = System.currentTimeMillis() - lastActivityAtMs
+                val thresholdMs = idleSecondsThreshold.coerceIn(30, 600) * 1000L
+                if (idleMs >= thresholdMs && !_state.value.isUserSpeaking && !_state.value.isCompanionSpeaking) {
+                    touchActivity()
+                    runCatching { togetherSocketClient.sendCallIdle() }
+                }
+            }
+        }
+    }
+
+    private fun scheduleReconnectCountdown(reason: String) {
+        if (reconnectJob?.isActive == true || !activeCallSession) return
+        reconnectJob = ioScope.launch {
+            val backoffSec = RECONNECT_BACKOFF_SECONDS[reconnectAttempt.coerceAtMost(RECONNECT_BACKOFF_SECONDS.lastIndex)]
+            reconnectAttempt++
+            for (remaining in backoffSec downTo 1) {
+                if (!activeCallSession || togetherSocketClient.isConnected.value) {
+                    _state.update { it.copy(reconnectingInSeconds = null) }
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        reconnectingInSeconds = remaining,
+                        statusText = "连接中断 · ${remaining} 秒后自动恢复",
+                    )
+                }
+                delay(1_000L)
+            }
+            if (!activeCallSession || togetherSocketClient.isConnected.value) return@launch
+            _state.update { it.copy(reconnectingInSeconds = 0, statusText = "正在自动恢复通话…") }
+            val res = togetherSocketClient.reconnect()
+            if (res.isFailure && activeCallSession) {
+                reconnectJob = null
+                scheduleReconnectCountdown(reason)
+            }
+        }
+    }
+
+    private fun touchActivity() {
+        lastActivityAtMs = System.currentTimeMillis()
+    }
+
+    private fun configureCommunicationAudioMode(speakerOn: Boolean) {
+        val am = audioManager ?: return
+        previousAudioMode = am.mode
+        runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+        applyAudioRouting(speakerOn)
+    }
+
+    private fun applyAudioRouting(speakerOn: Boolean) {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val preferred = if (speakerOn) {
+                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                } else {
+                    devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                }
+                if (preferred != null) {
+                    am.setCommunicationDevice(preferred)
+                } else {
+                    am.clearCommunicationDevice()
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = speakerOn
+            }
+        }
+    }
+
+    private fun restoreAudioMode() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            }
+            am.mode = previousAudioMode
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startMicrophoneCaptureOnIo() {
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            _state.update {
+                it.copy(
+                    lastErrorMessage = "未获得麦克风权限，暂时无法语音输入",
+                    lastErrorCode = "mic_permission_denied",
+                )
+            }
+            return
+        }
+
+        recordJob = ioScope.launch {
+            val minBuf = AudioRecord.getMinBufferSize(
+                CAPTURE_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(3200)
+
+            val recorder = createInitializedRecorder(minBuf * 2)
+            if (recorder == null) {
+                _state.update {
+                    it.copy(
+                        lastErrorMessage = "麦克风启动失败，请关闭其他占用录音的应用后重试",
+                        lastErrorCode = "mic_init_failed",
+                    )
+                }
+                return@launch
+            }
+
+            audioRecord = recorder
+            attachHardwareAudioEffects(recorder.audioSessionId)
+
+            val frameSizeShorts = CAPTURE_SAMPLE_RATE / 25 // 40ms frames
+            val shortBuffer = ShortArray(frameSizeShorts)
+            val byteBuffer = ByteArray(frameSizeShorts * 2)
+            val utteranceBuffer = ByteArrayOutputStream(32_768)
+            val preRollFrames = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 1)
+            var inSpeech = false
+            var trailingSilenceFrames = 0
+            var bargeInFrames = 0
+
+            suspend fun flushUtteranceIfReady(fromPtt: Boolean) {
+                val pcmBytes = utteranceBuffer.toByteArray()
+                utteranceBuffer.reset()
+                preRollFrames.clear()
+                inSpeech = false
+                trailingSilenceFrames = 0
+                if (pcmBytes.size < MIN_UTTERANCE_BYTES) {
+                    if (fromPtt) {
+                        _state.update { it.copy(statusText = "按住时间太短，请稍多说几个字") }
+                    }
+                    return
+                }
+                if (!togetherSocketClient.isConnected.value) {
+                    _state.update {
+                        it.copy(
+                            lastErrorMessage = "通话连接未就绪，刚才那句未能发出",
+                            lastErrorCode = "ws_disconnected",
+                            statusText = "通话连接未就绪，请等待恢复后重试",
+                        )
+                    }
+                    return
+                }
+                touchActivity()
+                streamingReplyBuffer.clear()
+                _state.update {
+                    it.copy(
+                        lastErrorMessage = null,
+                        lastErrorCode = null,
+                        statusText = "正在识别语音…",
+                    )
+                }
+                val sent = togetherSocketClient.sendPcmAudioChunk(
+                    pcmBytes = pcmBytes,
+                    sampleRate = CAPTURE_SAMPLE_RATE,
+                    frameJpegBytes = latestCameraFrameJpeg,
+                )
+                if (!sent) {
+                    _state.update {
+                        it.copy(
+                            lastErrorMessage = "语音发送失败，请检查通话网络连接",
+                            lastErrorCode = "ws_send_failed",
+                            statusText = "语音发送失败，请检查网络连接",
+                        )
+                    }
+                }
+            }
+
+            while (isActive) {
+                val readCount = recorder.read(shortBuffer, 0, shortBuffer.size)
+                if (readCount <= 0) continue
+
+                val currentState = _state.value
+                if (currentState.isMuted) {
+                    if (inSpeech) {
+                        utteranceBuffer.reset()
+                        inSpeech = false
+                        trailingSilenceFrames = 0
+                    }
+                    preRollFrames.clear()
+                    bargeInFrames = 0
+                    _state.update { it.copy(inputLevel = 0f, isUserSpeaking = false) }
+                    continue
+                }
+
+                val rms = computeNormalizedRms(shortBuffer, readCount)
+
+                if (currentState.talkMode == CallTalkMode.PUSH_TO_TALK) {
+                    preRollFrames.clear()
+                    if (pttPressedFlag) {
+                        if (!inSpeech) {
+                            inSpeech = true
+                            touchActivity()
+                            _state.update { it.copy(lastErrorMessage = null, lastErrorCode = null) }
+                            togetherSocketClient.sendCallActivity()
+                        }
+                        appendShortsLe(shortBuffer, readCount, byteBuffer, utteranceBuffer)
+                        _state.update { it.copy(inputLevel = rms, isUserSpeaking = true) }
+                        if (utteranceBuffer.size() >= MAX_UTTERANCE_BYTES) {
+                            flushUtteranceIfReady(fromPtt = true)
+                        }
+                    } else {
+                        if (inSpeech) {
+                            flushUtteranceIfReady(fromPtt = true)
+                        }
+                        _state.update { it.copy(inputLevel = 0f, isUserSpeaking = false) }
+                    }
+                    continue
+                }
+
+                // Continuous VAD Mode with 200ms pre-roll ring buffer and automatic Barge-In interrupt
+                val speakingThreshold = if (currentState.isCompanionSpeaking) BARGE_IN_RMS_THRESHOLD else VAD_RMS_THRESHOLD
+                val speaking = rms >= speakingThreshold
+                if (currentState.isCompanionSpeaking) {
+                    if (speaking) {
+                        bargeInFrames++
+                        if (bargeInFrames >= BARGE_IN_CONSECUTIVE_FRAMES) {
+                            bargeInFrames = 0
+                            interruptCompanionAudio()
+                        }
+                    } else {
+                        bargeInFrames = 0
+                    }
+                } else {
+                    bargeInFrames = 0
+                }
+
+                _state.update { it.copy(inputLevel = rms, isUserSpeaking = speaking || inSpeech) }
+
+                if (speaking || inSpeech) {
+                    if (speaking && !inSpeech) {
+                        inSpeech = true
+                        touchActivity()
+                        _state.update { it.copy(lastErrorMessage = null, lastErrorCode = null) }
+                        while (preRollFrames.isNotEmpty()) {
+                            utteranceBuffer.write(preRollFrames.removeFirst())
+                        }
+                        togetherSocketClient.sendCallActivity()
+                    }
+                    appendShortsLe(shortBuffer, readCount, byteBuffer, utteranceBuffer)
+                    if (speaking) {
+                        trailingSilenceFrames = 0
+                    } else {
+                        trailingSilenceFrames++
+                    }
+
+                    val reachedHangTimeout = trailingSilenceFrames >= SILENCE_HANG_FRAMES
+                    val reachedMaxDuration = utteranceBuffer.size() >= MAX_UTTERANCE_BYTES
+                    if (reachedHangTimeout || reachedMaxDuration) {
+                        flushUtteranceIfReady(fromPtt = false)
+                    }
+                } else {
+                    val frameCopy = encodeShortsLeCopy(shortBuffer, readCount)
+                    if (preRollFrames.size >= PRE_ROLL_FRAMES) {
+                        preRollFrames.removeFirst()
+                    }
+                    preRollFrames.addLast(frameCopy)
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createInitializedRecorder(bufferSizeBytes: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.MIC,
+        )
+        for (source in sources) {
+            val candidate = runCatching {
+                AudioRecord(
+                    source,
+                    CAPTURE_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSizeBytes,
+                )
+            }.getOrNull() ?: continue
+
+            if (candidate.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { candidate.release() }
+                continue
+            }
+            val started = runCatching { candidate.startRecording() }.isSuccess
+            if (started) {
+                return candidate
+            }
+            runCatching { candidate.release() }
+        }
+        return null
+    }
+
+    private fun encodeShortsLeCopy(shortBuffer: ShortArray, readCount: Int): ByteArray {
+        val out = ByteArray(readCount * 2)
+        var byteIdx = 0
+        for (i in 0 until readCount) {
+            val s = shortBuffer[i].toInt()
+            out[byteIdx++] = (s and 0xFF).toByte()
+            out[byteIdx++] = ((s ushr 8) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    private fun appendShortsLe(
+        shortBuffer: ShortArray,
+        readCount: Int,
+        byteBuffer: ByteArray,
+        target: ByteArrayOutputStream,
+    ) {
+        var byteIdx = 0
+        for (i in 0 until readCount) {
+            val s = shortBuffer[i].toInt()
+            byteBuffer[byteIdx++] = (s and 0xFF).toByte()
+            byteBuffer[byteIdx++] = ((s ushr 8) and 0xFF).toByte()
+        }
+        target.write(byteBuffer, 0, readCount * 2)
+    }
+
+    private fun attachHardwareAudioEffects(audioSessionId: Int) {
+        releaseAudioEffects()
+        var aecEnabled = false
+        var nsEnabled = false
+
+        if (AcousticEchoCanceler.isAvailable()) {
+            aec = runCatching {
+                AcousticEchoCanceler.create(audioSessionId)?.apply {
+                    enabled = true
+                    aecEnabled = enabled
+                }
+            }.getOrNull()
+        }
+        if (NoiseSuppressor.isAvailable()) {
+            noiseSuppressor = runCatching {
+                NoiseSuppressor.create(audioSessionId)?.apply {
+                    enabled = true
+                    nsEnabled = enabled
+                }
+            }.getOrNull()
+        }
+        _state.update {
+            it.copy(
+                isAecActive = aecEnabled,
+                isNoiseSuppressorActive = nsEnabled,
+            )
+        }
+    }
+
+    private fun releaseAudioEffects() {
+        runCatching { aec?.release() }
+        aec = null
+        runCatching { noiseSuppressor?.release() }
+        noiseSuppressor = null
+    }
+
+    internal suspend fun handleIncomingFrameOnIo(frame: TogetherSocketFrame) = withContext(Dispatchers.IO) {
+        when (frame) {
+            is TogetherSocketFrame.Ready -> {
+                callActiveAnnounced = true
+                idleSecondsThreshold = frame.callIdleSeconds.coerceIn(30, 600)
+                touchActivity()
+                val serverLang = CallTtsLanguage.fromWire(frame.callTtsLanguage)
+                val targetLang = desiredTtsLanguage
+                _state.update {
+                    it.copy(
+                        isCompanionTtsEnabled = frame.callTtsEnabled,
+                        callTtsLanguage = targetLang,
+                        effectiveTtsLanguage = if (targetLang == serverLang) {
+                            frame.effectiveTtsLanguage
+                        } else if (targetLang == CallTtsLanguage.FOLLOW_PLUGIN) {
+                            frame.pluginTtsLanguage.ifBlank { frame.effectiveTtsLanguage }
+                        } else {
+                            targetLang.wireValue
+                        },
+                        pluginTtsLanguage = frame.pluginTtsLanguage,
+                        reconnectingInSeconds = null,
+                        statusText = "",
+                        lastErrorMessage = null,
+                        lastErrorCode = null,
+                    )
+                }
+                togetherSocketClient.sendCallState(active = true)
+                if (targetLang != serverLang) {
+                    togetherSocketClient.sendSetCallTtsLanguage(targetLang.wireValue)
+                }
+            }
+
+            is TogetherSocketFrame.CallTtsChanged -> {
+                _state.update { it.copy(isCompanionTtsEnabled = frame.enabled) }
+                if (!frame.enabled) {
+                    stopActivePlaybackOnIo()
+                    _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+                }
+            }
+
+            is TogetherSocketFrame.CallTtsLanguageChanged -> {
+                val parsed = CallTtsLanguage.fromWire(frame.language)
+                desiredTtsLanguage = parsed
+                _state.update {
+                    it.copy(
+                        callTtsLanguage = parsed,
+                        effectiveTtsLanguage = frame.effectiveLanguage.ifBlank { it.effectiveTtsLanguage },
+                        pluginTtsLanguage = frame.pluginLanguage.ifBlank { it.pluginTtsLanguage },
+                    )
+                }
+            }
+
+            is TogetherSocketFrame.ErrorNotice -> {
+                val friendly = formatVoiceErrorNotice(frame.message, frame.code)
+                _state.update {
+                    it.copy(
+                        lastErrorMessage = friendly,
+                        lastErrorCode = frame.code,
+                        statusText = friendly,
+                    )
+                }
+            }
+
+            is TogetherSocketFrame.StopAudio -> {
+                stopActivePlaybackOnIo()
+                _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+            }
+
+            is TogetherSocketFrame.StatusUpdate -> {
+                if (frame.text.isNotBlank()) {
+                    _state.update { it.copy(statusText = frame.text) }
+                }
+            }
+
+            is TogetherSocketFrame.SpeakingState -> {
+                touchActivity()
+                _state.update {
+                    it.copy(
+                        isCompanionSpeaking = frame.companionSpeaking,
+                        outputLevel = if (frame.companionSpeaking) 0.55f else 0f,
+                    )
+                }
+            }
+
+            is TogetherSocketFrame.Transcript -> {
+                touchActivity()
+                if (frame.fromCompanion) {
+                    if (frame.isDelta) {
+                        streamingReplyBuffer.append(frame.text)
+                        val partial = TogetherTextSanitizer.cleanStreamBuffer(streamingReplyBuffer.toString())
+                        if (partial.isNotBlank()) {
+                            _state.update {
+                                it.copy(
+                                    lastCompanionReply = partial,
+                                    lastErrorMessage = null,
+                                    lastErrorCode = null,
+                                )
+                            }
+                        }
+                    } else {
+                        streamingReplyBuffer.clear()
+                        val clean = TogetherTextSanitizer.cleanForDisplay(frame.text)
+                        if (clean.isNotBlank()) {
+                            appendTranscriptEntry(fromCompanion = true, text = clean)
+                            _state.update {
+                                it.copy(
+                                    lastCompanionReply = clean,
+                                    lastErrorMessage = null,
+                                    lastErrorCode = null,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    streamingReplyBuffer.clear()
+                    val clean = TogetherTextSanitizer.cleanForDisplay(frame.text)
+                    if (clean.isNotBlank()) {
+                        appendTranscriptEntry(fromCompanion = false, text = clean)
+                        _state.update {
+                            it.copy(
+                                lastTranscript = clean,
+                                lastErrorMessage = null,
+                                lastErrorCode = null,
+                            )
+                        }
+                    }
+                }
+            }
+
+            is TogetherSocketFrame.TtsFallback -> {
+                touchActivity()
+                val spoken = TogetherTextSanitizer.cleanForDisplay(frame.text.ifBlank { frame.displayText })
+                val langCode = frame.language
+                    .ifBlank { _state.value.effectiveTtsLanguage }
+                    .ifBlank { _state.value.pluginTtsLanguage }
+                if (_state.value.isCompanionTtsEnabled && spoken.isNotBlank()) {
+                    _state.update {
+                        it.copy(
+                            isCompanionSpeaking = true,
+                            outputLevel = 0.5f,
+                            lastErrorMessage = null,
+                            lastErrorCode = null,
+                        )
+                    }
+                    localTtsPlayer.speak(
+                        text = spoken,
+                        languageCode = langCode.takeIf { it.isNotBlank() },
+                        onStart = {
+                            _state.update { it.copy(isCompanionSpeaking = true, outputLevel = 0.55f) }
+                        },
+                        onComplete = {
+                            _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+                        },
+                    )
+                }
+            }
+
+            is TogetherSocketFrame.AudioChunk -> {
+                touchActivity()
+                val cleanDisplay = TogetherTextSanitizer.cleanForDisplay(frame.displayText)
+                _state.update { cur ->
+                    cur.copy(
+                        isCompanionSpeaking = true,
+                        outputLevel = 0.65f,
+                        lastCompanionReply = cleanDisplay.ifBlank { cur.lastCompanionReply },
+                        lastErrorMessage = null,
+                        lastErrorCode = null,
+                    )
+                }
+                val hangupAfter = frame.afterPlaybackAction.equals("hangup", ignoreCase = true)
+                if (!_state.value.isCompanionTtsEnabled) {
+                    _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+                    if (hangupAfter) {
+                        _state.update { it.copy(remoteHangupRequested = true) }
+                    }
+                    return@withContext
+                }
+                if (frame.isRawPcm) {
+                    playPcmChunkOnIo(frame.bytes, frame.sampleRate)
+                } else {
+                    playEncodedAudioOnIo(
+                        bytes = frame.bytes,
+                        mimeType = frame.mimeType,
+                        hangupAfterPlayback = hangupAfter,
+                    )
+                }
+            }
+
+            is TogetherSocketFrame.CompanionComment -> {
+                touchActivity()
+                streamingReplyBuffer.clear()
+                val clean = TogetherTextSanitizer.cleanForDisplay(frame.text)
+                if (clean.isNotBlank()) {
+                    appendTranscriptEntry(fromCompanion = true, text = clean)
+                    _state.update {
+                        it.copy(
+                            lastCompanionReply = clean,
+                            lastErrorMessage = null,
+                            lastErrorCode = null,
+                        )
+                    }
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun formatVoiceErrorNotice(rawMessage: String, code: String?): String {
+        val clean = rawMessage.trim()
+        return when (code?.trim()?.lowercase()) {
+            "stt_unavailable" -> clean.ifBlank { "语音识别服务暂不可用，请在电脑端检查 STT 配置或改用下方文字发送" }
+            "stt_empty" -> clean.ifBlank { "刚才没听清你说的话，请靠近麦克风再试一次" }
+            "stt_failed" -> clean.ifBlank { "语音识别暂时失败，请再说一次或改用文字发送" }
+            else -> clean.ifBlank { "语音通话出现异常，请稍后重试" }
+        }
+    }
+
+    private fun appendTranscriptEntry(fromCompanion: Boolean, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        _state.update { cur ->
+            val last = cur.transcriptHistory.lastOrNull()
+            // Avoid duplicating identical consecutive turn (e.g. bot_text followed by audio.display_text)
+            if (last != null && last.fromCompanion == fromCompanion && last.text == clean) {
+                return@update cur
+            }
+            val next = (cur.transcriptHistory + CallTranscriptEntry(
+                id = transcriptIdSeq.getAndIncrement(),
+                fromCompanion = fromCompanion,
+                text = clean,
+            )).takeLast(MAX_TRANSCRIPT_HISTORY)
+            cur.copy(transcriptHistory = next)
+        }
+    }
+
+    private fun stopActivePlaybackOnIo() {
+        localTtsPlayer.stop()
+        val player = activeMediaPlayer
+        activeMediaPlayer = null
+        if (player != null) {
+            runCatching {
+                if (player.isPlaying) player.stop()
+                player.release()
+            }
+        }
+        val tmp = activeMediaTempFile
+        activeMediaTempFile = null
+        if (tmp != null) {
+            runCatching { tmp.delete() }
+        }
+        runCatching {
+            audioTrack?.let { track ->
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.pause()
+                    track.flush()
+                }
+            }
+        }
+    }
+
+    private fun playPcmChunkOnIo(pcmBytes: ByteArray, sampleRate: Int) {
+        val track = ensureAudioTrack(sampleRate) ?: return
+        runCatching {
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                track.play()
+            }
+            track.write(pcmBytes, 0, pcmBytes.size)
+        }
+    }
+
+    private fun ensureAudioTrack(sampleRate: Int): AudioTrack? {
+        val existing = audioTrack
+        if (existing != null && existing.state == AudioTrack.STATE_INITIALIZED) {
+            return existing
+        }
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(4096)
+
+        val created = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        }.getOrNull()
+        audioTrack = created
+        return created
+    }
+
+    private fun playEncodedAudioOnIo(
+        bytes: ByteArray,
+        mimeType: String,
+        hangupAfterPlayback: Boolean,
+    ) {
+        stopActivePlaybackOnIo()
+        val ext = when {
+            mimeType.contains("ogg", ignoreCase = true) -> ".ogg"
+            mimeType.contains("wav", ignoreCase = true) -> ".wav"
+            mimeType.contains("mp4", ignoreCase = true) || mimeType.contains("m4a", ignoreCase = true) -> ".m4a"
+            else -> ".mp3"
+        }
+        val tmpFile = File(context.cacheDir, "reply-${System.currentTimeMillis()}$ext")
+        runCatching {
+            tmpFile.writeBytes(bytes)
+            activeMediaTempFile = tmpFile
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                setDataSource(tmpFile.absolutePath)
+                setOnCompletionListener { mp ->
+                    if (activeMediaPlayer === mp) activeMediaPlayer = null
+                    if (activeMediaTempFile === tmpFile) activeMediaTempFile = null
+                    runCatching { mp.release() }
+                    runCatching { tmpFile.delete() }
+                    _state.update {
+                        it.copy(
+                            isCompanionSpeaking = false,
+                            outputLevel = 0f,
+                            remoteHangupRequested = it.remoteHangupRequested || hangupAfterPlayback,
+                        )
+                    }
+                }
+                setOnErrorListener { mp, _, _ ->
+                    if (activeMediaPlayer === mp) activeMediaPlayer = null
+                    if (activeMediaTempFile === tmpFile) activeMediaTempFile = null
+                    runCatching { mp.release() }
+                    runCatching { tmpFile.delete() }
+                    _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+                    true
+                }
+                prepare()
+                start()
+            }
+            activeMediaPlayer = player
+        }.onFailure {
+            if (activeMediaTempFile === tmpFile) activeMediaTempFile = null
+            runCatching { tmpFile.delete() }
+            _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+        }
+    }
+
+    private fun computeNormalizedRms(samples: ShortArray, count: Int): Float {
+        if (count <= 0) return 0f
+        var sumSquares = 0.0
+        for (i in 0 until count) {
+            val norm = samples[i] / 32768.0
+            sumSquares += norm * norm
+        }
+        return (sqrt(sumSquares / count).toFloat() * 3.5f).coerceIn(0f, 1f)
+    }
+
+    companion object {
+        private const val CAPTURE_SAMPLE_RATE = 16000
+        private const val VAD_RMS_THRESHOLD = 0.032f
+        private const val BARGE_IN_RMS_THRESHOLD = 0.095f
+        private const val BARGE_IN_CONSECUTIVE_FRAMES = 3 // ~120ms sustained user voice triggers barge-in
+        private const val PRE_ROLL_FRAMES = 5 // ~200ms onset pre-roll so initial syllables are not clipped
+        private const val SILENCE_HANG_FRAMES = 22 // ~880ms trailing silence
+        private const val MIN_UTTERANCE_BYTES = 16000 * 2 / 4 // >= 250ms audio
+        private const val MAX_UTTERANCE_BYTES = 16000 * 2 * 18 // 18s cap per utterance
+        private const val DEFAULT_IDLE_SECONDS = 120
+        private const val MAX_TRANSCRIPT_HISTORY = 100
+        private val RECONNECT_BACKOFF_SECONDS = intArrayOf(2, 4, 8, 15)
+    }
+}

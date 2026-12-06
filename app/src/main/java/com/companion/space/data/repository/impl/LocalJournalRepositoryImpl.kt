@@ -1,0 +1,89 @@
+package com.companion.space.data.repository.impl
+
+import android.content.Context
+import com.companion.space.core.database.AnniversaryDao
+import com.companion.space.core.database.AnniversaryEntity
+import com.companion.space.core.database.DiaryEntryDao
+import com.companion.space.core.database.DiaryEntryEntity
+import com.companion.space.core.model.DiaryEntry
+import com.companion.space.core.sync.OfflineOutboxSyncWorker
+import com.companion.space.data.repository.LocalJournalRepository
+import com.companion.space.widget.WidgetStateStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class LocalJournalRepositoryImpl @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val diaryEntryDao: DiaryEntryDao,
+    private val anniversaryDao: AnniversaryDao,
+) : LocalJournalRepository {
+
+    override val diaryEntries: Flow<List<DiaryEntry>> =
+        diaryEntryDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    override suspend fun addDiaryEntry(entry: DiaryEntry) {
+        diaryEntryDao.upsert(DiaryEntryEntity.fromDomain(entry))
+    }
+
+    override suspend fun getById(id: Long): DiaryEntry? =
+        diaryEntryDao.getById(id)?.toDomain()
+
+    override suspend fun upsert(entry: DiaryEntry): Long =
+        diaryEntryDao.upsert(DiaryEntryEntity.fromDomain(entry))
+
+    override fun search(query: String): Flow<List<DiaryEntry>> {
+        val clean = query.trim()
+        val source = if (clean.isEmpty()) diaryEntryDao.observeAll() else diaryEntryDao.search(clean)
+        return source.map { list -> list.map { it.toDomain() } }
+    }
+
+    override suspend fun togglePin(id: Long, pinned: Boolean) {
+        diaryEntryDao.togglePin(id = id, pinned = pinned, updatedAtMs = System.currentTimeMillis())
+    }
+
+    override suspend fun markSynced(id: Long, momentId: String, syncedAtMs: Long) {
+        diaryEntryDao.markSynced(
+            id = id,
+            momentId = momentId.ifBlank { "mom_$syncedAtMs" },
+            syncedAtMs = syncedAtMs,
+        )
+    }
+
+    override suspend fun markPendingSync(id: Long, updatedAtMs: Long) {
+        diaryEntryDao.markPendingSync(id = id, updatedAtMs = updatedAtMs)
+        OfflineOutboxSyncWorker.enqueue(context)
+    }
+
+    override fun observePendingSync(): Flow<List<DiaryEntry>> =
+        diaryEntryDao.observePendingSync().map { list -> list.map { it.toDomain() } }
+
+    override suspend fun getPendingSync(): List<DiaryEntry> =
+        diaryEntryDao.getPendingSync().map { it.toDomain() }
+
+    override suspend fun deleteById(id: Long) {
+        diaryEntryDao.deleteById(id)
+    }
+
+    override suspend fun seedInitialAnniversariesIfEmpty() {
+        if (anniversaryDao.count() > 0) {
+            anniversaryDao.getAll().firstOrNull()?.let { first ->
+                WidgetStateStore.updateNextAnniversary(context, first.title, first.targetDateIso)
+            }
+            return
+        }
+        val todayIso = LocalDate.now().toString()
+        val initial = AnniversaryEntity(
+            title = "相遇在陪伴空间",
+            targetDateIso = todayIso,
+            emoji = "🌿",
+            note = "从今天开始，记录每一次温暖同行。",
+        )
+        anniversaryDao.upsert(initial)
+        WidgetStateStore.updateNextAnniversary(context, initial.title, initial.targetDateIso)
+    }
+}

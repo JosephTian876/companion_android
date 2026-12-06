@@ -1,0 +1,515 @@
+package com.companion.space.widget
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
+import androidx.glance.appwidget.updateAll
+import com.companion.space.core.model.AccentPalettePreset
+import com.companion.space.core.model.CompanionPresence
+import com.companion.space.core.model.HealthSummarySnapshot
+import com.companion.space.core.model.ThemeMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import kotlin.math.min
+
+@Serializable
+data class WidgetDisplaySnapshot(
+    val roleName: String = "伙伴",
+    val moodEmoji: String = "🌿",
+    val moodLabel: String = "安静陪伴中",
+    val shortQuote: String = "愿你今天也过得温和而舒展。",
+    val companionCity: String = "",
+    val companionLocalTime: String = "",
+    val companionWeatherLabel: String = "",
+    val companionTempC: Double? = null,
+    val roomAndActivity: String = "正在等你来聊聊",
+    val userCity: String = "当前位置",
+    val distanceKm: Double? = null,
+    val todaySteps: Int? = null,
+    val stepsDateIso: String = "",
+    val nextAnniversaryTitle: String = "",
+    val nextAnniversaryDays: Long? = null,
+    val updatedAtMs: Long = 0L,
+    // Persisted Botanical theme palette, dynamic avatar seed, 144x144 avatar cache, & map gate
+    val accentPaletteName: String = AccentPalettePreset.BOTANICAL_JADE.name,
+    val themeModeName: String = ThemeMode.SYSTEM.name,
+    val dynamicSeedArgb: Long? = null,
+    val cachedAvatarLocalPath: String = "",
+    val mapEnabled: Boolean = false,
+    val todayLifeMoment: String = "",
+) {
+    fun formattedUserTime(): String =
+        LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+
+    fun formattedUpdatedTime(): String {
+        if (updatedAtMs <= 0L) return ""
+        return runCatching {
+            java.time.Instant.ofEpochMilli(updatedAtMs)
+                .atZone(java.time.ZoneId.systemDefault())
+                .toLocalTime()
+                .format(DateTimeFormatter.ofPattern("HH:mm"))
+        }.getOrDefault("")
+    }
+
+    fun formattedCompanionTemp(): String =
+        companionTempC?.let { "${it.toInt()}°C" } ?: ""
+
+    fun formattedDistanceKm(): String? = distanceKm?.let { km ->
+        if (km >= 100.0 || kotlin.math.abs(km - kotlin.math.round(km)) < 0.05) {
+            "${kotlin.math.round(km).toLong()} km"
+        } else {
+            String.format(java.util.Locale.US, "%.1f km", km)
+        }
+    }
+
+    fun formattedAnniversaryBadge(): String? {
+        val days = nextAnniversaryDays ?: return null
+        val title = nextAnniversaryTitle.trim()
+        return when {
+            days == 0L && title.isNotBlank() -> "✨ 今天是$title"
+            days == 0L -> "✨ 纪念日就在今天"
+            title.isNotBlank() -> "✨ $title · ${days}天"
+            else -> "✨ 纪念日 · 还有${days}天"
+        }
+    }
+
+    /**
+     * Returns today's valid step count, automatically expiring yesterday's cached count
+     * after midnight rollover.
+     */
+    fun effectiveTodaySteps(todayIso: String = LocalDate.now().toString()): Int? {
+        if (todaySteps == null) return null
+        if (stepsDateIso.isNotBlank() && stepsDateIso != todayIso) return null
+        return todaySteps
+    }
+}
+
+/**
+ * Shared snapshot store feeding all 3 Jetpack Glance desktop widgets (`2x2`, `4x2`, `4x4`).
+ */
+object WidgetStateStore {
+
+    private const val PREFS_NAME = "companion_widget_snapshot_v1"
+    private const val KEY_SNAPSHOT = "snapshot_json"
+    const val WIDGET_AVATAR_FILENAME = "widget_avatar_144.png"
+    const val WIDGET_AVATAR_SIZE_PX = 144
+    private const val SYNCED_AVATAR_FILENAME = "synced_companion_avatar.png"
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    /**
+     * Pure JVM-testable step merger enforcing:
+     * 1. Same-day `null` steps NEVER clobber a valid positive/zero step count already persisted today.
+     * 2. Midnight rollover (`current.stepsDateIso != todayIso`) resets stale yesterday steps cleanly.
+     */
+    fun mergeHealthSteps(
+        current: WidgetDisplaySnapshot,
+        incomingSteps: Int?,
+        todayDateIso: String = LocalDate.now().toString(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): WidgetDisplaySnapshot {
+        val isNewDay = current.stepsDateIso.isNotBlank() && current.stepsDateIso != todayDateIso
+        val resolvedSteps = when {
+            isNewDay -> incomingSteps
+            incomingSteps != null -> {
+                val prev = current.todaySteps
+                if (prev != null && current.stepsDateIso == todayDateIso) {
+                    maxOf(prev, incomingSteps)
+                } else {
+                    incomingSteps
+                }
+            }
+            else -> current.todaySteps // Guard: NEVER clobber valid same-day steps with null!
+        }
+        val resolvedDate = when {
+            isNewDay -> todayDateIso
+            resolvedSteps != null -> todayDateIso
+            else -> current.stepsDateIso
+        }
+        return current.copy(
+            todaySteps = resolvedSteps,
+            stepsDateIso = resolvedDate,
+            updatedAtMs = nowMs,
+        )
+    }
+
+    /**
+     * Pure JVM-testable merger for theme palette, theme mode, dynamic avatar seed,
+     * cached 144x144 avatar path, and map mode toggle.
+     */
+    fun mergeAppearance(
+        current: WidgetDisplaySnapshot,
+        accentPalette: AccentPalettePreset? = null,
+        themeMode: ThemeMode? = null,
+        dynamicSeedArgb: Long? = current.dynamicSeedArgb,
+        cachedAvatarLocalPath: String? = null,
+        mapEnabled: Boolean? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): WidgetDisplaySnapshot = current.copy(
+        accentPaletteName = accentPalette?.name ?: current.accentPaletteName,
+        themeModeName = themeMode?.name ?: current.themeModeName,
+        dynamicSeedArgb = dynamicSeedArgb,
+        cachedAvatarLocalPath = cachedAvatarLocalPath ?: current.cachedAvatarLocalPath,
+        mapEnabled = mapEnabled ?: current.mapEnabled,
+        updatedAtMs = nowMs,
+    )
+
+    fun readSnapshot(context: Context): WidgetDisplaySnapshot {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_SNAPSHOT, null) ?: return backfillAvatarIfCached(context, WidgetDisplaySnapshot())
+        val parsed = runCatching { json.decodeFromString<WidgetDisplaySnapshot>(raw) }
+            .getOrDefault(WidgetDisplaySnapshot())
+        val todayIso = LocalDate.now().toString()
+        val withSteps = if (parsed.stepsDateIso.isNotBlank() && parsed.stepsDateIso != todayIso) {
+            parsed.copy(todaySteps = null, stepsDateIso = todayIso)
+        } else {
+            parsed
+        }
+        return backfillAvatarIfCached(context, withSteps)
+    }
+
+    private fun backfillAvatarIfCached(
+        context: Context,
+        snapshot: WidgetDisplaySnapshot,
+    ): WidgetDisplaySnapshot {
+        val existingPath = snapshot.cachedAvatarLocalPath.trim()
+        if (existingPath.isNotBlank() && File(existingPath).let { it.exists() && it.length() > 64L }) {
+            return snapshot
+        }
+        val widgetFile = File(context.filesDir, WIDGET_AVATAR_FILENAME)
+        if (widgetFile.exists() && widgetFile.length() > 64L) {
+            return snapshot.copy(cachedAvatarLocalPath = widgetFile.absolutePath)
+        }
+        return snapshot
+    }
+
+    /**
+     * Downsamples and center-crops [sourcePath] (or the synced companion portrait fallback) into a
+     * lightweight 144x144 circular ARGB_8888 PNG suitable for RemoteViews binder transactions.
+     */
+    fun prepareWidgetAvatarCache(
+        context: Context,
+        sourcePath: String = "",
+    ): String {
+        val candidate = resolveLocalSourceFile(context, sourcePath) ?: return ""
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(candidate.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return ""
+
+            var sampleSize = 1
+            val minDim = min(bounds.outWidth, bounds.outHeight)
+            while (minDim / (sampleSize * 2) >= WIDGET_AVATAR_SIZE_PX) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFile(candidate.absolutePath, decodeOpts) ?: return ""
+            val baked = bakeCircularAvatar(decoded, WIDGET_AVATAR_SIZE_PX)
+            if (baked !== decoded) {
+                decoded.recycle()
+            }
+
+            val target = File(context.filesDir, WIDGET_AVATAR_FILENAME)
+            val tmp = File(context.filesDir, "$WIDGET_AVATAR_FILENAME.tmp")
+            FileOutputStream(tmp).use { out ->
+                baked.compress(Bitmap.CompressFormat.PNG, 92, out)
+            }
+            baked.recycle()
+            if (tmp.exists() && tmp.length() > 64L) {
+                if (target.exists()) target.delete()
+                if (tmp.renameTo(target)) target.absolutePath else ""
+            } else {
+                tmp.delete()
+                ""
+            }
+        }.getOrDefault("")
+    }
+
+    fun clearWidgetAvatarCache(context: Context) {
+        runCatching { File(context.filesDir, WIDGET_AVATAR_FILENAME).delete() }
+    }
+
+    /**
+     * Safely decodes the pre-baked 144x144 widget avatar bitmap (capped <= 192px to guard
+     * RemoteViews Binder size budgets).
+     */
+    fun loadWidgetAvatarBitmap(path: String): Bitmap? {
+        val clean = path.trim()
+        if (clean.isBlank()) return null
+        val file = File(clean)
+        if (!file.exists() || !file.isFile || file.length() <= 64L) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(clean, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sampleSize = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sampleSize > 192) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(clean, opts)
+        }.getOrNull()
+    }
+
+    internal fun bakeCircularAvatar(source: Bitmap, sizePx: Int = WIDGET_AVATAR_SIZE_PX): Bitmap {
+        val side = min(source.width, source.height).coerceAtLeast(1)
+        val left = (source.width - side) / 2
+        val top = (source.height - side) / 2
+        val output = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val dst = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+        canvas.drawOval(dst, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(source, Rect(left, top, left + side, top + side), dst, paint)
+        return output
+    }
+
+    private fun resolveLocalSourceFile(context: Context, sourcePath: String): File? {
+        val clean = sourcePath.trim().removePrefix("file://")
+        if (clean.isNotBlank() &&
+            !clean.startsWith("http://", ignoreCase = true) &&
+            !clean.startsWith("https://", ignoreCase = true) &&
+            !clean.startsWith("data:", ignoreCase = true)
+        ) {
+            val explicit = File(clean)
+            if (explicit.exists() && explicit.isFile && explicit.length() > 64L) {
+                return explicit
+            }
+        }
+        val synced = File(context.filesDir, SYNCED_AVATAR_FILENAME)
+        if (synced.exists() && synced.isFile && synced.length() > 64L) {
+            return synced
+        }
+        return null
+    }
+
+    suspend fun updateFromPresence(
+        context: Context,
+        presence: CompanionPresence,
+        health: HealthSummarySnapshot? = null,
+        anniversaryTitle: String? = null,
+        anniversaryIsoDate: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val todayIso = LocalDate.now().toString()
+        val current = readSnapshot(context)
+        val daysUntil = anniversaryIsoDate?.let { computeDaysUntil(it) } ?: current.nextAnniversaryDays
+        val withSteps = if (health != null) {
+            mergeHealthSteps(current, health.todaySteps, health.dateIso.ifBlank { todayIso })
+        } else {
+            current
+        }
+        val avatarCachePath = prepareWidgetAvatarCache(context, presence.avatarUrl)
+            .ifBlank { current.cachedAvatarLocalPath }
+        val updated = withSteps.copy(
+            roleName = presence.roleName.ifBlank { "伙伴" },
+            moodEmoji = presence.moodEmoji.ifBlank { "🌿" },
+            moodLabel = presence.moodLabel.ifBlank { "安静陪伴中" },
+            shortQuote = presence.shortQuote.ifBlank { current.shortQuote },
+            companionCity = presence.localCity.ifBlank { current.companionCity },
+            companionLocalTime = presence.localTimeDisplay.ifBlank { current.companionLocalTime },
+            companionWeatherLabel = presence.weather.label.ifBlank { current.companionWeatherLabel },
+            companionTempC = presence.weather.temperatureC ?: current.companionTempC,
+            roomAndActivity = listOf(presence.room, presence.activity)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+                .ifBlank { current.roomAndActivity },
+            userCity = presence.userCity.ifBlank { current.userCity },
+            distanceKm = presence.distanceKm ?: current.distanceKm,
+            nextAnniversaryTitle = anniversaryTitle ?: current.nextAnniversaryTitle,
+            nextAnniversaryDays = daysUntil,
+            cachedAvatarLocalPath = avatarCachePath,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        persistAndRefresh(context, updated)
+    }
+
+    suspend fun updateThemeAndAppearance(
+        context: Context,
+        accentPalette: AccentPalettePreset? = null,
+        themeMode: ThemeMode? = null,
+        customAvatarPath: String? = null,
+        dynamicSeedArgb: Long? = null,
+        clearDynamicSeed: Boolean = false,
+        mapEnabled: Boolean? = null,
+    ) = withContext(Dispatchers.IO) {
+        val current = readSnapshot(context)
+        val nextAvatarPath = when {
+            customAvatarPath == null -> current.cachedAvatarLocalPath.ifBlank {
+                prepareWidgetAvatarCache(context, "")
+            }
+            customAvatarPath.isBlank() -> {
+                prepareWidgetAvatarCache(context, "").also { baked ->
+                    if (baked.isBlank()) clearWidgetAvatarCache(context)
+                }
+            }
+            else -> prepareWidgetAvatarCache(context, customAvatarPath)
+                .ifBlank { current.cachedAvatarLocalPath }
+        }
+        val nextSeed = when {
+            clearDynamicSeed -> null
+            dynamicSeedArgb != null -> dynamicSeedArgb
+            else -> current.dynamicSeedArgb
+        }
+        val updated = mergeAppearance(
+            current = current,
+            accentPalette = accentPalette,
+            themeMode = themeMode,
+            dynamicSeedArgb = nextSeed,
+            cachedAvatarLocalPath = nextAvatarPath,
+            mapEnabled = mapEnabled,
+        )
+        persistAndRefresh(context, updated)
+    }
+
+    suspend fun updateMapEnabled(
+        context: Context,
+        mapEnabled: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val current = readSnapshot(context)
+        if (current.mapEnabled == mapEnabled) return@withContext
+        val updated = current.copy(
+            mapEnabled = mapEnabled,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        persistAndRefresh(context, updated)
+    }
+
+    suspend fun updateTodayLifeMoment(
+        context: Context,
+        summary: String,
+    ) = withContext(Dispatchers.IO) {
+        val current = readSnapshot(context)
+        val updated = current.copy(
+            todayLifeMoment = summary.trim(),
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        persistAndRefresh(context, updated)
+    }
+
+    /**
+     * Pure JVM-testable live map/co-build activity merger so Glance widgets refresh immediately
+     * when a room co-build edit, photo pin, or memory capsule arrives without clobbering existing
+     * city, weather, steps, or anniversary fields.
+     */
+    fun mergeMapActivity(
+        current: WidgetDisplaySnapshot,
+        roomName: String = "",
+        activityHint: String = "",
+        shortQuote: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ): WidgetDisplaySnapshot {
+        val cleanRoom = roomName.trim()
+        val cleanActivity = activityHint.trim()
+        val cleanQuote = shortQuote.trim()
+        val resolvedRoomAndActivity = when {
+            cleanRoom.isNotEmpty() && cleanActivity.isNotEmpty() -> "$cleanRoom · $cleanActivity"
+            cleanRoom.isNotEmpty() -> {
+                val existingAct = current.roomAndActivity.substringAfter(" · ", "").trim()
+                if (existingAct.isNotEmpty()) "$cleanRoom · $existingAct" else cleanRoom
+            }
+            cleanActivity.isNotEmpty() -> {
+                val existingRoom = current.roomAndActivity.substringBefore(" · ", "").trim()
+                if (existingRoom.isNotEmpty() && current.roomAndActivity.contains(" · ")) {
+                    "$existingRoom · $cleanActivity"
+                } else {
+                    cleanActivity
+                }
+            }
+            else -> current.roomAndActivity
+        }
+        return current.copy(
+            roomAndActivity = resolvedRoomAndActivity.ifBlank { current.roomAndActivity },
+            shortQuote = cleanQuote.ifBlank { current.shortQuote },
+            updatedAtMs = nowMs,
+        )
+    }
+
+    suspend fun updateFromMapActivity(
+        context: Context,
+        roomName: String = "",
+        activityHint: String = "",
+        shortQuote: String = "",
+    ) = withContext(Dispatchers.IO) {
+        val current = readSnapshot(context)
+        val updated = mergeMapActivity(
+            current = current,
+            roomName = roomName,
+            activityHint = activityHint,
+            shortQuote = shortQuote,
+        )
+        persistAndRefresh(context, updated)
+    }
+
+    suspend fun updateHealthSteps(
+        context: Context,
+        steps: Int?,
+        todayDateIso: String = LocalDate.now().toString(),
+    ) = withContext(Dispatchers.IO) {
+        val current = readSnapshot(context)
+        val updated = mergeHealthSteps(current, steps, todayDateIso)
+        persistAndRefresh(context, updated)
+    }
+
+    suspend fun updateNextAnniversary(context: Context, title: String, targetDateIso: String) =
+        withContext(Dispatchers.IO) {
+            val updated = readSnapshot(context).copy(
+                nextAnniversaryTitle = title,
+                nextAnniversaryDays = computeDaysUntil(targetDateIso),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            persistAndRefresh(context, updated)
+        }
+
+    suspend fun touchAndRefreshAll(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = withContext(Dispatchers.IO) {
+        val updated = readSnapshot(context).copy(updatedAtMs = nowMs)
+        persistAndRefresh(context, updated)
+    }
+
+    private suspend fun persistAndRefresh(context: Context, snapshot: WidgetDisplaySnapshot) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_SNAPSHOT, json.encodeToString(snapshot)).apply()
+        runCatching { CompanionMiniWidget().updateAll(context) }
+        runCatching { CompanionDualCityWidget().updateAll(context) }
+        runCatching { CompanionDashboardWidget().updateAll(context) }
+    }
+
+    private fun computeDaysUntil(isoDate: String): Long? = runCatching {
+        val target = LocalDate.parse(isoDate)
+        val today = LocalDate.now()
+        var next = target.withYear(today.year)
+        if (next.isBefore(today)) {
+            next = next.plusYears(1)
+        }
+        ChronoUnit.DAYS.between(today, next)
+    }.getOrNull()
+}

@@ -1,0 +1,30 @@
+# Build artifacts
+.gradle/
+.kotlin/
+.cxx/
+build/
+app/build/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.log
+*.hprof
+
+# Local machine configuration
+local.properties
+*.iml
+.idea/
+.DS_Store
+Thumbs.db
+
+# Keystores & secrets (NEVER commit signing keys or tokens)
+*.jks
+*.keystore
+*.key
+*.p12
+*.pem
+release-signing/
+keystore.properties
+secrets.properties

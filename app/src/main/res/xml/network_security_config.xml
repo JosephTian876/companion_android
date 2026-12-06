@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Companion Space Network Security Configuration.
+  Android's XML schema does not support CIDR ranges (RFC1918 or Tailscale 100.64.0.0/10)
+  or dynamic user-trusted self-hosted HTTP hosts inside <domain-config>, so base-config
+  permits cleartext transport at the OS layer while EVERY HTTP, WebSocket & WebView request
+  in the app is strictly gated by PrivateNetworkPolicy / IoHostValidator /
+  PrivateCleartextGuardInterceptor:
+    - Cleartext HTTP allowed by default ONLY for loopback, RFC1918 (10/8, 172.16/12, 192.168/16),
+      Tailscale CGNAT (100.64.0.0/10), IPv6 ULA/Link-Local, single-label LAN hostnames,
+      and private suffixes (.ts.net, .local, .lan, .home, .home.arpa, .internal).
+    - Public internet hosts require HTTPS by default, unless explicitly trusted by the user
+      for their own self-hosted service.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="true">ts.net</domain>
+        <domain includeSubdomains="true">local</domain>
+        <domain includeSubdomains="true">lan</domain>
+        <domain includeSubdomains="true">home</domain>
+        <domain includeSubdomains="true">home.arpa</domain>
+        <domain includeSubdomains="true">internal</domain>
+    </domain-config>
+</network-security-config>

@@ -1,0 +1,1029 @@
+package com.companion.space.feature.notebook
+
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Cake
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.companion.space.core.model.AnniversaryItem
+import com.companion.space.core.model.DiaryEntry
+import com.companion.space.core.model.MomentHistoryRecord
+import com.companion.space.core.model.NoteSyncStatus
+import com.companion.space.feature.home.AnniversaryCountdownMath
+import com.companion.space.feature.home.AnniversaryManagerSheet
+import com.companion.space.ui.components.CompactActionPill
+import com.companion.space.ui.components.GlassCard
+import com.companion.space.ui.theme.BotanicalTheme
+import java.io.File
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.util.Date
+import java.util.Locale
+
+internal fun noteCardSharedKey(noteId: Long): String = "note_card_$noteId"
+internal fun notePhotoSharedKey(noteId: Long): String = "note_photo_$noteId"
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun NotebookScreen(
+    onNavigateBack: () -> Unit,
+    onOpenNoteEditor: (noteId: Long) -> Unit,
+    isPrimaryTab: Boolean = false,
+    onOpenMomentSnap: () -> Unit = {},
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    viewModel: NotebookViewModel = hiltViewModel(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = BotanicalTheme.colors
+    var pendingDeleteEntry by remember { mutableStateOf<DiaryEntry?>(null) }
+    var showAnniversarySheet by remember { mutableStateOf(false) }
+    var editingAnniversary by remember { mutableStateOf<AnniversaryItem?>(null) }
+
+    // Scaffold already accounts for bottom navigation bar insets on the FAB.
+    // Avoiding redundant bottom nav bar inset padding eliminates excessive elevation;
+    // when rendered as the primary「时光」Tab we add exact clearance above the 64dp GoldenNavIsland.
+    val fabModifier = if (isPrimaryTab) {
+        Modifier.padding(bottom = 82.dp)
+    } else {
+        Modifier
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        containerColor = Color.Transparent,
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { onOpenNoteEditor(-1L) },
+                containerColor = colors.accentPrimary,
+                contentColor = colors.accentOnPrimary,
+                shape = RoundedCornerShape(18.dp),
+                modifier = fabModifier,
+                icon = { Icon(Icons.Rounded.EditNote, contentDescription = null) },
+                text = {
+                    Text(
+                        text = "写手记",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(colors.backgroundAccent, colors.background),
+                    ),
+                )
+                .statusBarsPadding()
+                .displayCutoutPadding()
+                .padding(bottom = innerPadding.calculateBottomPadding()),
+        ) {
+            // Top Bar (adapts gracefully between primary「时光」Tab and standalone pushed route)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = if (isPrimaryTab) 16.dp else 8.dp,
+                        end = 12.dp,
+                        top = if (isPrimaryTab) 12.dp else 6.dp,
+                        bottom = 6.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!isPrimaryTab) {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "返回",
+                            tint = colors.textPrimary,
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isPrimaryTab) "时光" else "陪伴手记",
+                        style = if (isPrimaryTab) {
+                            MaterialTheme.typography.headlineMedium
+                        } else {
+                            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                        },
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = if (isPrimaryTab) {
+                            "共 ${state.allEntries.size} 篇手记 · ${state.anniversaries.size} 个纪念日 · 私密保存在本机"
+                        } else {
+                            "共 ${state.allEntries.size} 篇 · 本地私密保存，随时分享给${state.roleName}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isPrimaryTab) {
+                    CompactActionPill(
+                        text = "此刻",
+                        leadingIcon = Icons.Rounded.CameraAlt,
+                        onClick = onOpenMomentSnap,
+                        containerColor = colors.warmLampSoft,
+                        borderColor = colors.warmLampBorder,
+                        contentColor = colors.warmLamp,
+                    )
+                }
+                if (state.pendingSyncCount > 0) {
+                    Surface(
+                        onClick = viewModel::syncAllPending,
+                        enabled = !state.isBatchSyncing,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (state.isOnline) colors.accentPrimary else colors.warmLampSoft,
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.isOnline) colors.accentPrimary else colors.warmLampBorder,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (state.isBatchSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = if (state.isOnline) colors.accentOnPrimary else colors.warmLamp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudUpload,
+                                    contentDescription = "批量同步",
+                                    tint = if (state.isOnline) colors.accentOnPrimary else colors.warmLamp,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            Text(
+                                text = "同步 ${state.pendingSyncCount}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (state.isOnline) colors.accentOnPrimary else colors.warmLamp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Live Search Bar
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = viewModel::onSearchQueryChanged,
+                placeholder = { Text("搜索标题、正文、标签或地点…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { viewModel.onSearchQueryChanged("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "清除搜索", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+
+            // Mood & Tag Filter Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val hasAnyFilter = state.selectedMoodFilter != null ||
+                    state.selectedTagFilter != null ||
+                    state.showPendingOnly
+                NotebookFilterPill(
+                    label = "全部",
+                    selected = !hasAnyFilter,
+                    onClick = viewModel::clearFilters,
+                )
+                if (state.pendingSyncCount > 0) {
+                    NotebookFilterPill(
+                        label = "待联网发送 (${state.pendingSyncCount})",
+                        selected = state.showPendingOnly,
+                        onClick = viewModel::togglePendingOnlyFilter,
+                    )
+                }
+                DiaryEntry.MOOD_EMOJIS.forEach { mood ->
+                    NotebookFilterPill(
+                        label = mood,
+                        selected = state.selectedMoodFilter == mood,
+                        onClick = { viewModel.toggleMoodFilter(mood) },
+                    )
+                }
+                state.availableTags.forEach { tag ->
+                    NotebookFilterPill(
+                        label = "#$tag",
+                        selected = state.selectedTagFilter == tag,
+                        onClick = { viewModel.toggleTagFilter(tag) },
+                    )
+                }
+            }
+
+            state.feedbackMessage?.let { msg ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.accentSoft,
+                    border = BorderStroke(1.dp, colors.accentBorder),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = viewModel::clearFeedback,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text("知道了", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 6.dp,
+                    bottom = if (isPrimaryTab) 168.dp else 96.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Primary「时光」Tab integrates Anniversaries + Moments Wall
+                if (isPrimaryTab) {
+                    item(key = "moments_anniversary_strip") {
+                        AnniversaryStripSection(
+                            anniversaries = state.anniversaries,
+                            onAddAnniversary = {
+                                editingAnniversary = null
+                                showAnniversarySheet = true
+                            },
+                            onEditAnniversary = { item ->
+                                editingAnniversary = item
+                                showAnniversarySheet = true
+                            },
+                        )
+                    }
+
+                    if (state.recentMoments.isNotEmpty()) {
+                        item(key = "moments_replay_wall") {
+                            MomentReplayWallSection(
+                                roleName = state.roleName,
+                                moments = state.recentMoments,
+                                onOpenMomentSnap = onOpenMomentSnap,
+                            )
+                        }
+                    }
+                }
+
+                if (state.visibleCount == 0) {
+                    item(key = "empty_notebook_card") {
+                        GlassCard(
+                            containerColor = colors.frostedCardStrong,
+                            modifier = Modifier.padding(top = 12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoStories,
+                                    contentDescription = null,
+                                    tint = colors.accentPrimary,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                                Text(
+                                    text = if (state.allEntries.isEmpty()) "这本时光手记还是崭新的" else "没有找到匹配的手记",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text = if (state.allEntries.isEmpty()) {
+                                        "无论在线还是离线，都可以随时写下此刻的心情、拍张照片或留段语音，等你想分享时再一键发给${state.roleName}。"
+                                    } else {
+                                        "试试换个关键词，或清除上方的心情与标签筛选。"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (state.pinnedEntries.isNotEmpty()) {
+                        item(key = "section_pinned") {
+                            NotebookSectionHeader(label = "置顶手记", count = state.pinnedEntries.size)
+                        }
+                        items(state.pinnedEntries, key = { "pin_${it.id}" }) { entry ->
+                            NotebookEntryCard(
+                                entry = entry,
+                                sharedTransitionScope = sharedTransitionScope,
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                onClick = { onOpenNoteEditor(entry.id) },
+                                onTogglePin = { viewModel.togglePin(entry) },
+                                onRequestDelete = { pendingDeleteEntry = entry },
+                            )
+                        }
+                    }
+
+                    state.dateGroupedEntries.forEach { (dateLabel, entries) ->
+                        item(key = "date_$dateLabel") {
+                            NotebookSectionHeader(label = dateLabel, count = entries.size)
+                        }
+                        items(entries, key = { "note_${it.id}" }) { entry ->
+                            NotebookEntryCard(
+                                entry = entry,
+                                sharedTransitionScope = sharedTransitionScope,
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                onClick = { onOpenNoteEditor(entry.id) },
+                                onTogglePin = { viewModel.togglePin(entry) },
+                                onRequestDelete = { pendingDeleteEntry = entry },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAnniversarySheet) {
+        AnniversaryManagerSheet(
+            roleName = state.roleName,
+            anniversaries = state.anniversaries,
+            initialEditing = editingAnniversary,
+            onSaveAnniversary = { item ->
+                viewModel.saveAnniversary(item)
+                editingAnniversary = null
+            },
+            onDismiss = {
+                showAnniversarySheet = false
+                editingAnniversary = null
+            },
+        )
+    }
+
+    pendingDeleteEntry?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteEntry = null },
+            title = { Text("删除这篇手记？") },
+            text = { Text("删除后本机副本及附带媒体将被移除，无法撤销。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteEntry(target)
+                        pendingDeleteEntry = null
+                    },
+                ) {
+                    Text("确认删除", color = colors.coralAlert)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteEntry = null }) {
+                    Text("保留")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun AnniversaryStripSection(
+    anniversaries: List<AnniversaryItem>,
+    onAddAnniversary: () -> Unit,
+    onEditAnniversary: (AnniversaryItem) -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    val today = remember { LocalDate.now() }
+    val countdowns = remember(anniversaries, today) {
+        anniversaries
+            .mapNotNull { AnniversaryCountdownMath.toCountdown(it, today) }
+            .sortedBy { it.daysUntil }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Cake,
+                    contentDescription = null,
+                    tint = colors.warmLamp,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "纪念日倒数",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                )
+            }
+            CompactActionPill(
+                text = "添加纪念日",
+                leadingIcon = Icons.Rounded.Add,
+                onClick = onAddAnniversary,
+            )
+        }
+
+        if (countdowns.isEmpty()) {
+            Surface(
+                onClick = onAddAnniversary,
+                shape = RoundedCornerShape(16.dp),
+                color = colors.frostedCard,
+                border = BorderStroke(1.dp, colors.hairlineRim),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("✨", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "记下相识纪念日或重要生日，首页与桌面卡片会温柔为你倒数",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        } else {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(countdowns, key = { "ann_${it.item.id}_${it.item.title}" }) { cd ->
+                    Surface(
+                        onClick = { onEditAnniversary(cd.item) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (cd.isToday) colors.warmLampSoft else colors.frostedCard,
+                        border = BorderStroke(
+                            1.dp,
+                            if (cd.isToday) colors.warmLampBorder else colors.hairlineRim,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = cd.item.emoji.ifBlank { "✨" },
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = cd.item.title,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${cd.formattedBadgeText} · ${cd.item.targetDateIso}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (cd.isToday) colors.warmLamp else colors.accentPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MomentReplayWallSection(
+    roleName: String,
+    moments: List<MomentHistoryRecord>,
+    onOpenMomentSnap: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    val formatter = remember { SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PhotoCamera,
+                    contentDescription = null,
+                    tint = colors.accentPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "此刻留影与语音墙",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = "· ${moments.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textTertiary,
+                )
+            }
+            CompactActionPill(
+                text = "再记此刻",
+                leadingIcon = Icons.Rounded.CameraAlt,
+                onClick = onOpenMomentSnap,
+                containerColor = colors.surfaceElevated,
+                borderColor = colors.hairlineRim,
+                contentColor = colors.accentPrimary,
+            )
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(moments.take(12), key = { "mom_${it.id}_${it.momentId}" }) { rec ->
+                val kindIcon = when (rec.kind.lowercase()) {
+                    "voice", "audio" -> Icons.Rounded.Mic
+                    "photo", "image" -> Icons.Rounded.CameraAlt
+                    else -> Icons.Rounded.AutoStories
+                }
+                val kindLabel = when (rec.kind.lowercase()) {
+                    "voice", "audio" -> "语音瞬间"
+                    "photo", "image" -> "此刻留影"
+                    else -> "轻语片段"
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.frostedCard,
+                    border = BorderStroke(1.dp, colors.hairlineRim),
+                    modifier = Modifier.width(206.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = kindIcon,
+                                    contentDescription = null,
+                                    tint = colors.accentPrimary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = kindLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.accentPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Text(
+                                text = formatter.format(Date(rec.createdAtMs)),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textTertiary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Text(
+                            text = rec.caption.ifBlank { "分享给${roleName}的一段${kindLabel}" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (rec.locationLabel.isNotBlank()) {
+                            Text(
+                                text = rec.locationLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotebookFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) colors.accentPrimary else colors.frostedCard,
+        border = BorderStroke(1.dp, if (selected) colors.accentPrimary else colors.hairlineRim),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (selected) colors.accentOnPrimary else colors.textSecondary,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun NotebookSectionHeader(label: String, count: Int) {
+    val colors = BotanicalTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.accentPrimary,
+        )
+        Text(
+            text = "· $count",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.textTertiary,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalSharedTransitionApi::class)
+@Composable
+private fun NotebookEntryCard(
+    entry: DiaryEntry,
+    sharedTransitionScope: SharedTransitionScope?,
+    animatedVisibilityScope: AnimatedVisibilityScope?,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    val context = LocalContext.current
+    val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    // Resolve file path cleanly without touching BitmapFactory on the UI thread
+    val imageFile = remember(entry.imageUri) {
+        val path = entry.imageUri.trim().removePrefix("file://")
+        path.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+    }
+
+    val cardModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null && entry.id > 0L) {
+        with(sharedTransitionScope) {
+            Modifier.sharedBounds(
+                sharedContentState = rememberSharedContentState(noteCardSharedKey(entry.id)),
+                animatedVisibilityScope = animatedVisibilityScope,
+            )
+        }
+    } else {
+        Modifier
+    }
+
+    GlassCard(
+        modifier = cardModifier,
+        onClick = onClick,
+        containerColor = if (entry.isPinned) colors.frostedCardStrong else colors.frostedCard,
+        borderColor = if (entry.isPinned) colors.accentBorder else colors.hairlineRim,
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "${entry.moodEmoji.ifBlank { "🌿" }} ${entry.title.ifBlank { "随手一记" }}",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = timeFormatter.format(Date(entry.effectiveUpdatedAtMs)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textTertiary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+
+                if (entry.content.isNotBlank()) {
+                    Text(
+                        text = entry.content.trim(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SyncStatusBadge(status = entry.syncStatus, isDraft = entry.isDraft)
+                    if (entry.audioUri.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(0.75.dp, colors.hairlineRim),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(Icons.Rounded.Mic, contentDescription = null, tint = colors.accentPrimary, modifier = Modifier.size(12.dp))
+                                Text("语音", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                    }
+                    val meta = listOf(entry.weatherLabel, entry.locationLabel)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    entry.tags.take(3).forEach { tag ->
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.accentSoft,
+                        ) {
+                            Text(
+                                text = "#$tag",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accentPrimary,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (imageFile != null) {
+                val thumbRequest = remember(imageFile.absolutePath) {
+                    ImageRequest.Builder(context)
+                        .data(imageFile)
+                        .size(192)
+                        .crossfade(true)
+                        .build()
+                }
+                val thumbModifier = Modifier
+                    .size(64.dp)
+                    .then(
+                        if (sharedTransitionScope != null && animatedVisibilityScope != null && entry.id > 0L) {
+                            with(sharedTransitionScope) {
+                                Modifier.sharedElement(
+                                    state = rememberSharedContentState(notePhotoSharedKey(entry.id)),
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(12.dp))
+
+                AsyncImage(
+                    model = thumbRequest,
+                    contentDescription = "手记配图",
+                    contentScale = ContentScale.Crop,
+                    modifier = thumbModifier,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "${entry.wordCount} 字",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textTertiary,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onTogglePin,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PushPin,
+                    contentDescription = if (entry.isPinned) "取消置顶" else "置顶手记",
+                    tint = if (entry.isPinned) colors.accentPrimary else colors.textTertiary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(2.dp))
+            IconButton(
+                onClick = onRequestDelete,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "删除手记",
+                    tint = colors.textTertiary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SyncStatusBadge(
+    status: NoteSyncStatus,
+    isDraft: Boolean = false,
+) {
+    val colors = BotanicalTheme.colors
+    val (bg, tint, icon, label) = when {
+        status == NoteSyncStatus.SYNCED ->
+            Quad(colors.accentSoft, colors.accentPrimary, Icons.Rounded.CloudDone, status.label)
+        status == NoteSyncStatus.PENDING_SYNC ->
+            Quad(colors.warmLampSoft, colors.warmLamp, Icons.Rounded.CloudQueue, status.label)
+        isDraft ->
+            Quad(colors.surfaceElevated, colors.textSecondary, Icons.Rounded.Smartphone, "本机草稿")
+        else ->
+            Quad(colors.surfaceElevated, colors.textSecondary, Icons.Rounded.Smartphone, status.label)
+    }
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = bg,
+        border = BorderStroke(0.75.dp, tint.copy(alpha = 0.3f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = tint,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

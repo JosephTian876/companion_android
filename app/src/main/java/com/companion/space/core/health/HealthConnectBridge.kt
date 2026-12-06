@@ -1,0 +1,386 @@
+package com.companion.space.core.health
+
+import android.content.Context
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.BloodPressureRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.request.AggregateRequest
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.time.TimeRangeFilter
+import com.companion.space.core.model.HealthSummarySnapshot
+import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.TelemetryEvent
+import com.companion.space.core.model.TelemetryMeasurement
+import com.companion.space.core.model.TelemetryUploadRequest
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.round
+
+data class HealthReadBundle(
+    val summary: HealthSummarySnapshot,
+    val telemetryRequest: TelemetryUploadRequest?,
+)
+
+data class HealthConnectRawRead(
+    val available: Boolean,
+    val grantedPermissions: Set<String> = emptySet(),
+    val todaySteps: Int? = null,
+    val sleepHours: Double? = null,
+    val restingHeartRateBpm: Int? = null,
+    val systolicMmHg: Int? = null,
+    val diastolicMmHg: Int? = null,
+    val latestExerciseType: String? = null,
+    val latestExerciseMinutes: Int? = null,
+    val latestExerciseTitle: String? = null,
+    val measurements: List<TelemetryMeasurement> = emptyList(),
+    val events: List<TelemetryEvent> = emptyList(),
+    val errorMessage: String? = null,
+)
+
+/**
+ * Strictly opt-in AndroidX Health Connect bridge.
+ *
+ * PRIVACY INVARIANT:
+ * - Reads ZERO health data unless `settings.healthConnectEnabled == true` AND the specific
+ *   per-metric flag (`healthStepsEnabled`, `healthSleepEnabled`, `healthHeartRateEnabled`,
+ *   `healthBloodPressureEnabled`) is explicitly enabled AND OS permission is granted.
+ */
+@Singleton
+class HealthConnectBridge @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+
+    fun isAvailable(): Boolean = runCatching {
+        HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
+    }.getOrDefault(false)
+
+    fun requiredPermissionsFor(settings: PrivacySettings): Set<String> {
+        if (!settings.healthConnectEnabled) return emptySet()
+        return buildSet {
+            if (settings.healthStepsEnabled) {
+                add(HealthPermission.getReadPermission(StepsRecord::class))
+            }
+            if (settings.healthSleepEnabled) {
+                add(HealthPermission.getReadPermission(SleepSessionRecord::class))
+            }
+            if (settings.healthHeartRateEnabled) {
+                add(HealthPermission.getReadPermission(HeartRateRecord::class))
+            }
+            if (settings.healthBloodPressureEnabled) {
+                add(HealthPermission.getReadPermission(BloodPressureRecord::class))
+            }
+            if (settings.healthExerciseEnabled) {
+                add(HealthPermission.getReadPermission(ExerciseSessionRecord::class))
+            }
+        }
+    }
+
+    suspend fun readRawMetrics(settings: PrivacySettings): HealthConnectRawRead =
+        withContext(Dispatchers.IO) {
+            if (!settings.healthConnectEnabled) {
+                return@withContext HealthConnectRawRead(available = isAvailable())
+            }
+            if (!isAvailable()) {
+                return@withContext HealthConnectRawRead(available = false)
+            }
+
+            runCatching {
+                val client = HealthConnectClient.getOrCreate(context)
+                val granted = client.permissionController.getGrantedPermissions()
+
+                val nowInstant = Instant.now()
+                val nowEpochSec = nowInstant.epochSecond.toDouble()
+                val zone = ZoneId.systemDefault()
+                val startOfToday = LocalDate.now(zone).atStartOfDay(zone).toInstant()
+                val last24Hours = nowInstant.minus(Duration.ofHours(24))
+
+                val measurements = mutableListOf<TelemetryMeasurement>()
+                val events = mutableListOf<TelemetryEvent>()
+
+                var todaySteps: Int? = null
+                var sleepHours: Double? = null
+                var restingHr: Int? = null
+                var systolic: Int? = null
+                var diastolic: Int? = null
+                var latestExerciseType: String? = null
+                var latestExerciseMinutes: Int? = null
+                var latestExerciseTitle: String? = null
+
+                // 1. Steps (Today) — deduplicated via AggregateRequest(COUNT_TOTAL) so smartwatch + phone
+                //    NEVER double-count, and 0 writers cleanly yields null instead of a fake 0!
+                val stepsPerm = HealthPermission.getReadPermission(StepsRecord::class)
+                if (settings.healthStepsEnabled && stepsPerm in granted) {
+                    val aggResult = client.aggregate(
+                        AggregateRequest(
+                            metrics = setOf(StepsRecord.COUNT_TOTAL),
+                            timeRangeFilter = TimeRangeFilter.between(startOfToday, nowInstant),
+                        ),
+                    )
+                    val aggregatedCount = aggResult[StepsRecord.COUNT_TOTAL]?.toInt()
+                    if (aggregatedCount != null) {
+                        todaySteps = aggregatedCount
+                    }
+                }
+
+                // 2. Sleep (Last 24 hours)
+                val sleepPerm = HealthPermission.getReadPermission(SleepSessionRecord::class)
+                if (settings.healthSleepEnabled && sleepPerm in granted) {
+                    val response = client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = SleepSessionRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(last24Hours, nowInstant),
+                        ),
+                    )
+                    if (response.records.isNotEmpty()) {
+                        val totalMinutes = response.records.sumOf { record ->
+                            Duration.between(record.startTime, record.endTime).toMinutes().coerceAtLeast(0L)
+                        }
+                        val hoursRounded = round((totalMinutes / 60.0) * 10.0) / 10.0
+                        sleepHours = hoursRounded
+                        measurements += TelemetryMeasurement(
+                            type = "sleep_duration",
+                            value = hoursRounded,
+                            unit = "hours",
+                            label = "昨晚睡眠时长",
+                            capturedAt = nowEpochSec,
+                        )
+                        val latestSleep = response.records.maxByOrNull { it.endTime }
+                        if (latestSleep != null) {
+                            events += TelemetryEvent(
+                                eventId = "sleep_${latestSleep.endTime.epochSecond}",
+                                type = "sleep_session",
+                                label = "睡眠记录",
+                                category = "health",
+                                occurredAt = latestSleep.endTime.epochSecond.toDouble(),
+                                startedAt = latestSleep.startTime.epochSecond.toDouble(),
+                                endedAt = latestSleep.endTime.epochSecond.toDouble(),
+                                durationMinutes = totalMinutes.toDouble(),
+                            )
+                        }
+                    }
+                }
+
+                // 3. Heart Rate (Last 24 hours)
+                val hrPerm = HealthPermission.getReadPermission(HeartRateRecord::class)
+                if (settings.healthHeartRateEnabled && hrPerm in granted) {
+                    val response = client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = HeartRateRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(last24Hours, nowInstant),
+                        ),
+                    )
+                    val samples = response.records.flatMap { it.samples }
+                    if (samples.isNotEmpty()) {
+                        val avgBpm = samples.map { it.beatsPerMinute }.average().toInt()
+                        restingHr = avgBpm
+                        measurements += TelemetryMeasurement(
+                            type = "heart_rate",
+                            value = avgBpm.toDouble(),
+                            unit = "bpm",
+                            label = "平均心率",
+                            capturedAt = nowEpochSec,
+                        )
+                    }
+                }
+
+                // 4. Blood Pressure (Latest within 7 days)
+                val bpPerm = HealthPermission.getReadPermission(BloodPressureRecord::class)
+                if (settings.healthBloodPressureEnabled && bpPerm in granted) {
+                    val response = client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = BloodPressureRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(
+                                nowInstant.minus(Duration.ofDays(7)),
+                                nowInstant,
+                            ),
+                        ),
+                    )
+                    val latestBp = response.records.maxByOrNull { it.time }
+                    if (latestBp != null) {
+                        val sys = latestBp.systolic.inMillimetersOfMercury.toInt()
+                        val dia = latestBp.diastolic.inMillimetersOfMercury.toInt()
+                        systolic = sys
+                        diastolic = dia
+                        measurements += TelemetryMeasurement(
+                            type = "blood_pressure_systolic",
+                            value = sys.toDouble(),
+                            unit = "mmHg",
+                            label = "收缩压",
+                            capturedAt = nowEpochSec,
+                        )
+                        measurements += TelemetryMeasurement(
+                            type = "blood_pressure_diastolic",
+                            value = dia.toDouble(),
+                            unit = "mmHg",
+                            label = "舒张压",
+                            capturedAt = nowEpochSec,
+                        )
+                        events += TelemetryEvent(
+                            eventId = "bp_${latestBp.time.epochSecond}",
+                            type = "blood_pressure",
+                            label = "血压测量 ${sys}/${dia} mmHg",
+                            category = "health",
+                            occurredAt = latestBp.time.epochSecond.toDouble(),
+                        )
+                    }
+                }
+
+                // 5. Exercise Sessions (Last 24 hours — opt-in via healthExerciseEnabled + READ_EXERCISE)
+                val exercisePerm = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
+                if (settings.healthExerciseEnabled && exercisePerm in granted) {
+                    val response = client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = ExerciseSessionRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(last24Hours, nowInstant),
+                        ),
+                    )
+                    val latestExercise = response.records.maxByOrNull { it.endTime }
+                    if (latestExercise != null) {
+                        val durMin = Duration.between(latestExercise.startTime, latestExercise.endTime)
+                            .toMinutes()
+                            .coerceAtLeast(1L)
+                            .toInt()
+                        val (wireType, labelZh) = mapExerciseType(latestExercise.exerciseType)
+                        latestExerciseType = wireType
+                        latestExerciseMinutes = durMin
+                        latestExerciseTitle = latestExercise.title?.trim()?.take(48)?.takeIf { it.isNotBlank() } ?: labelZh
+                        measurements += TelemetryMeasurement(
+                            type = "exercise_minutes",
+                            value = durMin.toDouble(),
+                            unit = "minutes",
+                            label = "${labelZh}时长",
+                            capturedAt = nowEpochSec,
+                        )
+                        events += TelemetryEvent(
+                            eventId = "exercise_${latestExercise.endTime.epochSecond}",
+                            type = "exercise_session",
+                            label = "${labelZh} ${durMin} 分钟",
+                            category = wireType,
+                            occurredAt = latestExercise.endTime.epochSecond.toDouble(),
+                            startedAt = latestExercise.startTime.epochSecond.toDouble(),
+                            endedAt = latestExercise.endTime.epochSecond.toDouble(),
+                            durationMinutes = durMin.toDouble(),
+                        )
+                    }
+                }
+
+                HealthConnectRawRead(
+                    available = true,
+                    grantedPermissions = granted,
+                    todaySteps = todaySteps,
+                    sleepHours = sleepHours,
+                    restingHeartRateBpm = restingHr,
+                    systolicMmHg = systolic,
+                    diastolicMmHg = diastolic,
+                    latestExerciseType = latestExerciseType,
+                    latestExerciseMinutes = latestExerciseMinutes,
+                    latestExerciseTitle = latestExerciseTitle,
+                    measurements = measurements,
+                    events = events,
+                )
+            }.getOrElse { err ->
+                HealthConnectRawRead(
+                    available = true,
+                    errorMessage = err.message ?: "读取健康连接数据时发生异常",
+                )
+            }
+        }
+
+    suspend fun readEnabledMetrics(settings: PrivacySettings): Result<HealthReadBundle> =
+        withContext(Dispatchers.IO) {
+            if (!settings.healthConnectEnabled) {
+                return@withContext Result.success(
+                    HealthReadBundle(
+                        summary = HealthSummarySnapshot(),
+                        telemetryRequest = null,
+                    ),
+                )
+            }
+            val raw = readRawMetrics(settings)
+            if (!raw.available) {
+                return@withContext Result.failure(
+                    IllegalStateException("当前设备尚未安装或启用 Health Connect 服务"),
+                )
+            }
+            if (!raw.errorMessage.isNullOrBlank()) {
+                return@withContext Result.failure(IllegalStateException(raw.errorMessage))
+            }
+
+            val nowEpochSec = Instant.now().epochSecond.toDouble()
+            val allMeasurements = buildList {
+                raw.todaySteps?.let { steps ->
+                    add(
+                        TelemetryMeasurement(
+                            type = "steps",
+                            value = steps.toDouble(),
+                            unit = "count",
+                            label = "今日步数",
+                            capturedAt = nowEpochSec,
+                        ),
+                    )
+                }
+                addAll(raw.measurements)
+            }
+
+            val summary = HealthSummarySnapshot(
+                todaySteps = raw.todaySteps,
+                lastNightSleepHours = raw.sleepHours,
+                restingHeartRateBpm = raw.restingHeartRateBpm,
+                systolicMmHg = raw.systolicMmHg,
+                diastolicMmHg = raw.diastolicMmHg,
+                latestExerciseType = raw.latestExerciseType,
+                latestExerciseMinutes = raw.latestExerciseMinutes,
+                latestExerciseTitle = raw.latestExerciseTitle,
+                syncedAtMs = System.currentTimeMillis(),
+                dateIso = HealthStateStore.currentLocalDateIso(),
+            )
+            val telemetryRequest = if (allMeasurements.isNotEmpty() || raw.events.isNotEmpty()) {
+                TelemetryUploadRequest(
+                    source = "health_connect",
+                    capturedAt = nowEpochSec,
+                    measurements = allMeasurements,
+                    events = raw.events,
+                )
+            } else {
+                null
+            }
+            Result.success(HealthReadBundle(summary = summary, telemetryRequest = telemetryRequest))
+        }
+
+    companion object {
+        fun mapExerciseType(exerciseType: Int): Pair<String, String> = when (exerciseType) {
+            ExerciseSessionRecord.EXERCISE_TYPE_RUNNING,
+            ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL,
+            -> "run" to "跑步"
+            ExerciseSessionRecord.EXERCISE_TYPE_WALKING -> "walk" to "步行"
+            ExerciseSessionRecord.EXERCISE_TYPE_BIKING,
+            ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY,
+            -> "cycle" to "骑行"
+            ExerciseSessionRecord.EXERCISE_TYPE_YOGA,
+            ExerciseSessionRecord.EXERCISE_TYPE_PILATES,
+            -> "yoga" to "瑜伽/普拉提"
+            ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL,
+            ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER,
+            -> "swim" to "游泳"
+            ExerciseSessionRecord.EXERCISE_TYPE_HIKING -> "hiking" to "徒步"
+            ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING,
+            ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING,
+            ExerciseSessionRecord.EXERCISE_TYPE_CALISTHENICS,
+            -> "strength" to "力量训练"
+            ExerciseSessionRecord.EXERCISE_TYPE_BADMINTON -> "badminton" to "羽毛球"
+            ExerciseSessionRecord.EXERCISE_TYPE_BASKETBALL -> "basketball" to "篮球"
+            else -> "workout" to "运动锻炼"
+        }
+    }
+}

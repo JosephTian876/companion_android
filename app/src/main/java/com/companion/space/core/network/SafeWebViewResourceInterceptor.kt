@@ -1,0 +1,320 @@
+package com.companion.space.core.network
+
+import android.webkit.WebResourceResponse
+import com.companion.space.ui.components.SafeWebViewOriginGuard
+import com.companion.space.ui.components.WebOrigin
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayInputStream
+import java.net.URI
+import java.util.Locale
+
+data class ResolvedMimeType(
+    val mimeType: String,
+    val encoding: String?,
+)
+
+data class InterceptedWebResource(
+    val statusCode: Int,
+    val reasonPhrase: String,
+    val mimeType: String,
+    val encoding: String?,
+    val headers: Map<String, String>,
+    val bodyBytes: ByteArray,
+    val isCriticalAsset: Boolean,
+    val isError: Boolean,
+)
+
+/**
+ * Pure JVM-testable helpers for `/map/` proxy URL normalization, MIME resolution,
+ * critical-asset classification, and post-load stylesheet sanity checks.
+ */
+object SafeWebViewProxyHelper {
+
+    /**
+     * Ensures `/map` proxy entry URLs always include a trailing slash (`/map/`) so relative
+     * `<link href="styles/...">` and `<script src="js/...">` resolve under `/map/styles/...`
+     * instead of `/` (which would 404 and produce unstyled raw HTML!).
+     */
+    fun normalizeMapProxyUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return trimmed
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
+        val path = uri.rawPath.orEmpty()
+        if (!path.equals("/map", ignoreCase = true)) {
+            return trimmed
+        }
+        val rebuilt = StringBuilder()
+        uri.scheme?.let { rebuilt.append(it).append("://") }
+        uri.rawAuthority?.let { rebuilt.append(it) }
+        rebuilt.append("/map/")
+        uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { rebuilt.append('?').append(it) }
+        uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { rebuilt.append('#').append(it) }
+        return rebuilt.toString()
+    }
+
+    fun isCriticalAssetUrl(url: String, isForMainFrame: Boolean = false): Boolean {
+        if (isForMainFrame) return true
+        val path = runCatching { URI(url).rawPath.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        return path.endsWith(".css") ||
+            path.endsWith(".js") ||
+            path.endsWith(".mjs") ||
+            path.endsWith(".html") ||
+            path.endsWith(".htm") ||
+            path == "/map" ||
+            path == "/map/"
+    }
+
+    fun resolveMimeAndEncoding(url: String, contentTypeHeader: String?): ResolvedMimeType {
+        val rawCt = contentTypeHeader?.trim().orEmpty()
+        val parsedMime = rawCt.substringBefore(';').trim().lowercase(Locale.ROOT)
+        val parsedCharset = rawCt.split(';')
+            .drop(1)
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("charset=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?.trim()
+            ?.trim('"')
+            ?.takeIf { it.isNotBlank() }
+
+        val path = runCatching { URI(url).rawPath.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        val inferred = when {
+            path.endsWith(".css") -> ResolvedMimeType("text/css", "utf-8")
+            path.endsWith(".js") || path.endsWith(".mjs") -> ResolvedMimeType("application/javascript", "utf-8")
+            path.endsWith(".html") || path.endsWith(".htm") || path == "/map" || path == "/map/" ->
+                ResolvedMimeType("text/html", "utf-8")
+            path.endsWith(".json") || path.endsWith(".geojson") || path.endsWith(".topojson") ->
+                ResolvedMimeType("application/json", "utf-8")
+            path.endsWith(".svg") -> ResolvedMimeType("image/svg+xml", "utf-8")
+            path.endsWith(".png") -> ResolvedMimeType("image/png", null)
+            path.endsWith(".jpg") || path.endsWith(".jpeg") -> ResolvedMimeType("image/jpeg", null)
+            path.endsWith(".webp") -> ResolvedMimeType("image/webp", null)
+            path.endsWith(".gif") -> ResolvedMimeType("image/gif", null)
+            path.endsWith(".ico") -> ResolvedMimeType("image/x-icon", null)
+            path.endsWith(".woff2") -> ResolvedMimeType("font/woff2", null)
+            path.endsWith(".woff") -> ResolvedMimeType("font/woff", null)
+            path.endsWith(".ttf") -> ResolvedMimeType("font/ttf", null)
+            path.endsWith(".wasm") -> ResolvedMimeType("application/wasm", null)
+            path.endsWith(".glb") -> ResolvedMimeType("model/gltf-binary", null)
+            path.endsWith(".gltf") -> ResolvedMimeType("model/gltf+json", "utf-8")
+            path.endsWith(".vox") -> ResolvedMimeType("application/octet-stream", null)
+            path.endsWith(".ktx2") -> ResolvedMimeType("image/ktx2", null)
+            path.endsWith(".mp3") -> ResolvedMimeType("audio/mpeg", null)
+            path.endsWith(".ogg") -> ResolvedMimeType("audio/ogg", null)
+            path.endsWith(".wav") -> ResolvedMimeType("audio/wav", null)
+            path.endsWith(".pbf") || path.endsWith(".mvt") -> ResolvedMimeType("application/x-protobuf", null)
+            else -> null
+        }
+
+        if (parsedMime.isBlank() || parsedMime == "application/octet-stream") {
+            return inferred ?: ResolvedMimeType("application/octet-stream", null)
+        }
+        // Prefer exact JS/CSS MIME when upstream sends text/plain for scripts/stylesheets
+        if (parsedMime == "text/plain" && inferred != null &&
+            (inferred.mimeType == "text/css" || inferred.mimeType == "application/javascript")
+        ) {
+            return inferred
+        }
+        val encoding = parsedCharset ?: when {
+            parsedMime.startsWith("text/") ||
+                parsedMime == "application/javascript" ||
+                parsedMime == "application/json" ||
+                parsedMime == "image/svg+xml" -> "utf-8"
+            else -> null
+        }
+        return ResolvedMimeType(mimeType = parsedMime, encoding = encoding)
+    }
+
+    /**
+     * Parses the JS probe result `"<stylesheetLinkCount>,<loadedStyleSheetsCount>,<bodyTextLength>"`
+     * returned by [STYLESHEET_SANITY_PROBE_JS].
+     *
+     * Returns `true` if critical assets failed OR the HTML declared `<link rel="stylesheet">`
+     * tags yet `document.styleSheets.length == 0` (unstyled raw HTML) OR the page rendered empty.
+     */
+    fun isPageUnstyledOrBroken(
+        jsProbeResult: String?,
+        criticalAssetFailed: Boolean,
+    ): Boolean {
+        if (criticalAssetFailed) return true
+        val cleaned = jsProbeResult?.trim()?.trim('"').orEmpty()
+        if (cleaned.isEmpty() || cleaned == "null") return false
+        val parts = cleaned.split(',')
+        if (parts.size < 3) return false
+        val linkCount = parts[0].trim().toIntOrNull() ?: return false
+        val loadedSheets = parts[1].trim().toIntOrNull() ?: return false
+        val bodyLen = parts[2].trim().toIntOrNull() ?: return false
+        if (linkCount > 0 && loadedSheets == 0) return true
+        if (loadedSheets == 0 && bodyLen == 0) return true
+        return false
+    }
+
+    /**
+     * Strips any `#fragment` portion (such as MapLibre's live `#lat=...&lng=...&z=...` hash)
+     * and normalizes `/map` -> `/map/` so logical URL comparisons never trigger reload loops.
+     */
+    fun stripUrlFragment(rawUrl: String?): String {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        val withoutHash = trimmed.substringBefore('#')
+        return normalizeMapProxyUrl(withoutHash)
+    }
+
+    /**
+     * Determines whether a WebView actually needs `loadUrl(targetUrl)`.
+     * Returns `false` if the target matches the last loaded logical URL OR the WebView's
+     * current URL modulo `#fragment` changes — preventing infinite `#lat=` reload loops.
+     */
+    fun shouldReloadWebView(
+        lastLoadedUrl: String?,
+        currentWebViewUrl: String?,
+        targetUrl: String,
+    ): Boolean {
+        val targetLogical = stripUrlFragment(targetUrl)
+        if (targetLogical.isEmpty()) return false
+        val lastLogical = stripUrlFragment(lastLoadedUrl)
+        if (lastLogical.isNotEmpty() && lastLogical == targetLogical) return false
+        val currentLogical = stripUrlFragment(currentWebViewUrl)
+        if (currentLogical.isNotEmpty() && currentLogical == targetLogical) return false
+        return true
+    }
+
+    /**
+     * Builds the authenticated embedded Android `/map/` URL with theme & embed hints.
+     */
+    fun buildEmbeddedMapUrl(
+        baseUrl: String,
+        encodedToken: String,
+        isDarkTheme: Boolean,
+    ): String {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val theme = if (isDarkTheme) "dark" else "light"
+        return normalizeMapProxyUrl("$cleanBase/map/?token=$encodedToken&embed=android&theme=$theme")
+    }
+
+    const val STYLESHEET_SANITY_PROBE_JS =
+        "(function(){try{var l=document.querySelectorAll('link[rel=\"stylesheet\"]').length;" +
+            "var s=document.styleSheets?document.styleSheets.length:0;" +
+            "var b=(document.body&&document.body.innerText)?document.body.innerText.trim().length:0;" +
+            "return l+','+s+','+b;}catch(e){return '0,1,1';}})();"
+
+    const val WEBGL_CAPABILITY_PROBE_JS =
+        "(function(){var c=null,gl=null,res='none';try{" +
+            "c=document.createElement('canvas');c.width=1;c.height=1;" +
+            "gl=c.getContext('webgl2');" +
+            "if(gl){res='webgl2';}else{" +
+            "gl=c.getContext('webgl')||c.getContext('experimental-webgl');" +
+            "if(gl){res='webgl1';}}" +
+            "}catch(e){res='none';}finally{" +
+            "try{if(gl){var ext=gl.getExtension('WEBGL_lose_context');" +
+            "if(ext&&typeof ext.loseContext==='function'){ext.loseContext();}}}catch(_){}" +
+            "try{if(c){c.width=c.height=0;}}catch(_){}" +
+            "gl=null;c=null;}" +
+            "return res;})();"
+}
+
+/**
+ * Proxies trusted same-origin gateway `GET` requests (main HTML + CSS/JS/images/fonts/icons)
+ * through our authenticated OkHttp client with `Authorization: Bearer <token>` so WebView
+ * sub-resources NEVER fail with HTTP 401 when map subpaths require Bearer auth, and NEVER
+ * leaks credentials to third-party origins.
+ */
+class SafeWebViewResourceInterceptor(
+    private val okHttpClient: OkHttpClient,
+    private val bearerTokenProvider: () -> String?,
+) {
+    fun fetchSameOriginGet(
+        trustedOrigin: WebOrigin?,
+        requestUrl: String,
+        method: String,
+        requestHeaders: Map<String, String> = emptyMap(),
+        isForMainFrame: Boolean = false,
+        bypassCache: Boolean = false,
+    ): InterceptedWebResource? {
+        if (!method.equals("GET", ignoreCase = true)) return null
+        if (!SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, requestUrl)) return null
+        // Skip WebSocket upgrades, SSE streams, and byte-range (PMTiles 206) requests so
+        // Chromium handles native streaming & partial-content caching without memory buffering.
+        if (requestHeaders.entries.any { (k, v) ->
+                (k.equals("Upgrade", ignoreCase = true) && v.equals("websocket", ignoreCase = true)) ||
+                    (k.equals("Accept", ignoreCase = true) && v.contains("text/event-stream", ignoreCase = true)) ||
+                    (k.equals("Range", ignoreCase = true) && v.isNotBlank())
+            }
+        ) {
+            return null
+        }
+
+        val normalizedUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl(requestUrl)
+        val critical = SafeWebViewProxyHelper.isCriticalAssetUrl(normalizedUrl, isForMainFrame)
+
+        val reqBuilder = Request.Builder()
+            .url(normalizedUrl)
+            .get()
+
+        val token = bearerTokenProvider()?.trim()?.takeIf { it.isNotEmpty() }
+        if (token != null) {
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+        val accept = requestHeaders.entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value
+            ?.takeIf { it.isNotBlank() } ?: "*/*"
+        reqBuilder.header("Accept", accept)
+        if (bypassCache) {
+            reqBuilder.header("Cache-Control", "no-cache")
+        }
+
+        return try {
+            okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                val statusCode = response.code
+                val reason = response.message.ifBlank { if (statusCode in 200..299) "OK" else "Error" }
+                val resolvedMime = SafeWebViewProxyHelper.resolveMimeAndEncoding(
+                    url = normalizedUrl,
+                    contentTypeHeader = response.header("Content-Type"),
+                )
+                val bodyBytes = response.body?.bytes() ?: ByteArray(0)
+                val isError = statusCode >= 400
+                val responseHeaders = linkedMapOf<String, String>()
+                response.header("Access-Control-Allow-Origin")?.let {
+                    responseHeaders["Access-Control-Allow-Origin"] = it
+                }
+                if (isError || bypassCache) {
+                    // NEVER allow WebView HTTP disk cache to cache broken 401/404/503 stylesheets!
+                    responseHeaders["Cache-Control"] = "no-store, no-cache, must-revalidate"
+                    responseHeaders["Pragma"] = "no-cache"
+                } else {
+                    response.header("Cache-Control")?.let { responseHeaders["Cache-Control"] = it }
+                }
+                InterceptedWebResource(
+                    statusCode = statusCode,
+                    reasonPhrase = reason,
+                    mimeType = resolvedMime.mimeType,
+                    encoding = resolvedMime.encoding,
+                    headers = responseHeaders,
+                    bodyBytes = bodyBytes,
+                    isCriticalAsset = critical,
+                    isError = isError,
+                )
+            }
+        } catch (_: Throwable) {
+            InterceptedWebResource(
+                statusCode = 503,
+                reasonPhrase = "Service Unavailable",
+                mimeType = "text/plain",
+                encoding = "utf-8",
+                headers = mapOf("Cache-Control" to "no-store"),
+                bodyBytes = ByteArray(0),
+                isCriticalAsset = critical,
+                isError = true,
+            )
+        }
+    }
+
+    fun toWebResourceResponse(intercepted: InterceptedWebResource): WebResourceResponse =
+        WebResourceResponse(
+            intercepted.mimeType,
+            intercepted.encoding,
+            intercepted.statusCode,
+            intercepted.reasonPhrase,
+            intercepted.headers,
+            ByteArrayInputStream(intercepted.bodyBytes),
+        )
+}

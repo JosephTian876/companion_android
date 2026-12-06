@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="moments_cache" path="moments_cache/" />
+    <cache-path name="shared_media" path="." />
+    <files-path name="books_cache" path="books/" />
+    <files-path name="notes_media" path="notes_media/" />
+</paths>

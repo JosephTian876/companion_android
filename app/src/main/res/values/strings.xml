@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">陪伴空间</string>
+    <string name="now_playing_service_label">陪伴空间 · 音乐与生活感知</string>
+    <string name="tile_location_label">位置陪伴</string>
+    <string name="tile_quick_upload_label">一键上报定位</string>
+    <string name="tile_moment_label">分享此刻</string>
+    <string name="widget_mini_label">陪伴空间 · 状态卡片 (2×2)</string>
+    <string name="widget_dual_city_label">陪伴空间 · 此刻时光 (4×2)</string>
+    <string name="widget_dashboard_label">陪伴空间 · 伴侣仪表盘 (4×4)</string>
+    <string name="widget_mini_desc">展示伙伴头像、实时状态、当地天气与心意短句</string>
+    <string name="widget_dual_city_desc">伙伴头像、此刻时光、纪念日倒数与一键分享此刻</string>
+    <string name="widget_dashboard_desc">伙伴头像、纪念日倒数、今日步数与写手记快捷互动</string>
+</resources>

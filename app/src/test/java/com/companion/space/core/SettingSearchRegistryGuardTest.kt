@@ -1,0 +1,344 @@
+package com.companion.space.core
+
+import com.companion.space.core.search.CompanionPinyinTable
+import com.companion.space.core.search.InlineToggleBinding
+import com.companion.space.core.search.InlineToggleTier
+import com.companion.space.core.search.MapVisibilityPolicy
+import com.companion.space.core.search.SearchDestination
+import com.companion.space.core.search.SettingAnchorKey
+import com.companion.space.core.search.SettingSearchRegistry
+import com.companion.space.feature.games.BuiltInGamesCatalog
+import com.companion.space.ui.components.MainTab
+import com.companion.space.ui.navigation.AppDestination
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Six automated SSOT quality & safety guards for [SettingSearchRegistry]:
+ * 1. Global ID uniqueness, exact 117 static count, 100% SettingAnchorKey & BuiltInGamesCatalog coverage
+ * 2. Zero engineering jargon in user-visible titles and subtitles
+ * 3. Non-empty completeness, concise titles (<= 18 chars), >= 2 synonyms, 100% Hanzi pinyin coverage
+ * 4. Dual-mode zero dead-link route check + strict pure-mode map isolation (never returns tab_map)
+ * 5. Tiered inline toggle safety (10 Tier 1 + 6 Tier 2; zero inline toggles on sensitive/destructive items)
+ * 6. 36+ plain-language & pinyin acronym golden queries hitting Top-3 at 100%
+ */
+class SettingSearchRegistryGuardTest {
+
+    @Test
+    fun guard1_uniquenessAndFullCoverageOfAnchorsGamesAndDataStoreKeys() {
+        val entries = SettingSearchRegistry.entries
+
+        // Exact 117 static entries (70 settings + 14 cross-page + 14 global quick + 19 games)
+        assertEquals("Expected exact 117 SSOT static search entries", 117, entries.size)
+
+        // Global ID uniqueness
+        val idSet = entries.map { it.id }.toSet()
+        assertEquals("Duplicate entry IDs found in SettingSearchRegistry", entries.size, idSet.size)
+
+        // 100% SettingAnchorKey coverage (adding a new anchor enum without registering fails immediately)
+        val registeredAnchors = entries.mapNotNull { it.anchorKey }.toSet()
+        val missingAnchors = SettingAnchorKey.entries.filterNot { it in registeredAnchors }
+        assertTrue(
+            "Unregistered SettingAnchorKey values: $missingAnchors",
+            missingAnchors.isEmpty(),
+        )
+
+        // 100% BuiltInGamesCatalog dynamic coverage
+        assertEquals(19, BuiltInGamesCatalog.all.size)
+        BuiltInGamesCatalog.all.forEach { game ->
+            assertTrue(
+                "Missing built-in game in search registry: game_${game.type}",
+                "game_${game.type}" in idSet,
+            )
+        }
+
+        // DataStore audit map points exclusively to valid SSOT IDs
+        SettingSearchRegistry.REGISTRY_COVERED_DATASTORE_KEYS.forEach { (prefKey, entryId) ->
+            assertTrue(
+                "DataStore audit key '$prefKey' references unknown entry '$entryId'",
+                entryId in idSet,
+            )
+        }
+    }
+
+    @Test
+    fun guard2_zeroEngineeringJargonInUserVisibleTitlesAndSubtitles() {
+        val forbiddenTerms = listOf(
+            "DataStore",
+            "Room",
+            "WebView",
+            "GCJ-02",
+            "GCJ02",
+            "WGS-84",
+            "WGS84",
+            "OKLCH",
+            "RenderEffect",
+            "RingBuffer",
+            "SemVer",
+            "UUID",
+            "JSON",
+            "SQLite",
+            "Health Connect",
+            "陪伴网关",
+            "移动网关",
+            "硬封锁",
+            "强时效",
+            "屏幕在线心跳",
+            "状态栏智能提取",
+            "载荷预览",
+        )
+        val forbiddenWordRegexes = listOf(
+            Regex("(?<![A-Za-z])VAD(?![A-Za-z])", RegexOption.IGNORE_CASE),
+            Regex("(?<![A-Za-z])PTT(?![A-Za-z])", RegexOption.IGNORE_CASE),
+            Regex("(?<![A-Za-z])API(?![A-Za-z])", RegexOption.IGNORE_CASE),
+        )
+
+        val allEntries = SettingSearchRegistry.entries + SettingSearchRegistry.PURE_MODE_MAP_GUIDE_ENTRY
+        val violations = mutableListOf<String>()
+
+        allEntries.forEach { entry ->
+            val visible = "${entry.title} | ${entry.subtitle}"
+            forbiddenTerms.forEach { term ->
+                if (visible.contains(term, ignoreCase = true)) {
+                    violations += "${entry.id}: forbidden engineering term '$term' in \"$visible\""
+                }
+            }
+            forbiddenWordRegexes.forEach { regex ->
+                if (regex.containsMatchIn(visible)) {
+                    violations += "${entry.id}: forbidden acronym '${regex.pattern}' in \"$visible\""
+                }
+            }
+        }
+
+        assertTrue("Engineering jargon violations:\n${violations.joinToString("\n")}", violations.isEmpty())
+    }
+
+    @Test
+    fun guard3_nonEmptyCompletenessConciseTitlesAndFullPinyinCoverage() {
+        val allEntries = SettingSearchRegistry.entries + SettingSearchRegistry.PURE_MODE_MAP_GUIDE_ENTRY
+        val missingPinyinChars = linkedSetOf<Char>()
+
+        allEntries.forEach { entry ->
+            assertTrue("${entry.id} title must be non-blank", entry.title.isNotBlank())
+            assertTrue(
+                "${entry.id} title '${entry.title}' exceeds 18-char readability limit (${entry.title.length})",
+                entry.title.length <= 18,
+            )
+            assertTrue("${entry.id} subtitle must be non-blank", entry.subtitle.isNotBlank())
+            assertTrue("${entry.id} groupLabel must be non-blank", entry.groupLabel.isNotBlank())
+            assertTrue(
+                "${entry.id} must declare at least 2 colloquial synonyms, got ${entry.synonyms.size}",
+                entry.synonyms.count { it.isNotBlank() } >= 2,
+            )
+
+            // Every Hanzi character used in catalog titles must be indexed by CompanionPinyinTable
+            entry.title.forEach { ch ->
+                if (ch.code in 0x4E00..0x9FFF && CompanionPinyinTable.readingsOf(ch).isEmpty()) {
+                    missingPinyinChars += ch
+                }
+            }
+        }
+
+        assertTrue(
+            "Catalog title Hanzi missing from CompanionPinyinTable: $missingPinyinChars",
+            missingPinyinChars.isEmpty(),
+        )
+    }
+
+    @Test
+    fun guard4_dualModeZeroDeadLinkRoutesAndStrictPureModeMapIsolation() {
+        val validStaticRoutes = setOf(
+            MainTab.HOME.route,
+            MainTab.TOGETHER.route,
+            MainTab.MOMENTS.route,
+            MainTab.GAMES.route,
+            MainTab.MAP.route,
+            MainTab.SETTINGS.route,
+            AppDestination.ABOUT,
+            AppDestination.MOMENTS_TAB,
+            AppDestination.NOTEBOOK,
+        )
+        val validRoutePrefixes = listOf(
+            "pairing?qr=",
+            "call?roomUrl=",
+            "watch?roomUrl=",
+            "read?bookId=",
+            "work?roomUrl=",
+            "game_room?type=",
+            "note_editor?noteId=",
+        )
+
+        fun isValidRoute(route: String): Boolean =
+            route in validStaticRoutes || validRoutePrefixes.any { route.startsWith(it) }
+
+        // 1. Validate every AppRoute entry in both modes
+        SettingSearchRegistry.entries.forEach { entry ->
+            val dest = entry.destination
+            if (dest is SearchDestination.AppRoute) {
+                val fullModeRoute = dest.routeResolver(true)
+                assertTrue(
+                    "Invalid full-map route '$fullModeRoute' for ${entry.id}",
+                    isValidRoute(fullModeRoute),
+                )
+                if (entry.mapVisibility == MapVisibilityPolicy.ALWAYS) {
+                    val pureModeRoute = dest.routeResolver(false)
+                    assertTrue(
+                        "Invalid pure-mode route '$pureModeRoute' for ${entry.id}",
+                        isValidRoute(pureModeRoute),
+                    )
+                    assertFalse(
+                        "Pure-mode visible entry '${entry.id}' MUST NEVER resolve to tab_map!",
+                        pureModeRoute == MainTab.MAP.route,
+                    )
+                }
+            }
+        }
+
+        // 2. Verify exactly 3 map-only entries exist
+        val mapOnlyIds = SettingSearchRegistry.entries
+            .filter { it.mapVisibility == MapVisibilityPolicy.REQUIRES_MAP_ENABLED }
+            .map { it.id }
+            .toSet()
+        assertEquals(
+            setOf("life_map_coord_calibration", "priv_keep_alive_loc_alarm", "nav_map_stage"),
+            mapOnlyIds,
+        )
+
+        // 3. In pure companion mode, map-only entries NEVER leak into search results; explicit map/calibration
+        // queries show gentle guide targeting conn_map_feature_mode (NEVER tab_map!)
+        val pureMapQueries = listOf("地图", "纠偏", "双城地图", "室内空间", "ditu", "gcj02", "后台定位")
+        pureMapQueries.forEach { q ->
+            val hits = SettingSearchRegistry.searchStatic(q, effectiveMapEnabled = false)
+            hits.forEach { hit ->
+                assertFalse(
+                    "Pure mode query '$q' leaked map-only entry ${hit.document.id}",
+                    hit.document.id in mapOnlyIds,
+                )
+                val d = hit.document.payload.destination
+                if (d is SearchDestination.AppRoute) {
+                    assertFalse(
+                        "Pure mode query '$q' produced a tab_map route!",
+                        d.routeResolver(false) == MainTab.MAP.route,
+                    )
+                }
+            }
+        }
+
+        val pureMapDirect = SettingSearchRegistry.searchStatic("地图", effectiveMapEnabled = false)
+        assertTrue(
+            "Explicit '地图' search in pure mode should surface gentle guide card",
+            pureMapDirect.any { it.document.id == SettingSearchRegistry.PURE_MODE_MAP_GUIDE_ID },
+        )
+        val guideDest = pureMapDirect
+            .first { it.document.id == SettingSearchRegistry.PURE_MODE_MAP_GUIDE_ID }
+            .document.payload.destination
+        assertEquals(
+            SearchDestination.SettingsAnchor(SettingAnchorKey.CONN_MAP_FEATURE_MODE),
+            guideDest,
+        )
+
+        // 4. In full map mode, map entries ARE visible and resolve properly
+        val fullMapDirect = SettingSearchRegistry.searchStatic("地图", effectiveMapEnabled = true)
+        assertTrue(fullMapDirect.any { it.document.id == "nav_map_stage" })
+        assertFalse(fullMapDirect.any { it.document.id == SettingSearchRegistry.PURE_MODE_MAP_GUIDE_ID })
+
+        val fullCalibration = SettingSearchRegistry.searchStatic("纠偏", effectiveMapEnabled = true)
+        assertTrue(fullCalibration.any { it.document.id == "life_map_coord_calibration" })
+    }
+
+    @Test
+    fun guard5_safetyTieredInlineTogglesAndZeroInlineOnSensitiveOrDestructiveItems() {
+        val entriesById = SettingSearchRegistry.entries.associateBy { it.id }
+
+        // Exact 10 Tier 1 + 6 Tier 2 = 16 inline toggles
+        val tier1Bindings = InlineToggleBinding.entries.filter { it.tier == InlineToggleTier.TIER_1_LOCAL }
+        val tier2Bindings = InlineToggleBinding.entries.filter { it.tier == InlineToggleTier.TIER_2_PERMISSION_AWARE }
+        assertEquals("Expected exact 10 Tier 1 local inline toggles", 10, tier1Bindings.size)
+        assertEquals("Expected exact 6 Tier 2 permission-aware inline toggles", 6, tier2Bindings.size)
+
+        val wiredBindings = SettingSearchRegistry.entries.mapNotNull { it.inlineToggle }
+        assertEquals("Every InlineToggleBinding must be wired exactly once", 16, wiredBindings.size)
+        assertEquals(InlineToggleBinding.entries.toSet(), wiredBindings.toSet())
+
+        // High-risk, destructive, map-mode, and 5 sensitive opt-in categories MUST strictly forbid inline toggles
+        val strictlyForbiddenInlineIds = listOf(
+            "conn_sign_out",
+            "conn_map_feature_mode",
+            "loc_revoke_server",
+            "priv_safe_reset",
+            "life_cat_sensitive_im",
+            "life_cat_sensitive_sms_otp",
+            "life_cat_sensitive_finance",
+            "life_cat_sensitive_email",
+            "life_cat_sensitive_security",
+        )
+        strictlyForbiddenInlineIds.forEach { id ->
+            val entry = entriesById[id]
+            assertTrue("Missing guarded entry $id", entry != null)
+            assertNull("Sensitive/destructive entry '$id' MUST NOT have inlineToggle!", entry!!.inlineToggle)
+        }
+    }
+
+    @Test
+    fun guard6_goldenPlainLanguageAndPinyinAcronymQueriesHitTop3At100Percent() {
+        // 36 realistic plain-language, pinyin acronym, full pinyin, typo, hybrid, and multi-word queries
+        val goldenCases: List<Pair<String, Set<String>>> = listOf(
+            "耗电" to setOf("priv_keep_alive_battery", "life_location_sharing", "life_wifi_anchors", "priv_keep_alive_oem_guide"),
+            "掉电" to setOf("priv_keep_alive_battery", "life_location_sharing", "priv_keep_alive_oem_guide"),
+            "发烫" to setOf("priv_keep_alive_battery", "life_location_sharing"),
+            "杀后台" to setOf("priv_keep_alive_battery", "priv_keep_alive_oem_guide"),
+            "毛玻璃" to setOf("app_frosted_depth"),
+            "mbl" to setOf("app_frosted_depth"),
+            "maoboli" to setOf("app_frosted_depth"),
+            "maobloi" to setOf("app_frosted_depth"),
+            "mb玻璃" to setOf("app_frosted_depth"),
+            "换肤" to setOf("app_theme_mode", "app_accent_palette", "app_dynamic_avatar_theme"),
+            "皮肤" to setOf("app_theme_mode", "app_accent_palette", "app_dynamic_avatar_theme"),
+            "深色" to setOf("app_theme_mode", "app_night_wallpaper"),
+            "奶茶" to setOf("life_cat_drink_pickup", "life_signals_transient_ttl"),
+            "nc" to setOf("life_cat_drink_pickup"),
+            "外卖" to setOf("life_cat_food_delivery", "life_signals_master", "life_signals_transient_ttl"),
+            "wm" to setOf("life_cat_food_delivery"),
+            "外卖 保留" to setOf("life_signals_transient_ttl"),
+            "12306" to setOf("life_cat_travel_tickets", "loc_travel_plan"),
+            "隐身" to setOf("loc_stealth_one_hour", "loc_privacy_panel"),
+            "ys" to setOf("loc_stealth_one_hour"),
+            "扫码" to setOf("conn_pairing"),
+            "sm" to setOf("conn_pairing"),
+            "tx" to setOf("app_custom_avatar", "app_dynamic_avatar_theme", "app_icon_pin_avatar"),
+            "touxiang" to setOf("app_custom_avatar", "app_dynamic_avatar_theme", "app_icon_pin_avatar"),
+            "sd" to setOf("priv_keep_alive_battery", "life_location_sharing"),
+            "s电" to setOf("priv_keep_alive_battery", "life_location_sharing", "life_wifi_anchors"),
+            "sj" to setOf("nav_write_note", "nav_moments_notebook"),
+            "zj" to setOf("nav_desktop_widgets"),
+            "wx" to setOf("life_cat_sensitive_im"),
+            "五子棋" to setOf("game_gomoku"),
+            "wzq" to setOf("game_gomoku"),
+            "海龟汤" to setOf("game_turtle_soup"),
+            "你画我猜" to setOf("game_draw_guess"),
+            "wiif" to setOf("life_wifi_anchors"),
+            "头像色" to setOf("app_dynamic_avatar_theme"),
+            "白名单" to setOf("life_custom_app_whitelist"),
+            "护眼" to setOf("read_eye_care_filter", "read_paper_theme", "app_accent_palette"),
+            "降音" to setOf("watch_auto_duck_audio"),
+        )
+
+        val failures = mutableListOf<String>()
+        goldenCases.forEach { (query, expectedAnyOf) ->
+            val top3 = SettingSearchRegistry.searchStatic(query, effectiveMapEnabled = false, limit = 3)
+                .map { it.document.id }
+            val matched = top3.any { it in expectedAnyOf }
+            if (!matched) {
+                failures += "Query '$query' expected Top-3 to contain one of $expectedAnyOf, actual Top-3: $top3"
+            }
+        }
+
+        assertTrue(
+            "Golden Top-3 regression failures (${failures.size}/${goldenCases.size}):\n${failures.joinToString("\n")}",
+            failures.isEmpty(),
+        )
+    }
+}

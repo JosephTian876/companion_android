@@ -1,0 +1,680 @@
+package com.companion.space.feature.settings
+
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.companion.space.core.icon.AppIconManager
+import com.companion.space.core.icon.AppIconPreset
+import com.companion.space.ui.components.CompanionAvatar
+import com.companion.space.ui.components.CompanionBottomSheet
+import com.companion.space.ui.theme.BotanicalTheme
+
+/**
+ * Dual-mode App Icon Customizer Sheet:
+ * - Part A: 9 curated adaptive launcher icons (`<activity-alias>` switcher in a crisp 3x3 grid)
+ * - Part B: 1-click live companion avatar shortcut + custom gallery photo desktop icon (`ShortcutManagerCompat.requestPinShortcut`)
+ */
+@Composable
+fun AppIconCustomizerSheet(
+    onDismiss: () -> Unit,
+    viewModel: AppIconViewModel = hiltViewModel(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = BotanicalTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var iconLabel by remember { mutableStateOf(AppIconManager.DEFAULT_APP_LABEL) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadFromGalleryUri(uri)
+        }
+    }
+
+    CompanionBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "更换应用图标",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = "支持切换 ${AppIconPreset.entries.size} 款系统桌面图标，或用相册照片与伙伴头像定制专属图标",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = colors.textSecondary)
+                }
+            }
+
+            state.feedbackMessage?.let { msg ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (state.isFeedbackError) colors.coralAlertSoft else colors.accentSoft,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (state.isFeedbackError) colors.coralAlertBorder else colors.accentBorder,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+            }
+
+            // Part A: 9 Official Adaptive Launcher Icons (3x3 Grid)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "精选系统图标（${AppIconPreset.entries.size} 款）",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                )
+
+                val rows = AppIconPreset.entries.chunked(3)
+                rows.forEach { rowPresets ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowPresets.forEach { preset ->
+                            val selected = preset == state.activePreset
+                            IconPresetTile(
+                                preset = preset,
+                                selected = selected,
+                                onClick = { viewModel.selectPreset(preset) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(3 - rowPresets.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                Text(
+                    text = "切换后桌面图标与通知栏卡片头像会立即更新；受 Android 系统机制限制，部分机型通知左上角的系统应用小徽标仍固定跟随安装包默认图标。",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textTertiary,
+                )
+            }
+
+            HorizontalDivider(color = colors.hairlineRim)
+
+            // Part B: 1-Click Live Companion Avatar + Custom Gallery Photo Desktop Icon
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "一键伙伴头像 / 自定义桌面图标",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                )
+
+                // Prominent 1-Click Companion Avatar Pin Card
+                Surface(
+                    onClick = { viewModel.pinCompanionAvatarDirectly() },
+                    enabled = !state.isPinningCompanionAvatar,
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.accentSoft,
+                    border = BorderStroke(1.dp, colors.accentBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CompanionAvatar(
+                            avatarUrl = state.companionAvatarUrl,
+                            roleName = state.companionDisplayName,
+                            isPaired = state.hasSyncedCompanionAvatar,
+                            shape = RoundedCornerShape(13.dp),
+                            borderWidth = 1.5.dp,
+                            fallbackIconSize = 20.dp,
+                            initialStyle = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = AppIconManager.formatCompanionAvatarShortcutButtonLabel(state.companionDisplayName),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (state.hasSyncedCompanionAvatar) {
+                                    "自动裁切并添加植物微光边框，直接添加到手机桌面"
+                                } else {
+                                    "完成配对并同步头像后即可一键创建专属桌面图标"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.accentPrimary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (state.isPinningCompanionAvatar) {
+                                CircularProgressIndicator(
+                                    color = colors.accentOnPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
+                                    contentDescription = "一键设为桌面图标",
+                                    tint = colors.accentOnPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.hairlineRim, RoundedCornerShape(18.dp))
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // Live Squircle Preview
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .border(1.5.dp, colors.accentBorder, RoundedCornerShape(18.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val customBmp: Bitmap? = state.customPreviewBitmap
+                        when {
+                            state.isLoadingImage -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(colors.surface),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = colors.accentPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+
+                            customBmp != null -> {
+                                Image(
+                                    bitmap = customBmp.asImageBitmap(),
+                                    contentDescription = "自定义图标预览",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+
+                            else -> {
+                                AppIconPresetArtwork(
+                                    preset = state.activePreset,
+                                    size = 72.dp,
+                                    cornerRadius = 18.dp,
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = iconLabel.trim().ifBlank { AppIconManager.DEFAULT_APP_LABEL },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.accentBorder),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp),
+                            ) {
+                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("选相册", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::loadFromCompanionAvatar,
+                                enabled = !state.isLoadingImage,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.accentBorder),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp),
+                            ) {
+                                Icon(Icons.Rounded.Face, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("伙伴头像", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = iconLabel,
+                    onValueChange = { iconLabel = it },
+                    label = { Text("自定义图标名称") },
+                    placeholder = { Text("例如：陪伴空间，或伙伴的名字") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Button(
+                    onClick = { viewModel.pinCustomIcon(iconLabel) },
+                    enabled = !state.isLoadingImage,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentPrimary,
+                        contentColor = colors.accentOnPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "添加到手机桌面",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+
+                Text(
+                    text = "因安卓系统安全机制，自选照片与伙伴头像会以专属图标添加到桌面，点开与原应用完全一致。",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textTertiary,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun IconPresetTile(
+    preset: AppIconPreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BotanicalTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) colors.accentSoft else colors.surfaceElevated)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) colors.accentPrimary else colors.hairlineRim,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            AppIconPresetArtwork(
+                preset = preset,
+                size = 54.dp,
+                cornerRadius = 15.dp,
+            )
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(colors.accentPrimary)
+                        .border(1.5.dp, colors.frostedCard, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "当前图标",
+                        tint = colors.accentOnPrimary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = preset.title,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (selected) colors.accentPrimary else colors.textPrimary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = preset.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textTertiary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Pure Compose preview of any [AppIconPreset]'s adaptive artwork:
+ * - Portrait/bitmap presets render their bundled high-resolution drawable cleanly cropped inside a squircle
+ * - [AppIconPreset.STARLIGHT_GLOW] renders its twilight-to-dawn gradient + twin-star & leaf halo
+ * - Classic botanical vector presets render their dual-leaf + warm star emblem
+ */
+@Composable
+fun AppIconPresetArtwork(
+    preset: AppIconPreset,
+    size: Dp,
+    cornerRadius: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BotanicalTheme.colors
+    val shape = RoundedCornerShape(cornerRadius)
+    val drawableRes = preset.previewDrawableRes
+    if (drawableRes != null) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(shape)
+                .background(Color(preset.bgColorHex))
+                .border(1.dp, colors.hairlineRim, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(id = drawableRes),
+                contentDescription = preset.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        return
+    }
+
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .border(1.dp, colors.hairlineRim, shape),
+    ) {
+        val w = this.size.width
+        val h = this.size.height
+        val s = minOf(w, h) / 108f
+
+        if (preset == AppIconPreset.STARLIGHT_GLOW) {
+            // 1. Starry night-to-warm-dawn gradient backdrop
+            drawRect(
+                brush = Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color(0xFF111936),
+                        0.42f to Color(0xFF29254D),
+                        0.72f to Color(0xFF6E4266),
+                        1.0f to Color(0xFFE3A578),
+                    ),
+                    start = Offset(20f * s, 0f),
+                    end = Offset(88f * s, 108f * s),
+                ),
+            )
+            // Soft dawn radial warmth
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x55FFE4B8), Color.Transparent),
+                    center = Offset(54f * s, 76f * s),
+                    radius = 50f * s,
+                ),
+                radius = 50f * s,
+                center = Offset(54f * s, 76f * s),
+            )
+            // Ambient upper-sky star motes
+            drawCircle(color = Color(0xCCFFF4D8), radius = 1.6f * s, center = Offset(33f * s, 33.4f * s))
+            drawCircle(color = Color(0xB8E4EEFF), radius = 1.3f * s, center = Offset(75f * s, 30f * s))
+            drawCircle(color = Color(0x99FFE9C6), radius = 1.1f * s, center = Offset(28f * s, 48f * s))
+            drawCircle(color = Color(0x99FFE9C6), radius = 1.2f * s, center = Offset(79f * s, 53f * s))
+
+            // 2. Open celestial halo arc
+            val arcDiameter = 50f * s
+            drawArc(
+                color = Color(0xFFF7DFAD),
+                startAngle = -25f,
+                sweepAngle = 300f,
+                useCenter = false,
+                topLeft = Offset(29f * s, 29f * s),
+                size = Size(arcDiameter, arcDiameter),
+                style = Stroke(width = 2.6f * s, cap = StrokeCap.Round),
+            )
+
+            // 3. Twin cradling botanical leaves
+            val leftLeaf = Path().apply {
+                moveTo(54f * s, 77f * s)
+                cubicTo(45f * s, 76f * s, 37f * s, 70f * s, 34f * s, 62f * s)
+                cubicTo(42f * s, 63f * s, 49f * s, 68f * s, 54f * s, 77f * s)
+                close()
+            }
+            val rightLeaf = Path().apply {
+                moveTo(54f * s, 77f * s)
+                cubicTo(63f * s, 76f * s, 71f * s, 70f * s, 74f * s, 62f * s)
+                cubicTo(66f * s, 63f * s, 59f * s, 68f * s, 54f * s, 77f * s)
+                close()
+            }
+            drawPath(path = leftLeaf, color = Color(0xFF96DFB9))
+            drawPath(path = rightLeaf, color = Color(0xFF7FD1A7))
+
+            // 4. Primary warm curved star
+            val primaryStar = Path().apply {
+                moveTo(48f * s, 35.5f * s)
+                quadraticTo(50.2f * s, 46.8f * s, 61.5f * s, 49f * s)
+                quadraticTo(50.2f * s, 51.2f * s, 48f * s, 62.5f * s)
+                quadraticTo(45.8f * s, 51.2f * s, 34.5f * s, 49f * s)
+                quadraticTo(45.8f * s, 46.8f * s, 48f * s, 35.5f * s)
+                close()
+            }
+            drawPath(
+                path = primaryStar,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFFFFCF2), Color(0xFFF7D387)),
+                    start = Offset(38f * s, 36f * s),
+                    end = Offset(58f * s, 62f * s),
+                ),
+            )
+
+            // 5. Secondary twin star nestled inside halo opening
+            val twinStar = Path().apply {
+                moveTo(66f * s, 30.8f * s)
+                quadraticTo(67.3f * s, 36.7f * s, 73.2f * s, 38f * s)
+                quadraticTo(67.3f * s, 39.3f * s, 66f * s, 45.2f * s)
+                quadraticTo(64.7f * s, 39.3f * s, 58.8f * s, 38f * s)
+                quadraticTo(64.7f * s, 36.7f * s, 66f * s, 30.8f * s)
+                close()
+            }
+            drawPath(
+                path = twinStar,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFE8FFF4), Color(0xFFF9E3AE)),
+                    start = Offset(60f * s, 31f * s),
+                    end = Offset(72f * s, 44f * s),
+                ),
+            )
+
+            // 6. Delicate accent star mote
+            val moteStar = Path().apply {
+                moveTo(63.5f * s, 52.9f * s)
+                quadraticTo(64.1f * s, 54.9f * s, 66.1f * s, 55.5f * s)
+                quadraticTo(64.1f * s, 56.1f * s, 63.5f * s, 58.1f * s)
+                quadraticTo(62.9f * s, 56.1f * s, 60.9f * s, 55.5f * s)
+                quadraticTo(62.9f * s, 54.9f * s, 63.5f * s, 52.9f * s)
+                close()
+            }
+            drawPath(path = moteStar, color = Color(0xFFFFF4D6))
+            return@Canvas
+        }
+
+        // Background
+        drawRect(color = Color(preset.bgColorHex))
+        // Soft circular halo
+        drawCircle(
+            color = Color(preset.haloColorHex),
+            radius = 42f * s,
+            center = Offset(w / 2f, h / 2f),
+        )
+        // Dual botanical leaf
+        val leafPath = Path().apply {
+            moveTo(54f * s, 26f * s)
+            cubicTo(38f * s, 34f * s, 30f * s, 48f * s, 34f * s, 64f * s)
+            cubicTo(44f * s, 64f * s, 52f * s, 56f * s, 54f * s, 44f * s)
+            cubicTo(56f * s, 56f * s, 64f * s, 64f * s, 74f * s, 64f * s)
+            cubicTo(78f * s, 48f * s, 70f * s, 34f * s, 54f * s, 26f * s)
+            close()
+        }
+        drawPath(path = leafPath, color = Color(preset.leafColorHex))
+
+        // Four-point warm star
+        val starPath = Path().apply {
+            moveTo(54f * s, 58f * s)
+            lineTo(57f * s, 66f * s)
+            lineTo(65f * s, 69f * s)
+            lineTo(57f * s, 72f * s)
+            lineTo(54f * s, 80f * s)
+            lineTo(51f * s, 72f * s)
+            lineTo(43f * s, 69f * s)
+            lineTo(51f * s, 66f * s)
+            close()
+        }
+        drawPath(path = starPath, color = Color(preset.starColorHex))
+    }
+}

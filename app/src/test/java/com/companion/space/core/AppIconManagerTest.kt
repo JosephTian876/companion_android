@@ -1,0 +1,394 @@
+package com.companion.space.core
+
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.test.core.app.ApplicationProvider
+import com.companion.space.core.icon.AppIconManager
+import com.companion.space.core.icon.AppIconPreset
+import com.companion.space.core.icon.LauncherAliasBridge
+import com.companion.space.core.icon.PinIconResult
+import com.companion.space.core.icon.PinnedShortcutBridge
+import com.companion.space.core.network.CompanionAvatarSyncer
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.io.FileOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AppIconManagerTest {
+
+    @Test
+    fun switchPreset_enablesTargetAliasFirst_thenDisablesOthers_andNeverTouchesMainActivity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val recordedCalls = mutableListOf<Pair<ComponentName, Boolean>>()
+        val enabledMap = mutableMapOf<ComponentName, Boolean>()
+
+        val aliasBridge = object : LauncherAliasBridge {
+            override fun setEnabled(component: ComponentName, enabled: Boolean) {
+                recordedCalls += component to enabled
+                enabledMap[component] = enabled
+            }
+
+            override fun isExplicitlyEnabled(component: ComponentName): Boolean =
+                enabledMap[component] == true
+        }
+        val shortcutBridge = object : PinnedShortcutBridge {
+            override fun isPinSupported(): Boolean = true
+            override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean = true
+        }
+
+        val manager = AppIconManager(context, OkHttpClient(), aliasBridge, shortcutBridge)
+        val result = manager.switchPreset(AppIconPreset.STARLIGHT)
+
+        assertTrue(result.isSuccess)
+        assertEquals(AppIconPreset.entries.size, recordedCalls.size)
+
+        // CRITICAL SAFETY RULE: First call MUST enable the target alias!
+        val firstCall = recordedCalls.first()
+        assertEquals(AppIconPreset.STARLIGHT.componentName(context.packageName), firstCall.first)
+        assertTrue("Target alias MUST be enabled before disabling others", firstCall.second)
+
+        // Remaining calls MUST disable only the other aliases, never MainActivity
+        val remaining = recordedCalls.drop(1)
+        assertEquals(AppIconPreset.entries.size - 1, remaining.size)
+        assertTrue(remaining.all { !it.second })
+        assertTrue(recordedCalls.none { it.first.className.endsWith(".MainActivity") })
+
+        // Active preset persists & reads back cleanly
+        assertEquals(AppIconPreset.STARLIGHT, manager.getCurrentPreset())
+    }
+
+    @Test
+    fun allNineBuiltInIconPresets_haveUniqueAliases_existInManifest_andSwitchSafely() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(9, AppIconPreset.entries.size)
+        assertEquals(9, AppIconPreset.entries.map { it.id }.toSet().size)
+        assertEquals(9, AppIconPreset.entries.map { it.aliasSuffix }.toSet().size)
+
+        assertEquals(".StarlightAlias", AppIconPreset.STARLIGHT_GLOW.aliasSuffix)
+        assertEquals("星韵微光", AppIconPreset.STARLIGHT_GLOW.title)
+
+        assertEquals(".ClassicCompanionIconAlias", AppIconPreset.CLASSIC_COMPANION.aliasSuffix)
+        assertEquals("经典星缘", AppIconPreset.CLASSIC_COMPANION.title)
+        assertNotNull(AppIconPreset.CLASSIC_COMPANION.previewDrawableRes)
+
+        assertEquals(".KazusaCompanionIconAlias", AppIconPreset.KAZUSA_COMPANION.aliasSuffix)
+        assertEquals("冬马和纱", AppIconPreset.KAZUSA_COMPANION.title)
+        assertNotNull(AppIconPreset.KAZUSA_COMPANION.previewDrawableRes)
+
+        val manifestFile = listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml"))
+            .first { it.exists() }
+        val manifestText = manifestFile.readText()
+        AppIconPreset.entries.forEach { preset ->
+            assertTrue(
+                "AndroidManifest.xml must declare <activity-alias android:name=\"${preset.aliasSuffix}\">",
+                manifestText.contains("android:name=\"${preset.aliasSuffix}\""),
+            )
+        }
+
+        val enabledMap = mutableMapOf<ComponentName, Boolean>()
+        val calls = mutableListOf<Pair<ComponentName, Boolean>>()
+        val manager = AppIconManager(
+            context = context,
+            okHttpClient = OkHttpClient(),
+            aliasBridge = object : LauncherAliasBridge {
+                override fun setEnabled(component: ComponentName, enabled: Boolean) {
+                    calls += component to enabled
+                    enabledMap[component] = enabled
+                }
+
+                override fun isExplicitlyEnabled(component: ComponentName): Boolean =
+                    enabledMap[component] == true
+            },
+            shortcutBridge = object : PinnedShortcutBridge {
+                override fun isPinSupported(): Boolean = true
+                override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean = true
+            },
+        )
+
+        listOf(
+            AppIconPreset.STARLIGHT_GLOW,
+            AppIconPreset.CLASSIC_COMPANION,
+            AppIconPreset.KAZUSA_COMPANION,
+        ).forEach { target ->
+            calls.clear()
+            val res = manager.switchPreset(target)
+            assertTrue(res.isSuccess)
+            assertEquals(target.componentName(context.packageName), calls.first().first)
+            assertTrue(calls.first().second)
+            assertEquals(AppIconPreset.entries.size - 1, calls.drop(1).size)
+            assertTrue(calls.drop(1).all { !it.second })
+            assertEquals(target, manager.getCurrentPreset())
+        }
+    }
+
+    @Test
+    fun createAdaptiveIconBitmap_centerCropsLandscapeAndPortraitTo256Square() {
+        val landscape = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(45, 106, 79))
+        }
+        val portrait = Bitmap.createBitmap(180, 360, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(182, 123, 62))
+        }
+
+        val outLandscape = AppIconManager.createAdaptiveIconBitmap(landscape, 256)
+        val outPortrait = AppIconManager.createAdaptiveIconBitmap(portrait, 256)
+
+        assertNotNull(outLandscape)
+        assertEquals(256, outLandscape.width)
+        assertEquals(256, outLandscape.height)
+        assertEquals(Bitmap.Config.ARGB_8888, outLandscape.config)
+
+        assertNotNull(outPortrait)
+        assertEquals(256, outPortrait.width)
+        assertEquals(256, outPortrait.height)
+
+        landscape.recycle()
+        portrait.recycle()
+        outLandscape.recycle()
+        outPortrait.recycle()
+    }
+
+    @Test
+    fun createCompanionAvatarAdaptiveBitmap_appliesSquircleFramingAndBotanicalRimPolish() {
+        val avatarColor = Color.rgb(220, 140, 150)
+        val portrait = Bitmap.createBitmap(180, 320, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(avatarColor)
+        }
+        val landscape = Bitmap.createBitmap(420, 210, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(90, 150, 130))
+        }
+
+        val polishedPortrait = AppIconManager.createCompanionAvatarAdaptiveBitmap(portrait, 256)
+        val polishedLandscape = AppIconManager.createCompanionAvatarAdaptiveBitmap(landscape, 999)
+
+        assertEquals(256, polishedPortrait.width)
+        assertEquals(256, polishedPortrait.height)
+        assertEquals(Bitmap.Config.ARGB_8888, polishedPortrait.config)
+        assertFalse(polishedPortrait.isRecycled)
+        assertFalse("Source bitmap must remain intact for caller", portrait.isRecycled)
+
+        // Outer adaptive bleed corner uses opaque deep botanical backdrop (never transparent or white)
+        val outerCorner = polishedPortrait.getPixel(4, 4)
+        assertEquals(255, Color.alpha(outerCorner))
+        assertNotEquals(Color.WHITE, outerCorner)
+
+        // Clamps oversize requests safely to 512x512
+        assertEquals(512, polishedLandscape.width)
+        assertEquals(512, polishedLandscape.height)
+        assertEquals(Bitmap.Config.ARGB_8888, polishedLandscape.config)
+
+        portrait.recycle()
+        landscape.recycle()
+        polishedPortrait.recycle()
+        polishedLandscape.recycle()
+    }
+
+    @Test
+    fun pinCustomDesktopIcon_returnsUnsupportedGracefully_andRequestsWithDefaultLabelWhenSupported() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val aliasBridge = object : LauncherAliasBridge {
+            override fun setEnabled(component: ComponentName, enabled: Boolean) = Unit
+            override fun isExplicitlyEnabled(component: ComponentName): Boolean = false
+        }
+
+        val sample = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.WHITE)
+        }
+
+        // 1. Launcher does NOT support pinned shortcuts -> graceful Chinese guidance
+        val unsupportedManager = AppIconManager(
+            context = context,
+            okHttpClient = OkHttpClient(),
+            aliasBridge = aliasBridge,
+            shortcutBridge = object : PinnedShortcutBridge {
+                override fun isPinSupported(): Boolean = false
+                override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean = false
+            },
+        )
+        val unsupported = unsupportedManager.pinCustomDesktopIcon("我的伙伴", sample)
+        assertTrue(unsupported is PinIconResult.Unsupported)
+        assertTrue((unsupported as PinIconResult.Unsupported).message.contains("桌面快捷方式"))
+
+        // 2. Launcher supports pinned shortcuts -> pins 256x256 adaptive bitmap with clean default label
+        var pinnedLabel = ""
+        var pinnedSize = 0
+        val supportedManager = AppIconManager(
+            context = context,
+            okHttpClient = OkHttpClient(),
+            aliasBridge = aliasBridge,
+            shortcutBridge = object : PinnedShortcutBridge {
+                override fun isPinSupported(): Boolean = true
+                override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean {
+                    pinnedLabel = label
+                    pinnedSize = adaptiveBitmap.width
+                    return true
+                }
+            },
+        )
+        val requested = supportedManager.pinCustomDesktopIcon("   ", sample)
+        assertTrue(requested is PinIconResult.Requested)
+        assertEquals(AppIconManager.DEFAULT_APP_LABEL, pinnedLabel)
+        assertEquals(256, pinnedSize)
+        assertNotNull(supportedManager.getCustomBrandIconFile())
+        assertFalse(supportedManager.getCustomBrandIconFile()!!.length() == 0L)
+
+        sample.recycle()
+    }
+
+    @Test
+    fun pinCompanionAvatarDesktopIcon_labelsWithCompanionNameOrFallback_andFormatsButtonCopy() {
+        assertEquals("林晚", AppIconManager.resolveCompanionShortcutLabel("  林晚  "))
+        assertEquals(AppIconManager.DEFAULT_APP_LABEL, AppIconManager.resolveCompanionShortcutLabel(""))
+        assertEquals(AppIconManager.DEFAULT_APP_LABEL, AppIconManager.resolveCompanionShortcutLabel("伙伴"))
+        assertEquals(AppIconManager.DEFAULT_APP_LABEL, AppIconManager.resolveCompanionShortcutLabel("你的伙伴"))
+        assertEquals("✨ 用「林晚」头像设为桌面图标", AppIconManager.formatCompanionAvatarShortcutButtonLabel("林晚"))
+        assertEquals("✨ 用「伙伴」头像设为桌面图标", AppIconManager.formatCompanionAvatarShortcutButtonLabel("   "))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pinnedRequests = mutableListOf<Pair<String, Int>>()
+        val manager = AppIconManager(
+            context = context,
+            okHttpClient = OkHttpClient(),
+            aliasBridge = object : LauncherAliasBridge {
+                override fun setEnabled(component: ComponentName, enabled: Boolean) = Unit
+                override fun isExplicitlyEnabled(component: ComponentName): Boolean = false
+            },
+            shortcutBridge = object : PinnedShortcutBridge {
+                override fun isPinSupported(): Boolean = true
+                override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean {
+                    pinnedRequests += label to adaptiveBitmap.width
+                    return true
+                }
+            },
+        )
+
+        val avatar = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(90, 150, 130))
+        }
+
+        val namedResult = manager.pinCompanionAvatarDesktopIcon("林晚", avatar)
+        assertTrue(namedResult is PinIconResult.Requested)
+        assertEquals("林晚", (namedResult as PinIconResult.Requested).label)
+        assertEquals("林晚" to 256, pinnedRequests.last())
+
+        val fallbackResult = manager.pinCompanionAvatarDesktopIcon("伙伴", avatar)
+        assertTrue(fallbackResult is PinIconResult.Requested)
+        assertEquals(AppIconManager.DEFAULT_APP_LABEL, (fallbackResult as PinIconResult.Requested).label)
+        assertEquals(AppIconManager.DEFAULT_APP_LABEL to 256, pinnedRequests.last())
+
+        avatar.recycle()
+    }
+
+    @Test
+    fun loadSyncedCompanionAvatarBitmap_readsLocalFilePathAndSyncedDiskCache() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val syncedFile = File(context.filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
+        val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(66, 132, 108))
+        }
+        try {
+            FileOutputStream(syncedFile).use { fos ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            }
+            val manager = AppIconManager(
+                context = context,
+                okHttpClient = OkHttpClient(),
+                aliasBridge = object : LauncherAliasBridge {
+                    override fun setEnabled(component: ComponentName, enabled: Boolean) = Unit
+                    override fun isExplicitlyEnabled(component: ComponentName): Boolean = false
+                },
+                shortcutBridge = object : PinnedShortcutBridge {
+                    override fun isPinSupported(): Boolean = true
+                    override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean = true
+                },
+            )
+
+            val fromDirectPath = manager.loadBitmapFromAvatarUrl(syncedFile.absolutePath)
+            assertNotNull("Direct local file path should decode cleanly", fromDirectPath)
+            assertEquals(96, fromDirectPath!!.width)
+            fromDirectPath.recycle()
+
+            val fromFileUri = manager.loadBitmapFromAvatarUrl("file://${syncedFile.absolutePath}")
+            assertNotNull("file:// URI should decode cleanly", fromFileUri)
+            assertEquals(96, fromFileUri!!.width)
+            fromFileUri.recycle()
+
+            val fromAutoFallback = manager.loadSyncedCompanionAvatarBitmap(emptyList())
+            assertNotNull("Empty candidate list should fall back to CompanionAvatarSyncer cache", fromAutoFallback)
+            assertEquals(96, fromAutoFallback!!.width)
+            fromAutoFallback.recycle()
+        } finally {
+            bmp.recycle()
+            syncedFile.delete()
+        }
+    }
+
+    @Test
+    fun notificationIconResAndBitmap_syncAcrossPresetsAndCustomPinnedAvatar() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val enabledMap = mutableMapOf<ComponentName, Boolean>()
+        val manager = AppIconManager(
+            context = context,
+            okHttpClient = OkHttpClient(),
+            aliasBridge = object : LauncherAliasBridge {
+                override fun setEnabled(component: ComponentName, enabled: Boolean) {
+                    enabledMap[component] = enabled
+                }
+
+                override fun isExplicitlyEnabled(component: ComponentName): Boolean =
+                    enabledMap[component] == true
+            },
+            shortcutBridge = object : PinnedShortcutBridge {
+                override fun isPinSupported(): Boolean = true
+                override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean = true
+            },
+        )
+
+        // Verify curated monochrome smallNotificationIconRes per preset family
+        assertEquals(com.companion.space.R.drawable.ic_notif_music_note, AppIconPreset.KAZUSA_COMPANION.smallNotificationIconRes)
+        assertEquals(com.companion.space.R.drawable.ic_notif_star_moon, AppIconPreset.STARLIGHT.smallNotificationIconRes)
+        assertEquals(com.companion.space.R.drawable.ic_notif_star_moon, AppIconPreset.STARLIGHT_GLOW.smallNotificationIconRes)
+        assertEquals(com.companion.space.R.drawable.ic_notif_star_moon, AppIconPreset.CLASSIC_COMPANION.smallNotificationIconRes)
+        assertEquals(com.companion.space.R.drawable.ic_notif_blossom_petal, AppIconPreset.BLOSSOM.smallNotificationIconRes)
+        assertEquals(com.companion.space.R.drawable.ic_notification_companion, AppIconPreset.DEFAULT.smallNotificationIconRes)
+
+        manager.switchPreset(AppIconPreset.KAZUSA_COMPANION)
+        assertEquals(com.companion.space.R.drawable.ic_notif_music_note, manager.activeSmallNotificationIconRes())
+        val presetBmp = manager.loadActiveNotificationBitmap(128)
+        assertNotNull(presetBmp)
+        assertEquals(128, presetBmp!!.width)
+        presetBmp.recycle()
+
+        // Pinning custom companion avatar updates loadActiveNotificationBitmap to the custom icon
+        val customAvatar = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(210, 90, 120))
+        }
+        val pinRes = manager.pinCompanionAvatarDesktopIcon("林晚", customAvatar)
+        assertTrue(pinRes is PinIconResult.Requested)
+        val customNotifBmp = manager.loadActiveNotificationBitmap(128)
+        assertNotNull(customNotifBmp)
+        assertEquals(128, customNotifBmp!!.width)
+        customNotifBmp.recycle()
+        customAvatar.recycle()
+
+        // Switching back to a built-in preset switches notification bitmap cleanly back to that preset
+        manager.switchPreset(AppIconPreset.WARM_PAPER)
+        val warmPaperBmp = manager.loadActiveNotificationBitmap(128)
+        assertNotNull(warmPaperBmp)
+        assertEquals(128, warmPaperBmp!!.width)
+        warmPaperBmp.recycle()
+    }
+}

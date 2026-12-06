@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Minimalist open celestial halo ring (kept cleanly inside 66dp adaptive safe zone) -->
+    <path
+        android:pathData="M76.7,43.4 A25,25 0 1,1 56.2,29.1"
+        android:strokeColor="#F7DFAD"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.6" />
+
+    <!-- Twin botanical leaves cradling the lower arc -->
+    <path
+        android:fillColor="#96DFB9"
+        android:pathData="M54,77 C45,76 37,70 34,62 C42,63 49,68 54,77 Z" />
+    <path
+        android:fillColor="#7FD1A7"
+        android:pathData="M54,77 C63,76 71,70 74,62 C66,63 59,68 54,77 Z" />
+
+    <!-- Primary luminous warm companion star -->
+    <path android:pathData="M48,35.5 Q50.2,46.8 61.5,49 Q50.2,51.2 48,62.5 Q45.8,51.2 34.5,49 Q45.8,46.8 48,35.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="58"
+                android:endY="62"
+                android:startX="38"
+                android:startY="36"
+                android:type="linear">
+                <item android:color="#FFFFFCF2" android:offset="0.0" />
+                <item android:color="#FFF7D387" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Secondary twin companion star nestled inside the upper-right halo opening -->
+    <path android:pathData="M66,30.8 Q67.3,36.7 73.2,38 Q67.3,39.3 66,45.2 Q64.7,39.3 58.8,38 Q64.7,36.7 66,30.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="72"
+                android:endY="44"
+                android:startX="60"
+                android:startY="31"
+                android:type="linear">
+                <item android:color="#FFE8FFF4" android:offset="0.0" />
+                <item android:color="#FFF9E3AE" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Delicate constellation accent mote -->
+    <path
+        android:fillColor="#FFF4D6"
+        android:pathData="M63.5,52.9 Q64.1,54.9 66.1,55.5 Q64.1,56.1 63.5,58.1 Q62.9,56.1 60.9,55.5 Q62.9,54.9 63.5,52.9 Z" />
+</vector>
