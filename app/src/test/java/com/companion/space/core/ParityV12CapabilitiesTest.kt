@@ -758,6 +758,7 @@ class ParityV12CapabilitiesTest {
 
     private object StubLocalBookDao : LocalBookDao {
         override fun observeAll(): Flow<List<LocalBookEntity>> = flowOf(emptyList())
+        override suspend fun getAll(): List<LocalBookEntity> = emptyList()
         override suspend fun getById(id: Long): LocalBookEntity? = null
         override suspend fun upsert(entity: LocalBookEntity): Long = 1L
         override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
@@ -766,6 +767,7 @@ class ParityV12CapabilitiesTest {
 
     private object StubGameStatsDao : GameStatsDao {
         override fun observeAll(): Flow<List<GameStatsEntity>> = flowOf(emptyList())
+        override suspend fun getAll(): List<GameStatsEntity> = emptyList()
         override suspend fun getByType(gameType: String): GameStatsEntity? = null
         override suspend fun upsert(entity: GameStatsEntity) = Unit
     }

@@ -19,6 +19,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.companion.space.core.model.HapticFeedbackEngine
@@ -29,8 +31,11 @@ import com.companion.space.core.model.RoomCoBuildDeltaEvent
 import com.companion.space.core.model.RoomProposalEvent
 import com.companion.space.core.network.CompanionPushEvent
 import com.companion.space.core.network.SafeWebViewProxyHelper
+import com.companion.space.core.network.SafeWebViewResourceInterceptor
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import com.companion.space.ui.components.WebOrigin
+import com.companion.space.ui.components.isLikelyImageDownload
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -276,6 +281,70 @@ object RetainedMapWebViewHelper {
         webView.isNestedScrollingEnabled = false
         webView.setOnTouchListener(MAP_WEBVIEW_TOUCH_LISTENER)
     }
+
+    private val SAFE_HEX_COLOR_REGEX = Regex("^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$")
+
+    /** Re-prime gateway map session cookie every 45 min (safely ahead of 1h TTL). */
+    const val COOKIE_REPRIME_INTERVAL_MS: Long = 45 * 60 * 1_000L
+
+    fun shouldReprimeCookiesOnRevisit(lastPrimedAtMs: Long, nowMs: Long): Boolean {
+        if (lastPrimedAtMs <= 0L) return true
+        return (nowMs - lastPrimedAtMs) >= COOKIE_REPRIME_INTERVAL_MS
+    }
+
+    /**
+     * Zero-reload theme & OKLCH accent palette sync script for the live Map WebView:
+     * invokes `window.__MC_SET_THEME__(mode, palette)`, updates `data-theme` + `--mc-accent*`,
+     * and dispatches both `companion:theme-changed` and `companion:theme-change` CustomEvents
+     * without ever tearing down the MapLibre WebGL2 context!
+     */
+    fun buildSetThemeScript(
+        isDark: Boolean,
+        accentHex: String? = null,
+        accentSoftHex: String? = null,
+        surfaceHex: String? = null,
+    ): String {
+        val mode = if (isDark) "dark" else "light"
+        val safeAccent = accentHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeSoft = accentSoftHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeSurface = surfaceHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val paletteParts = buildList {
+            safeAccent?.let { add("accent:'$it'") }
+            safeSoft?.let { add("accentSoft:'$it'") }
+            safeSurface?.let { add("surface:'$it'") }
+        }
+        val paletteObj = "{${paletteParts.joinToString(",")}}"
+        return "(function(m,p){try{" +
+            "var r=document.documentElement;" +
+            "if(r){r.dataset.theme=m;" +
+            "if(p.accent)r.style.setProperty('--mc-accent',p.accent);" +
+            "if(p.accentSoft)r.style.setProperty('--mc-accent-soft',p.accentSoft);" +
+            "if(p.surface)r.style.setProperty('--mc-surface',p.surface);}" +
+            "if(typeof window.__MC_SET_THEME__==='function'){window.__MC_SET_THEME__(m,p);}" +
+            "var d={theme:m,dark:(m==='dark'),palette:p};" +
+            "window.dispatchEvent(new CustomEvent('companion:theme-changed',{detail:d}));" +
+            "window.dispatchEvent(new CustomEvent('companion:theme-change',{detail:d}));" +
+            "}catch(e){}})('$mode',$paletteObj);"
+    }
+
+    /**
+     * Queries the live Map WebView back-stack hook (`window.__MC_HANDLE_BACK__()`), closing any
+     * open lightbox, #7 postcard dialog, tool drawer, or search popover before leaving the screen.
+     * Returns `'1'` when consumed, `'0'` otherwise.
+     */
+    const val HANDLE_BACK_JS: String =
+        "(function(){try{" +
+            "if(typeof window.__MC_HANDLE_BACK__==='function'){return window.__MC_HANDLE_BACK__()?'1':'0';}" +
+            "var lb=document.querySelector('#scene-art-lightbox.is-open,.mc-scene-lightbox.is-open,.mc-postcard-backdrop.is-open');" +
+            "if(lb){var c=lb.querySelector('[data-close],.mc-scene-lb-close,.close-btn,button');if(c){c.click();return '1';}}" +
+            "return '0';}catch(e){return '0';}})();"
+
+    /** Notifies map JS after silent 401 cookie / Bearer refresh so WS/SSE reconnect immediately. */
+    const val AUTH_REFRESHED_JS: String =
+        "(function(){try{" +
+            "if(typeof window.__MC_ON_AUTH_REFRESHED__==='function'){window.__MC_ON_AUTH_REFRESHED__();}" +
+            "window.dispatchEvent(new CustomEvent('companion:auth-refreshed'));" +
+            "}catch(e){}})();"
 }
 
 /**
@@ -312,6 +381,8 @@ internal class MapWebViewHostFrameLayout(context: Context) : FrameLayout(context
 class RetainedMapWebViewHost(
     private val activityContext: Context,
     private val hapticEngine: HapticFeedbackEngine,
+    private val okHttpClient: OkHttpClient? = null,
+    private val sessionTokenProvider: (suspend () -> String?)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -352,6 +423,24 @@ class RetainedMapWebViewHost(
     @Volatile
     private var isAppBackgrounded: Boolean = false
 
+    @Volatile
+    private var webResourceInterceptor: SafeWebViewResourceInterceptor? = null
+
+    @Volatile
+    private var onRecoverAuthProvider: (suspend () -> Pair<String?, List<Pair<String, String>>>)? = null
+
+    @Volatile
+    private var lastCookiePrimedAtMs: Long = 0L
+
+    @Volatile
+    private var lastAuthRecoveryAtMs: Long = 0L
+
+    @Volatile
+    private var authRecoveryAttemptsForLoad: Int = 0
+
+    @Volatile
+    private var authRecoveryInFlight: Boolean = false
+
     internal var webViewFactoryForTest: ((Context) -> WebView)? = null
 
     @Volatile
@@ -383,6 +472,8 @@ class RetainedMapWebViewHost(
         onCoBuildEvent: (String?) -> Unit = {},
         onOpenQuickChat: (CompanionAndroidBridgeHelper.QuickChatContext) -> Unit = {},
         onShowFileChooser: ((ValueCallback<Array<Uri>>?, WebChromeClient.FileChooserParams?) -> Boolean)? = null,
+        webResourceInterceptor: SafeWebViewResourceInterceptor? = this.webResourceInterceptor,
+        onRecoverAuthOnIo: (suspend () -> Pair<String?, List<Pair<String, String>>>)? = this.onRecoverAuthProvider,
     ) {
         this.onOpenSubView = onOpenNativeSubView
         this.onRequestLocationSync = onRequestLocationSync
@@ -391,6 +482,8 @@ class RetainedMapWebViewHost(
         this.onCoBuildEvent = onCoBuildEvent
         this.onOpenQuickChat = onOpenQuickChat
         this.onShowFileChooserHandler = onShowFileChooser
+        this.webResourceInterceptor = webResourceInterceptor
+        this.onRecoverAuthProvider = onRecoverAuthOnIo
         bridge?.updateCallbacks(
             onMapReady = ::markMapReadyFromJs,
             onOpenNativeSubView = onOpenNativeSubView,
@@ -399,7 +492,119 @@ class RetainedMapWebViewHost(
             onViewChanged = onViewChanged,
             onCoBuildEvent = onCoBuildEvent,
             onOpenQuickChat = onOpenQuickChat,
+            onRequestSessionRefresh = ::recoverAuthAndPrimeCookiesSyncOnIo,
         )
+    }
+
+    /**
+     * Updates light/dark mode and Botanical/OKLCH accent palette in-place inside the live Map WebView
+     * without reloading or destroying WebGL2.
+     */
+    fun applyThemeLive(
+        isDark: Boolean,
+        accentHex: String? = null,
+        accentSoftHex: String? = null,
+        surfaceHex: String? = null,
+    ) {
+        val wv = webView ?: return
+        val script = RetainedMapWebViewHelper.buildSetThemeScript(
+            isDark = isDark,
+            accentHex = accentHex,
+            accentSoftHex = accentSoftHex,
+            surfaceHex = surfaceHex,
+        )
+        runCatching { wv.evaluateJavascript(script, null) }
+    }
+
+    /**
+     * Gives the live Map WebView first chance to consume system Back (closing lightbox, #7 postcard,
+     * tool drawer, or search dropdown). Always invokes [onResult] on the main thread.
+     */
+    fun tryHandleWebBack(onResult: (consumed: Boolean) -> Unit) {
+        val wv = webView
+        if (wv == null || !_state.value.isMapReady) {
+            onResult(false)
+            return
+        }
+        runCatching {
+            wv.evaluateJavascript(RetainedMapWebViewHelper.HANDLE_BACK_JS) { raw ->
+                val clean = raw?.trim()?.trim('"')
+                onResult(clean == "1" || clean.equals("true", ignoreCase = true))
+            }
+        }.onFailure {
+            onResult(false)
+        }
+    }
+
+    private suspend fun recoverAuthAndPrimeCookiesSyncOnIo(): Boolean {
+        val recoverFn = onRecoverAuthProvider
+        val cookiePrimer = primeCookiesProvider
+        val (_, freshCookies) = if (recoverFn != null) {
+            runCatching { withContext(Dispatchers.IO) { recoverFn() } }.getOrDefault(null to emptyList())
+        } else if (cookiePrimer != null) {
+            null to runCatching { withContext(Dispatchers.IO) { cookiePrimer() } }.getOrDefault(emptyList())
+        } else {
+            return false
+        }
+        if (freshCookies.isEmpty()) return false
+        withContext(Dispatchers.Main.immediate) {
+            applyCookies(freshCookies)
+            lastCookiePrimedAtMs = System.currentTimeMillis()
+            webView?.let { wv ->
+                runCatching { wv.evaluateJavascript(RetainedMapWebViewHelper.AUTH_REFRESHED_JS, null) }
+            }
+        }
+        return true
+    }
+
+    private fun triggerAuthRecoveryOn401(isMainFrame: Boolean) {
+        val now = System.currentTimeMillis()
+        if (authRecoveryInFlight) return
+        if (authRecoveryAttemptsForLoad >= MAX_401_RECOVERIES_PER_LOAD) return
+        if (lastAuthRecoveryAtMs > 0L && (now - lastAuthRecoveryAtMs) < AUTH_401_RECOVERY_COOLDOWN_MS) return
+        val recoverFn = onRecoverAuthProvider
+        val cookiePrimer = primeCookiesProvider
+        if (recoverFn == null && cookiePrimer == null) return
+
+        authRecoveryInFlight = true
+        lastAuthRecoveryAtMs = now
+        authRecoveryAttemptsForLoad++
+        scope.launch {
+            try {
+                val (freshUrl, freshCookies) = if (recoverFn != null) {
+                    runCatching { withContext(Dispatchers.IO) { recoverFn() } }
+                        .getOrDefault(null to emptyList())
+                } else {
+                    null to runCatching { withContext(Dispatchers.IO) { cookiePrimer!!.invoke() } }
+                        .getOrDefault(emptyList())
+                }
+                if (freshCookies.isNotEmpty()) {
+                    applyCookies(freshCookies)
+                    lastCookiePrimedAtMs = System.currentTimeMillis()
+                }
+                val wasReady = _state.value.isMapReady
+                if (wasReady && !isMainFrame) {
+                    // Silent 1h-cookie refresh without destroying live WebGL2 globe!
+                    webView?.let { wv ->
+                        runCatching { wv.evaluateJavascript(RetainedMapWebViewHelper.AUTH_REFRESHED_JS, null) }
+                    }
+                } else {
+                    val targetUrl = freshUrl?.takeIf { it.isNotBlank() } ?: lastRequestedUrl
+                    val validator = validateUrlProvider
+                    val primer = primeCookiesProvider
+                    if (!targetUrl.isNullOrBlank() && validator != null && primer != null) {
+                        ensureLoaded(
+                            rawUrl = targetUrl,
+                            validateUrlOnIo = validator,
+                            primeCookiesOnIo = primer,
+                            forceReload = true,
+                        )
+                    }
+                }
+            } finally {
+                authRecoveryInFlight = false
+            }
+        }
     }
 
     fun clearFileChooserHandler() {
@@ -562,6 +767,23 @@ class RetainedMapWebViewHost(
                 targetUrl = normalized,
             )
         ) {
+            // F-08 1h Cookie TTL proactive refresh: on tab revisit after 45+ min, re-prime cookies
+            // silently on IO without reloading or tearing down the live WebGL2 globe!
+            val nowMs = System.currentTimeMillis()
+            if (RetainedMapWebViewHelper.shouldReprimeCookiesOnRevisit(lastCookiePrimedAtMs, nowMs)) {
+                lastCookiePrimedAtMs = nowMs
+                scope.launch {
+                    val freshCookies = runCatching {
+                        withContext(Dispatchers.IO) { primeCookiesOnIo() }
+                    }.getOrDefault(emptyList())
+                    if (freshCookies.isNotEmpty()) {
+                        applyCookies(freshCookies)
+                        webView?.let { wv ->
+                            runCatching { wv.evaluateJavascript(RetainedMapWebViewHelper.AUTH_REFRESHED_JS, null) }
+                        }
+                    }
+                }
+            }
             return
         }
 
@@ -600,12 +822,16 @@ class RetainedMapWebViewHost(
             trustedOrigin = origin
             preApprovedLogicalUrls.add(SafeWebViewProxyHelper.stripUrlFragment(finalUrl))
 
-            // Prime gateway HttpOnly / session cookies cleanly on IO before Chromium fetches /map/*
+            // Prime gateway HttpOnly / session cookies cleanly on IO before Chromium fetches /map/...
             val cookiePairs = runCatching {
                 withContext(Dispatchers.IO) { primeCookiesOnIo() }
             }.getOrDefault(emptyList())
 
             applyCookies(cookiePairs)
+            lastCookiePrimedAtMs = System.currentTimeMillis()
+            if (!forceReload) {
+                authRecoveryAttemptsForLoad = 0
+            }
 
             val wv = getOrCreateWebView()
             if (origin != null) {
@@ -1018,6 +1244,11 @@ class RetainedMapWebViewHost(
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
             RetainedMapWebViewHelper.configureMapWebViewForGestures(this)
+            // Consume child WebView WindowInsets so domestic ROM WebViews (120+) never double-pad
+            // env(safe-area-inset-top/bottom) on top of Compose's statusBarsPadding & nav-bar clearance.
+            ViewCompat.setOnApplyWindowInsetsListener(this) { _, _ ->
+                WindowInsetsCompat.CONSUMED
+            }
 
             runCatching {
                 val cm = CookieManager.getInstance()
@@ -1041,6 +1272,30 @@ class RetainedMapWebViewHost(
             }
 
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                    val interceptor = webResourceInterceptor ?: return null
+                    val reqUrl = request?.url?.toString().orEmpty()
+                    val method = request?.method.orEmpty()
+                    if (reqUrl.isBlank() || !method.equals("GET", ignoreCase = true)) return null
+                    val isMainFrame = request?.isForMainFrame == true
+                    val headers = request?.requestHeaders ?: emptyMap()
+                    val intercepted = interceptor.fetchSameOriginGet(
+                        trustedOrigin = trustedOrigin,
+                        requestUrl = reqUrl,
+                        method = method,
+                        requestHeaders = headers,
+                        isForMainFrame = isMainFrame,
+                        bypassCache = false,
+                    ) ?: return null
+                    if (intercepted.statusCode == 401) {
+                        triggerAuthRecoveryOn401(isMainFrame = isMainFrame)
+                    }
+                    return interceptor.toWebResourceResponse(intercepted)
+                }
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     criticalAssetFailed = false
                     lastCriticalHttpErrorStatus = null
@@ -1138,6 +1393,9 @@ class RetainedMapWebViewHost(
                     val status = errorResponse?.statusCode ?: 0
                     val reqUrl = request?.url?.toString().orEmpty()
                     val isMainFrame = request?.isForMainFrame == true
+                    if (status == 401 && SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, reqUrl)) {
+                        triggerAuthRecoveryOn401(isMainFrame = isMainFrame)
+                    }
                     if (status >= 400 && SafeWebViewProxyHelper.isCriticalAssetUrl(
                             url = reqUrl,
                             isForMainFrame = isMainFrame,
@@ -1212,7 +1470,22 @@ class RetainedMapWebViewHost(
             onViewChangedCallback = { viewName -> onViewChanged(viewName) },
             onCoBuildEventCallback = { detailJson -> onCoBuildEvent(detailJson) },
             onOpenQuickChatCallback = { quickChatCtx -> onOpenQuickChat(quickChatCtx) },
+            okHttpClient = okHttpClient,
+            trustedOriginProvider = { trustedOrigin },
+            sessionTokenProvider = sessionTokenProvider,
+            currentPageUrlProvider = { webView?.url ?: lastRequestedUrl },
+            onRequestSessionRefreshCallback = ::recoverAuthAndPrimeCookiesSyncOnIo,
         )
+        created.setDownloadListener { downloadUrl, _, contentDisposition, mimetype, _ ->
+            val rawDl = downloadUrl?.trim().orEmpty()
+            if (rawDl.isBlank() || !isLikelyImageDownload(rawDl, mimetype)) {
+                return@setDownloadListener
+            }
+            val guessedName = runCatching {
+                android.webkit.URLUtil.guessFileName(rawDl, contentDisposition, mimetype)
+            }.getOrNull()
+            jsBridge.downloadImage(rawDl, guessedName)
+        }
         created.addJavascriptInterface(jsBridge, CompanionAndroidBridge.INTERFACE_NAME)
         bridge = jsBridge
         webView = created
@@ -1221,6 +1494,8 @@ class RetainedMapWebViewHost(
 
     companion object {
         private const val MAP_READY_FALLBACK_DELAY_MS = 1_100L
+        private const val AUTH_401_RECOVERY_COOLDOWN_MS = 15_000L
+        private const val MAX_401_RECOVERIES_PER_LOAD = 2
         const val WEB_MESSAGE_CHANNEL_NAME = "CompanionAndroidChannel"
         private val webMessageJson = Json { ignoreUnknownKeys = true }
     }

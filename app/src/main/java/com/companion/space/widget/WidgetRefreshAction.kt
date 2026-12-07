@@ -6,6 +6,8 @@ import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
+import com.companion.space.core.model.GatewayResult
+import com.companion.space.core.sync.OfflineOutboxDrainer
 import com.companion.space.core.sync.OfflineOutboxSyncWorker
 import com.companion.space.data.repository.CompanionRepository
 import dagger.hilt.EntryPoint
@@ -63,6 +65,7 @@ object WidgetResponsiveLayout {
 @InstallIn(SingletonComponent::class)
 interface WidgetRefreshEntryPoint {
     fun companionRepository(): CompanionRepository
+    fun offlineOutboxDrainer(): OfflineOutboxDrainer
 }
 
 /**
@@ -77,21 +80,30 @@ class RefreshCompanionWidgetAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         val appContext = context.applicationContext
-        val refreshedViaGateway = runCatching {
-            val entryPoint = EntryPointAccessors.fromApplication(
+        val entryPoint = runCatching {
+            EntryPointAccessors.fromApplication(
                 appContext,
                 WidgetRefreshEntryPoint::class.java,
             )
-            withTimeoutOrNull(SYNC_TIMEOUT_MS) {
-                entryPoint.companionRepository().refreshAll()
-            } != null
+        }.getOrNull()
+
+        val refreshedViaGateway = runCatching {
+            val result = withTimeoutOrNull(SYNC_TIMEOUT_MS) {
+                entryPoint?.companionRepository()?.refreshAll()
+            }
+            result is GatewayResult.Success
         }.getOrDefault(false)
 
-        // Opportunistically wake WorkManager offline outbox if any queued entries remain
-        OfflineOutboxSyncWorker.enqueue(appContext)
+        // Only wake WorkManager offline outbox when there is actual pending work queued
+        val hasPendingOutbox = runCatching {
+            entryPoint?.offlineOutboxDrainer()?.hasPendingWork() == true
+        }.getOrDefault(false)
+        if (hasPendingOutbox) {
+            OfflineOutboxSyncWorker.enqueue(appContext)
+        }
 
         if (!refreshedViaGateway) {
-            // Even offline, update timestamp & re-render all Glance widgets cleanly
+            // Even offline or on gateway error, update timestamp & re-render all Glance widgets cleanly
             WidgetStateStore.touchAndRefreshAll(appContext)
         }
     }

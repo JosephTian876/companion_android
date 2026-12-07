@@ -1,6 +1,7 @@
 package com.companion.space.feature.together
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,6 +9,8 @@ import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.YuvImage
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
@@ -154,12 +157,27 @@ fun CallScreen(
     var whisperInput by remember { mutableStateOf("") }
     var showTranscriptDrawer by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var micDeniedOnce by remember { mutableStateOf(false) }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        hasMicPermission = granted
         if (granted) {
-            viewModel.startCallIfNeeded(roomUrl)
+            micDeniedOnce = false
+            viewModel.onMicPermissionGranted(roomUrl)
+        } else {
+            micDeniedOnce = true
+            // Graceful listen-only / text-whisper degradation: NEVER deadlock when mic is denied!
+            viewModel.startListenOnlyCallIfNeeded(roomUrl)
         }
     }
 
@@ -176,6 +194,7 @@ fun CallScreen(
             context,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
+        hasMicPermission = hasAudio
         if (hasAudio) {
             viewModel.startCallIfNeeded(roomUrl)
         } else {
@@ -202,7 +221,8 @@ fun CallScreen(
     }
 
     val transition = rememberInfiniteTransition(label = "call_halo")
-    val breath by transition.animateFloat(
+    // Keep as State<Float> and read ONLY inside Canvas draw phase -> zero 60/120fps recomposition!
+    val breathState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -328,8 +348,55 @@ fun CallScreen(
                     }
                 }
 
+                // Graceful listen-only / text-whisper banner when microphone permission is denied
+                AnimatedVisibility(visible = !hasMicPermission) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.warmLampSoft,
+                        border = BorderStroke(1.dp, colors.warmLampBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "当前为文字收听模式，授麦克风权限即可开口说话",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TextButton(
+                                onClick = {
+                                    if (!micDeniedOnce) {
+                                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    } else {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.fromParts("package", context.packageName, null),
+                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text("去开启", maxLines = 1, softWrap = false, color = colors.accentPrimary)
+                            }
+                        }
+                    }
+                }
+
                 // Voice/STT error notice banner (never swallow stt_unavailable / mic errors silently)
-                AnimatedVisibility(visible = !state.audioState.lastErrorMessage.isNullOrBlank()) {
+                AnimatedVisibility(
+                    visible = !state.audioState.lastErrorMessage.isNullOrBlank() &&
+                        !(state.audioState.lastErrorCode == "mic_permission_denied" && !hasMicPermission),
+                ) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = colors.coralAlertSoft,
@@ -459,23 +526,31 @@ fun CallScreen(
                     modifier = Modifier.size(192.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val userRing = (state.audioState.inputLevel.coerceIn(0f, 1f) * 26f) + breath * 9f
-                    val compRing = (state.audioState.outputLevel.coerceIn(0f, 1f) * 32f) + (1f - breath) * 11f
+                    val inputLevel = state.audioState.inputLevel.coerceIn(0f, 1f)
+                    val outputLevel = state.audioState.outputLevel.coerceIn(0f, 1f)
+                    val companionSpeaking = state.audioState.isCompanionSpeaking
+                    val userSpeaking = state.audioState.isUserSpeaking
+                    val compHaloColor = colors.warmLamp.copy(
+                        alpha = if (companionSpeaking) 0.42f else 0.16f,
+                    )
+                    val userHaloColor = colors.accentPrimary.copy(
+                        alpha = if (userSpeaking) 0.48f else 0.2f,
+                    )
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        // Read breathState.value strictly inside draw phase (0 recompositions/frame)
+                        val breath = breathState.value
+                        val userRing = (inputLevel * 26f) + breath * 9f
+                        val compRing = (outputLevel * 32f) + (1f - breath) * 11f
                         val center = this.center
                         val baseR = 58.dp.toPx()
                         drawCircle(
-                            color = colors.warmLamp.copy(
-                                alpha = if (state.audioState.isCompanionSpeaking) 0.42f else 0.16f,
-                            ),
+                            color = compHaloColor,
                             radius = baseR + compRing.dp.toPx() * 0.65f,
                             center = center,
                             style = Stroke(width = 3.dp.toPx()),
                         )
                         drawCircle(
-                            color = colors.accentPrimary.copy(
-                                alpha = if (state.audioState.isUserSpeaking) 0.48f else 0.2f,
-                            ),
+                            color = userHaloColor,
                             radius = baseR + userRing.dp.toPx() * 0.45f,
                             center = center,
                             style = Stroke(width = 2.5.dp.toPx()),
@@ -1149,12 +1224,19 @@ private fun CallCameraSelfPreviewCard(
     DisposableEffect(lifecycleOwner, useFrontCamera) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         val mainExecutor = ContextCompat.getMainExecutor(context)
+        var cameraProviderRef: ProcessCameraProvider? = null
+        var isDisposed = false
         var lastPeriodicSentMs = 0L
         var lastCachedAtMs = 0L
 
         val runnable = Runnable {
             runCatching {
                 val provider = cameraProviderFuture.get()
+                if (isDisposed) {
+                    provider.unbindAll()
+                    return@runCatching
+                }
+                cameraProviderRef = provider
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
@@ -1203,9 +1285,11 @@ private fun CallCameraSelfPreviewCard(
         cameraProviderFuture.addListener(runnable, mainExecutor)
 
         onDispose {
+            isDisposed = true
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
             boundCamera = null
-            runCatching { cameraProviderFuture.get().unbindAll() }
+            runCatching { cameraProviderRef?.unbindAll() }
+            cameraProviderRef = null
         }
     }
 

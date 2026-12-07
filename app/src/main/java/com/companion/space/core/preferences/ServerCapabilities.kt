@@ -1,5 +1,6 @@
 package com.companion.space.core.preferences
 
+import com.companion.space.core.model.GameDescriptor
 import com.companion.space.core.model.GatewayHealthData
 import com.companion.space.core.model.GatewayStatusData
 import com.companion.space.core.security.PrivateNetworkPolicy
@@ -21,6 +22,9 @@ import javax.inject.Singleton
 data class ServerCapabilities(
     val serverUrl: String = "",
     val mapAvailable: Boolean = false,
+    val gamesAvailable: Boolean = false,
+    val availableGames: List<GameDescriptor> = emptyList(),
+    val gameProviders: Set<String> = emptySet(),
     val lifeSignalsSupported: Boolean = true,
     val travelEventsSupported: Boolean = true,
     val travelPlanSupported: Boolean = true,
@@ -31,6 +35,9 @@ data class ServerCapabilities(
 ) {
     fun isMapEffective(mode: MapFeatureMode): Boolean =
         mode.resolveEffectiveEnabled(mapAvailable)
+
+    fun isGamesEffective(mode: GameFeatureMode): Boolean =
+        mode.resolveEffectiveEnabled(gamesAvailable)
 }
 
 /**
@@ -50,6 +57,15 @@ class ServerCapabilityCache @Inject constructor() {
 
     private val _serverMapAvailable = MutableStateFlow(false)
     val serverMapAvailable: StateFlow<Boolean> = _serverMapAvailable.asStateFlow()
+
+    private val _serverGamesAvailable = MutableStateFlow(false)
+    val serverGamesAvailable: StateFlow<Boolean> = _serverGamesAvailable.asStateFlow()
+
+    private val _availableGameCatalog = MutableStateFlow<List<GameDescriptor>>(emptyList())
+    val availableGameCatalog: StateFlow<List<GameDescriptor>> = _availableGameCatalog.asStateFlow()
+
+    private val _gameProviders = MutableStateFlow<Set<String>>(emptySet())
+    val gameProviders: StateFlow<Set<String>> = _gameProviders.asStateFlow()
 
     fun normalizeServerKey(serverUrl: String): String =
         PrivateNetworkPolicy.normalizeBaseUrl(serverUrl).lowercase()
@@ -75,8 +91,7 @@ class ServerCapabilityCache @Inject constructor() {
             cacheByServer.computeIfAbsent(key) { ServerCapabilities(serverUrl = key) }
         }
         if (changed || _activeCapabilities.value != caps) {
-            _activeCapabilities.value = caps
-            _serverMapAvailable.value = caps.mapAvailable
+            publishActiveCapabilities(caps)
         }
         return caps
     }
@@ -89,17 +104,14 @@ class ServerCapabilityCache @Inject constructor() {
         if (serverUrl.isNullOrBlank()) {
             cacheByServer.clear()
             activeServerKey = ""
-            _activeCapabilities.value = ServerCapabilities()
-            _serverMapAvailable.value = false
+            publishActiveCapabilities(ServerCapabilities())
             return
         }
         val key = normalizeServerKey(serverUrl)
         if (key.isBlank()) return
         cacheByServer.remove(key)
         if (activeServerKey == key) {
-            val fresh = ServerCapabilities(serverUrl = key)
-            _activeCapabilities.value = fresh
-            _serverMapAvailable.value = false
+            publishActiveCapabilities(ServerCapabilities(serverUrl = key))
         }
     }
 
@@ -107,45 +119,18 @@ class ServerCapabilityCache @Inject constructor() {
         val key = normalizeServerKey(serverUrl)
         if (key.isBlank()) return ServerCapabilities()
         val f = health.features
-        val explicitV1Pure = !health.isV2 &&
-            health.apiVersion.startsWith("1.") &&
-            !f.lifeSignals &&
-            !f.moment &&
-            !f.qrPairing &&
-            !f.qrRedeem
+        // F-02 / F-05: Do NOT blanket-disable moment / life-signals / travel purely because
+        // `api_version` starts with "1." (CEP v1 gateways expose /moment & extensions under v1.0).
+        // Respect explicit feature flags here and rely on runtime HTTP 404/405 caching for legacy servers.
         return updateServer(key) { cur ->
             cur.copy(
                 mapAvailable = if (f.mapProxy) true else cur.mapAvailable,
-                lifeSignalsSupported = when {
-                    f.lifeSignals -> true
-                    explicitV1Pure -> false
-                    else -> cur.lifeSignalsSupported
-                },
-                travelEventsSupported = when {
-                    f.travel || f.lifeSignals -> true
-                    explicitV1Pure -> false
-                    else -> cur.travelEventsSupported
-                },
-                travelPlanSupported = when {
-                    f.travel || f.lifeSignals -> true
-                    explicitV1Pure -> false
-                    else -> cur.travelPlanSupported
-                },
-                momentSupported = when {
-                    f.moment -> true
-                    explicitV1Pure -> false
-                    else -> cur.momentSupported
-                },
-                qrPairingSupported = when {
-                    f.qrPairing || f.qrRedeem -> true
-                    explicitV1Pure -> false
-                    else -> cur.qrPairingSupported
-                },
-                presenceSupported = when {
-                    f.presence -> true
-                    explicitV1Pure -> false
-                    else -> cur.presenceSupported
-                },
+                lifeSignalsSupported = if (f.lifeSignals) true else cur.lifeSignalsSupported,
+                travelEventsSupported = if (f.travel || f.lifeSignals) true else cur.travelEventsSupported,
+                travelPlanSupported = if (f.travel || f.lifeSignals) true else cur.travelPlanSupported,
+                momentSupported = if (f.moment) true else cur.momentSupported,
+                qrPairingSupported = if (f.qrPairing || f.qrRedeem) true else cur.qrPairingSupported,
+                presenceSupported = if (f.presence) true else cur.presenceSupported,
             )
         }
     }
@@ -154,48 +139,59 @@ class ServerCapabilityCache @Inject constructor() {
         val key = normalizeServerKey(serverUrl)
         if (key.isBlank()) return ServerCapabilities()
         val caps = status.capabilities
-        val mapAvail = status.map.available || caps.map
+        val feats = status.features
+        val mapAvail = status.map.available || caps.map || feats.mapProxy
+        val enabledGames = status.games.games.filter { it.enabled && it.resolvedId.isNotBlank() }
+        val gamesAvail = (status.games.ready || status.games.available) && enabledGames.isNotEmpty()
+        val inferredProviders = buildSet {
+            status.games.providers.forEach { p ->
+                val clean = p.trim()
+                if (clean.isNotEmpty()) add(clean)
+            }
+            enabledGames.forEach { g ->
+                when {
+                    g.engine.isNotBlank() -> add(g.engine.trim())
+                    g.resolvedId.startsWith("native_v2:", ignoreCase = true) -> add("native_v2")
+                    else -> add("external_plugin")
+                }
+            }
+        }
         val qrDeclared = caps.qrPairing ?: caps.qrRedeem
-        val isV1Pure = status.apiVersion.startsWith("1.") &&
-            !caps.presence &&
-            !caps.moment &&
-            caps.lifeSignals != true &&
-            qrDeclared != true &&
-            caps.travel != true
+        // F-02 / F-05: Respect explicit capabilities/features flags; NEVER blanket-disable
+        // `/moment`, `/device/life-signals`, or `/travel/*` merely because `api_version == "1.0"`.
+        // Legacy servers without those routes automatically degrade on their first HTTP 404/405.
         return updateServer(key) { cur ->
             cur.copy(
                 mapAvailable = mapAvail,
+                gamesAvailable = gamesAvail,
+                availableGames = enabledGames,
+                gameProviders = inferredProviders,
                 lifeSignalsSupported = when {
                     caps.lifeSignals != null -> caps.lifeSignals
-                    isV1Pure -> false
+                    feats.lifeSignals -> true
                     else -> cur.lifeSignalsSupported
                 },
                 travelEventsSupported = when {
                     caps.travel != null -> caps.travel
-                    caps.lifeSignals == true -> true
-                    isV1Pure -> false
+                    caps.lifeSignals == true || feats.travel || feats.lifeSignals -> true
                     else -> cur.travelEventsSupported
                 },
                 travelPlanSupported = when {
                     caps.travel != null -> caps.travel
-                    caps.lifeSignals == true -> true
-                    isV1Pure -> false
+                    caps.lifeSignals == true || feats.travel || feats.lifeSignals -> true
                     else -> cur.travelPlanSupported
                 },
                 momentSupported = when {
-                    caps.moment -> true
-                    isV1Pure -> false
+                    caps.moment || feats.moment -> true
                     else -> cur.momentSupported
                 },
                 qrPairingSupported = when {
                     qrDeclared != null -> qrDeclared
-                    caps.refreshToken -> true
-                    isV1Pure -> false
+                    caps.refreshToken || feats.qrPairing || feats.qrRedeem -> true
                     else -> cur.qrPairingSupported
                 },
                 presenceSupported = when {
-                    caps.presence -> true
-                    isV1Pure -> false
+                    caps.presence || feats.presence -> true
                     else -> cur.presenceSupported
                 },
                 statusProbed = true,
@@ -265,9 +261,16 @@ class ServerCapabilityCache @Inject constructor() {
         }!!
         if (activeServerKey.isBlank() || activeServerKey == key) {
             activeServerKey = key
-            _activeCapabilities.value = updated
-            _serverMapAvailable.value = updated.mapAvailable
+            publishActiveCapabilities(updated)
         }
         return updated
+    }
+
+    private fun publishActiveCapabilities(caps: ServerCapabilities) {
+        _activeCapabilities.value = caps
+        _serverMapAvailable.value = caps.mapAvailable
+        _serverGamesAvailable.value = caps.gamesAvailable
+        _availableGameCatalog.value = caps.availableGames
+        _gameProviders.value = caps.gameProviders
     }
 }

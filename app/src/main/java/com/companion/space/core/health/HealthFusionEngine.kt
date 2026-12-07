@@ -45,21 +45,9 @@ object HealthFusionEngine {
             it.dateIso == input.todayDateIso
         }
 
-        // Hardware pedometer runs independently of healthConnectEnabled whenever ACTIVITY_RECOGNITION is granted
+        // Strict opt-in invariant: when master healthConnectEnabled is OFF, NEVER emit hardware steps
+        // even if ACTIVITY_RECOGNITION was previously granted for location motion detection.
         if (!settings.healthConnectEnabled) {
-            val hwPermitted = input.hasStepCounterSensor && input.hasActivityRecognitionPermission
-            val freshHw = if (hwPermitted) input.hardwareSteps?.takeIf { it >= 0 } else null
-            val resolvedHw = freshHw ?: if (hwPermitted) validPrev?.todaySteps else null
-            if (hwPermitted && resolvedHw != null) {
-                return HealthSummarySnapshot(
-                    todaySteps = resolvedHw,
-                    syncedAtMs = input.nowMs,
-                    dateIso = input.todayDateIso,
-                    stepsSource = StepsSource.HARDWARE_SENSOR,
-                    syncState = HealthSyncState.READY,
-                    statusDetail = "数据来自本机硬件计步器",
-                )
-            }
             return HealthSummarySnapshot(
                 dateIso = input.todayDateIso,
                 stepsSource = StepsSource.NONE,

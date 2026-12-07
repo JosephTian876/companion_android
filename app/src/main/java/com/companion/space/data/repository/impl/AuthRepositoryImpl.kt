@@ -429,14 +429,28 @@ class AuthRepositoryImpl @Inject constructor(
         val baseUrl = getGatewayBaseUrl()
         val token = getActiveSessionToken()
             ?: return GatewayResult.Error("尚未登录网关", httpCode = 401)
-        return apiClient.listPairedDevices(baseUrl, token)
+        val first = apiClient.listPairedDevices(baseUrl, token)
+        if (first is GatewayResult.Error && first.httpCode == 401) {
+            val repaired = refreshOrRecoverSession()
+            if (repaired is GatewayResult.Success && repaired.data.sessionToken.isNotBlank()) {
+                return apiClient.listPairedDevices(baseUrl, repaired.data.sessionToken)
+            }
+        }
+        return first
     }
 
     override suspend fun revokeDevice(deviceId: String): GatewayResult<Boolean> {
         val baseUrl = getGatewayBaseUrl()
         val token = getActiveSessionToken()
             ?: return GatewayResult.Error("尚未登录网关", httpCode = 401)
-        return apiClient.revokeDevice(baseUrl, token, deviceId)
+        val first = apiClient.revokeDevice(baseUrl, token, deviceId)
+        if (first is GatewayResult.Error && first.httpCode == 401) {
+            val repaired = refreshOrRecoverSession()
+            if (repaired is GatewayResult.Success && repaired.data.sessionToken.isNotBlank()) {
+                return apiClient.revokeDevice(baseUrl, repaired.data.sessionToken, deviceId)
+            }
+        }
+        return first
     }
 
     override suspend fun signOut(revokeRefresh: Boolean): GatewayResult<Boolean> {
@@ -537,11 +551,15 @@ class AuthRepositoryImpl @Inject constructor(
                 val hasRefreshToken = !data.refreshToken.isNullOrBlank()
                 val isV2 = data.apiVersion.startsWith("2.") || hasRefreshToken
 
-                // Prefer 30-day rotating refreshToken; avoid long-term storage of master pairingToken on v2!
+                // Retain manually entered static pairingToken in hardware AndroidKeyStore so
+                // repairSession() can silently re-pair via POST /pair after an AstrBot restart
+                // clears in-memory sessions or when switching back to a pure upstream V2 7.x gateway.
+                // Ephemeral QR redemptions pass v1FallbackPairingToken = null so they NEVER store a master token.
+                val persistedPairingToken = v1FallbackPairingToken?.trim()?.takeIf { it.isNotEmpty() }
                 val tokensToStore = VaultTokens(
                     sessionToken = data.sessionToken,
                     refreshToken = data.refreshToken,
-                    pairingToken = if (hasRefreshToken) null else v1FallbackPairingToken,
+                    pairingToken = persistedPairingToken,
                     deviceId = resolvedDeviceId,
                     sessionExpiresAt = data.sessionExpiresAt,
                     refreshExpiresAt = data.refreshExpiresAt ?: 0.0,

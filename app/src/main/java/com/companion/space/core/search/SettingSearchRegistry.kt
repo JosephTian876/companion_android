@@ -1,7 +1,8 @@
 package com.companion.space.core.search
 
 import androidx.compose.runtime.Immutable
-import com.companion.space.feature.games.BuiltInGamesCatalog
+import com.companion.space.core.model.GameDescriptor
+import com.companion.space.feature.games.GameCatalogMetadataResolver
 import com.companion.space.feature.settings.SettingsHubCategory
 import com.companion.space.ui.components.MainTab
 import com.companion.space.ui.navigation.AppDestination
@@ -24,11 +25,12 @@ enum class SettingAnchorKey(
     val requiresSubExpand: SettingsSubExpand = SettingsSubExpand.NONE,
     val parentMasterAnchor: SettingAnchorKey? = null,
 ) {
-    // Card 1: 小屋连接 (7)
+    // Card 1: 小屋连接 (8)
     CONN_STATUS(SettingsHubCategory.CONNECTION),
     CONN_PAIRING(SettingsHubCategory.CONNECTION),
     CONN_DIAGNOSTICS(SettingsHubCategory.CONNECTION),
     CONN_MAP_FEATURE_MODE(SettingsHubCategory.CONNECTION),
+    CONN_GAME_FEATURE_MODE(SettingsHubCategory.CONNECTION),
     CONN_ROLE_ALIAS(SettingsHubCategory.CONNECTION),
     CONN_PAIRED_DEVICES(SettingsHubCategory.CONNECTION, SettingsSubExpand.PAIRED_DEVICES),
     CONN_SIGN_OUT(SettingsHubCategory.CONNECTION),
@@ -356,6 +358,18 @@ object SettingSearchRegistry {
             anchorKey = SettingAnchorKey.CONN_MAP_FEATURE_MODE,
             inlineToggle = null,
             priorityBoost = 50,
+        ),
+        SearchCatalogEntry(
+            id = "conn_game_feature_mode",
+            title = "游戏功能显示模式",
+            subtitle = "自动发现电脑端小游戏扩展，未开启时零入口零干扰",
+            groupLabel = "小屋连接",
+            bucket = SearchResultBucket.SETTINGS,
+            synonyms = listOf("游戏显示", "小游戏开关", "隐藏游戏", "开启游戏", "游戏扩展", "游戏模式", "yx"),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.CONN_GAME_FEATURE_MODE),
+            anchorKey = SettingAnchorKey.CONN_GAME_FEATURE_MODE,
+            inlineToggle = null,
+            priorityBoost = 45,
         ),
         SearchCatalogEntry(
             id = "conn_role_alias",
@@ -1416,22 +1430,37 @@ object SettingSearchRegistry {
         ),
     )
 
-    private val builtInGameEntries: List<SearchCatalogEntry> = BuiltInGamesCatalog.all.map { game ->
-        SearchCatalogEntry(
-            id = "game_${game.type}",
-            title = game.title,
-            subtitle = "${game.categoryTag}小游戏 · ${game.subtitle}",
-            groupLabel = "小游戏",
-            bucket = SearchResultBucket.FEATURES_AND_GAMES,
-            synonyms = (game.searchSynonyms + listOf(game.title, game.categoryTag, "游戏", "小游戏", game.type)).distinct(),
-            destination = SearchDestination.GameLaunch(game.type),
-            priorityBoost = 25,
-            emoji = game.emoji,
-        )
-    }
+    /**
+     * Static SSOT catalog (99 entries: 71 settings + 14 cross-page + 14 global features).
+     * Individual games are NEVER statically hardcoded here — they are dynamically indexed from
+     * server `/status` via [buildDynamicGameEntries] ONLY when `GameFeatureGate` is enabled!
+     */
+    val entries: List<SearchCatalogEntry> = staticBaseEntries
 
-    /** Complete 117-entry static SSOT catalog (70 settings + 14 cross-page + 14 global + 19 games). */
-    val entries: List<SearchCatalogEntry> = staticBaseEntries + builtInGameEntries
+    /**
+     * Dynamically builds searchable catalog entries from live server-advertised games
+     * (7 built-in V2 games, 62+ external plugin games, or any future catalog) with zero app updates.
+     */
+    fun buildDynamicGameEntries(catalog: List<GameDescriptor>): List<SearchCatalogEntry> {
+        val seen = linkedSetOf<String>()
+        return catalog.mapNotNull { desc ->
+            if (!desc.enabled) return@mapNotNull null
+            val rawId = desc.resolvedId.trim()
+            if (rawId.isBlank() || !seen.add(rawId.lowercase())) return@mapNotNull null
+            val resolved = GameCatalogMetadataResolver.resolve(desc, stats = null, serverReady = true)
+            SearchCatalogEntry(
+                id = "game_${rawId.lowercase()}",
+                title = resolved.title,
+                subtitle = "${resolved.categoryTag}小游戏 · ${resolved.subtitle}",
+                groupLabel = "小游戏",
+                bucket = SearchResultBucket.FEATURES_AND_GAMES,
+                synonyms = GameCatalogMetadataResolver.buildSynonymsForSearch(desc, resolved),
+                destination = SearchDestination.GameLaunch(resolved.gameType),
+                priorityBoost = 25,
+                emoji = resolved.emoji,
+            )
+        }
+    }
 
     /** Explicit audit map linking persisted PrivacySettings preference keys to SSOT search entries. */
     val REGISTRY_COVERED_DATASTORE_KEYS: Map<String, String> = mapOf(
@@ -1464,6 +1493,7 @@ object SettingSearchRegistry {
         "coord_system_mode" to "life_map_coord_calibration",
         "active_trip_plan_json" to "loc_travel_plan",
         "map_feature_mode" to "conn_map_feature_mode",
+        "game_feature_mode" to "conn_game_feature_mode",
         "theme_mode" to "app_theme_mode",
         "accent_palette" to "app_accent_palette",
         "dynamic_avatar_theme_enabled" to "app_dynamic_avatar_theme",
@@ -1517,29 +1547,69 @@ object SettingSearchRegistry {
     }
 
     /**
-     * Searches static catalog entries honoring [effectiveMapEnabled] and [bucket].
-     * In pure companion mode (`effectiveMapEnabled == false`):
-     * - All 3 map-only items are strictly hidden.
-     * - When the user explicitly searches map/calibration terms, appends [PURE_MODE_MAP_GUIDE_ENTRY]
-     *   pointing safely to `conn_map_feature_mode` (never `tab_map`).
+     * Searches static catalog + dynamically discovered server games honoring [effectiveMapEnabled],
+     * [effectiveGamesEnabled], and [bucket].
+     * - When `effectiveMapEnabled == false`: all 3 map-only items are strictly hidden.
+     * - When `effectiveGamesEnabled == false`: `nav_games_hub` and ALL game entries are strictly hidden (0 noise).
+     * - When `effectiveGamesEnabled == true`: all [dynamicGames] from `:6322 /status` are searchable by title/pinyin!
      */
     fun searchStatic(
         rawQuery: String,
         effectiveMapEnabled: Boolean,
         bucket: SearchResultBucket = SearchResultBucket.ALL,
         limit: Int = 30,
+        effectiveGamesEnabled: Boolean = false,
+        dynamicGames: List<GameDescriptor> = emptyList(),
     ): List<SearchHit<SearchCatalogEntry>> {
         if (bucket == SearchResultBucket.MY_RECORDS) return emptyList()
 
-        val hits = engine.search(
+        val staticHits = engine.search(
             rawQuery = rawQuery,
             limit = limit,
             predicate = { entry ->
-                val visibleForMode = effectiveMapEnabled || entry.mapVisibility != MapVisibilityPolicy.REQUIRES_MAP_ENABLED
+                val visibleForMap = effectiveMapEnabled || entry.mapVisibility != MapVisibilityPolicy.REQUIRES_MAP_ENABLED
+                val visibleForGames = effectiveGamesEnabled || entry.id != "nav_games_hub"
                 val matchesBucket = bucket == SearchResultBucket.ALL || entry.bucket == bucket
-                visibleForMode && matchesBucket
+                visibleForMap && visibleForGames && matchesBucket
             },
         )
+
+        val dynamicGameHits = if (
+            effectiveGamesEnabled &&
+            dynamicGames.isNotEmpty() &&
+            (bucket == SearchResultBucket.ALL || bucket == SearchResultBucket.FEATURES_AND_GAMES)
+        ) {
+            val gameEntries = buildDynamicGameEntries(dynamicGames)
+            val gameEngine = CompanionSearchEngine(
+                gameEntries.map { entry ->
+                    SearchDocument(
+                        id = entry.id,
+                        payload = entry,
+                        title = entry.title,
+                        subtitle = entry.subtitle,
+                        groupLabel = entry.groupLabel,
+                        groupOrder = groupOrderMap[entry.groupLabel] ?: 8,
+                        synonyms = entry.synonyms,
+                        priorityBoost = entry.priorityBoost,
+                    )
+                },
+            )
+            gameEngine.search(rawQuery = rawQuery, limit = limit)
+        } else {
+            emptyList()
+        }
+
+        val hits = if (dynamicGameHits.isEmpty()) {
+            staticHits
+        } else {
+            (staticHits + dynamicGameHits)
+                .sortedWith(
+                    compareByDescending<SearchHit<SearchCatalogEntry>> { it.score }
+                        .thenBy { it.document.groupOrder }
+                        .thenBy { it.document.title.length },
+                )
+                .take(limit)
+        }
 
         if (!effectiveMapEnabled &&
             (bucket == SearchResultBucket.ALL || bucket == SearchResultBucket.SETTINGS) &&

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.UserManager
+import com.companion.space.core.datastore.PrivacySettingsStore
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +19,7 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class StepMidnightRolloverReceiver : BroadcastReceiver() {
 
+    @Inject lateinit var privacySettingsStore: PrivacySettingsStore
     @Inject lateinit var hardwareStepCounterEngine: HardwareStepCounterEngine
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -32,6 +34,12 @@ class StepMidnightRolloverReceiver : BroadcastReceiver() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             try {
+                val settings = privacySettingsStore.currentSettings()
+                if (!settings.allowsHardwareStepTracking) {
+                    hardwareStepCounterEngine.stopContinuousBatchTracking()
+                    hardwareStepCounterEngine.cancelMidnightRollover()
+                    return@launch
+                }
                 hardwareStepCounterEngine.performMidnightRollover()
                 if (hardwareStepCounterEngine.canTrackHardwareSteps()) {
                     hardwareStepCounterEngine.scheduleNextMidnightRollover()

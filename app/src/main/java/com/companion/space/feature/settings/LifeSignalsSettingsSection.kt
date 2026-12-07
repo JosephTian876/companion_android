@@ -70,7 +70,6 @@ import com.companion.space.core.model.LifeSignalCategory
 import com.companion.space.core.model.LifeSignalCategoryGroup
 import com.companion.space.core.model.LifeSignalDetailLevel
 import com.companion.space.core.model.PrivacySettings
-import com.companion.space.core.model.ProactiveTravelMode
 import com.companion.space.core.search.SettingAnchorKey
 import com.companion.space.core.search.SettingsFocusCoordinator
 import com.companion.space.core.search.settingAnchor
@@ -98,7 +97,6 @@ fun LifeSignalsSettingsSection(
     displayRoleName: String,
     hasNotificationListenerPermission: Boolean,
     systemContext: SystemContextSnapshot,
-    onSetProactiveTravelMode: (ProactiveTravelMode) -> Unit,
     onSetLifeSignalsEnabled: (Boolean) -> Unit,
     onSetDetailLevel: (LifeSignalDetailLevel) -> Unit,
     onSetTransientTtlHours: (Int) -> Unit,
@@ -112,7 +110,6 @@ fun LifeSignalsSettingsSection(
     onClearWifiAnchor: (String) -> Unit,
     onOpenNotificationOnboarding: () -> Unit,
     onOpenNotificationLab: () -> Unit,
-    showOutingGreetingControl: Boolean = false,
     showInlineLabButton: Boolean = false,
     focusCoordinator: SettingsFocusCoordinator? = null,
     expandPack3BSignal: Int = 0,
@@ -134,42 +131,7 @@ fun LifeSignalsSettingsSection(
         if (openCustomAppPickerSignal > 0) showCustomAppPicker = true
     }
 
-    // 1. Optional legacy outing greeting control (unified into single cadence selector in SettingsScreen)
-    if (showOutingGreetingControl) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "日常出行打招呼风格",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary,
-            )
-            Text(
-                text = "控制日常通勤、导航快到、外卖就绪或连家 Wi-Fi 到家时${displayRoleName}主动关心的频率",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        CompanionSegmentedBar(
-            items = ProactiveTravelMode.entries.map { mode ->
-                SegmentedTabItem(mode, mode.shortTitle)
-            },
-            selectedValue = settings.proactiveTravelMode,
-            onSelect = onSetProactiveTravelMode,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = settings.proactiveTravelMode.subtitle,
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.textTertiary,
-        )
-
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 12.dp),
-            color = colors.hairlineRim,
-        )
-    }
-
-    // 2. Life Signals Master Switch (plain, warm partner language!)
+    // 1. Life Signals Master Switch (plain, warm partner language; unified 3-tier travel cadence lives in SettingsScreen!)
     SectionToggleRow(
         title = "生活小动态感知（自动读懂外卖、快递与天气提醒）",
         subtitle = "无需手动填表，自动读懂导航、12306/航班、打车、外卖饮品、快递取件与天气预警，所有类目由你自由开关",

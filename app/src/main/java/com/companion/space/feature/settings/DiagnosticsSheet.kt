@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -59,9 +60,133 @@ import androidx.compose.ui.unit.dp
 import com.companion.space.core.model.DiagnosticActionType
 import com.companion.space.core.model.DiagnosticCheckItem
 import com.companion.space.core.model.DiagnosticStatus
+import com.companion.space.core.model.GameDescriptor
+import com.companion.space.core.model.GatewayStatusData
+import com.companion.space.core.preferences.ServerCapabilities
 import com.companion.space.core.security.CrashReportStore
 import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.theme.BotanicalTheme
+
+/**
+ * Single row in the Server Capability Radar matrix displayed inside [DiagnosticsSheet].
+ */
+data class ServerCapabilityRadarItem(
+    val id: String,
+    val label: String,
+    val isReady: Boolean,
+    val detail: String,
+    val blockerHint: String? = null,
+)
+
+/**
+ * Pure JVM-testable capability matrix builder translating `/status` and [ServerCapabilities]
+ * into 6 plain-Chinese status rows (including built-in vs external game counts & server blockers).
+ */
+fun buildServerCapabilityRadar(
+    gatewayStatus: GatewayStatusData?,
+    serverCapabilities: ServerCapabilities,
+    isPaired: Boolean,
+): List<ServerCapabilityRadarItem> {
+    val enabledGames: List<GameDescriptor> = (
+        gatewayStatus?.games?.games.orEmpty()
+            .ifEmpty { serverCapabilities.availableGames }
+        ).filter { it.enabled && it.resolvedId.isNotBlank() }
+
+    val builtinCount = enabledGames.count { desc ->
+        val raw = desc.resolvedId.trim()
+        desc.engine.equals("native_v2", ignoreCase = true) ||
+            desc.source.equals("builtin", ignoreCase = true) ||
+            desc.source.equals("native_v2", ignoreCase = true) ||
+            raw.startsWith("native_v2:", ignoreCase = true)
+    }
+    val externalCount = (enabledGames.size - builtinCount).coerceAtLeast(0)
+
+    val coreReady = isPaired && (gatewayStatus != null || serverCapabilities.statusProbed)
+    val apiVer = gatewayStatus?.apiVersion?.trim().orEmpty()
+    val coreDetail = when {
+        coreReady && apiVer.isNotBlank() -> "协议 v$apiVer 已连接"
+        coreReady -> "核心通道已连接"
+        isPaired -> "已配对，等待电脑端响应"
+        else -> "尚未配对电脑端"
+    }
+    val coreBlocker = if (!isPaired) "请先在「小屋连接」扫码或输入令牌完成配对" else null
+
+    val wsReady = coreReady && (serverCapabilities.presenceSupported || gatewayStatus?.capabilities?.presence == true)
+    val wsDetail = if (wsReady) "实时状态与通知通道已就绪" else "未启用实时推送，自动使用轻量轮询"
+
+    val roomReady = gatewayStatus?.together?.ready == true || gatewayStatus?.capabilities?.room == true
+    val roomDetail = if (roomReady) "一起看 / 语音 / 自习室通道就绪" else "电脑端暂未开启统一房间服务"
+    val roomBlocker = if (!roomReady) {
+        gatewayStatus?.together?.blockers?.firstOrNull { it.isNotBlank() }
+            ?: gatewayStatus?.together?.reason?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+
+    val builtinReady = builtinCount > 0
+    val builtinDetail = if (builtinReady) "已就绪 $builtinCount 款内置小游戏" else "电脑端未开启内置游戏"
+    val builtinBlocker = if (!builtinReady) {
+        gatewayStatus?.games?.blockers?.firstOrNull { it.isNotBlank() }
+    } else {
+        null
+    }
+
+    val externalReady = externalCount > 0
+    val externalDetail = if (externalReady) "已接入 $externalCount 款外部扩展游戏" else "未安装外部游戏插件（可选）"
+
+    val mapReady = serverCapabilities.mapAvailable ||
+        gatewayStatus?.map?.available == true ||
+        gatewayStatus?.capabilities?.map == true
+    val mapDetail = if (mapReady) "双城地图与室内空间已就绪" else "未启用地图扩展（当前纯净陪伴模式）"
+    val mapBlocker = if (!mapReady) {
+        gatewayStatus?.map?.reason?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+
+    return listOf(
+        ServerCapabilityRadarItem(
+            id = "core_v2",
+            label = "核心陪伴 V2",
+            isReady = coreReady,
+            detail = coreDetail,
+            blockerHint = coreBlocker,
+        ),
+        ServerCapabilityRadarItem(
+            id = "realtime_ws",
+            label = "实时推送通道",
+            isReady = wsReady,
+            detail = wsDetail,
+        ),
+        ServerCapabilityRadarItem(
+            id = "room_proxy",
+            label = "统一房间反代",
+            isReady = roomReady,
+            detail = roomDetail,
+            blockerHint = roomBlocker,
+        ),
+        ServerCapabilityRadarItem(
+            id = "builtin_games",
+            label = "陪伴内置游戏",
+            isReady = builtinReady,
+            detail = builtinDetail,
+            blockerHint = builtinBlocker,
+        ),
+        ServerCapabilityRadarItem(
+            id = "external_games",
+            label = "外部游戏扩展",
+            isReady = externalReady,
+            detail = externalDetail,
+        ),
+        ServerCapabilityRadarItem(
+            id = "map_extension",
+            label = "陪伴地图扩展",
+            isReady = mapReady,
+            detail = mapDetail,
+            blockerHint = mapBlocker,
+        ),
+    )
+}
 
 @Composable
 fun DiagnosticsSheet(
@@ -72,6 +197,9 @@ fun DiagnosticsSheet(
     onRepairAction: (DiagnosticActionType) -> Unit = {},
     onOpenNotificationLab: (() -> Unit)? = null,
     isPureCompanionMode: Boolean = true,
+    gatewayStatus: GatewayStatusData? = null,
+    serverCapabilities: ServerCapabilities = ServerCapabilities(),
+    isPaired: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
@@ -79,6 +207,13 @@ fun DiagnosticsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var copiedNotice by remember { mutableStateOf(false) }
     var lastCrashReport by remember { mutableStateOf(CrashReportStore.readLastCrashReport(context)) }
+    val radarItems = remember(gatewayStatus, serverCapabilities, isPaired) {
+        buildServerCapabilityRadar(
+            gatewayStatus = gatewayStatus,
+            serverCapabilities = serverCapabilities,
+            isPaired = isPaired,
+        )
+    }
 
     CompanionBottomSheet(
         onDismissRequest = onDismiss,
@@ -118,6 +253,8 @@ fun DiagnosticsSheet(
                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = colors.textSecondary)
                 }
             }
+
+            ServerCapabilityRadarCard(items = radarItems)
 
             if (isRunning && items.isEmpty()) {
                 Row(
@@ -407,6 +544,104 @@ private fun DiagnosticItemRow(
                     maxLines = 1,
                     softWrap = false,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerCapabilityRadarCard(
+    items: List<ServerCapabilityRadarItem>,
+) {
+    val colors = BotanicalTheme.colors
+    val readyCount = items.count { it.isReady }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.surfaceElevated)
+            .border(1.dp, colors.accentBorder, RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "服务端能力雷达",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = colors.accentSoft,
+                border = BorderStroke(1.dp, colors.accentBorder),
+            ) {
+                Text(
+                    text = "$readyCount / ${items.size} 已就绪",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.accentPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
+        }
+
+        items.forEach { radarItem ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.frostedCard)
+                    .border(
+                        width = 1.dp,
+                        color = if (radarItem.isReady) colors.accentBorder else colors.hairlineRim,
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(if (radarItem.isReady) colors.success else colors.textTertiary),
+                    )
+                    Text(
+                        text = radarItem.label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (radarItem.isReady) "已就绪" else "未启用",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (radarItem.isReady) colors.success else colors.textTertiary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                Text(
+                    text = radarItem.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+                radarItem.blockerHint?.takeIf { it.isNotBlank() }?.let { blocker ->
+                    Text(
+                        text = "提示：$blocker",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.warmLamp,
+                    )
+                }
             }
         }
     }

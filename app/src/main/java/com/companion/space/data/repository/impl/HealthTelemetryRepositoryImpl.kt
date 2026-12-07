@@ -55,32 +55,45 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
     override val healthSummary: StateFlow<HealthSummarySnapshot> = _healthSummary.asStateFlow()
 
     init {
-        // Immediately hydrate persisted today snapshot so cold start NEVER shows dead "步数待同步"
+        // Hydrate persisted today snapshot ONLY when the user explicitly opted into health sharing.
         scope.launch {
             val settings = privacySettingsStore.currentSettings()
             val todayIso = HealthStateStore.currentLocalDateIso()
             val persisted = healthStateStore.readTodaySummary(todayIso)
-            val hwReady = hardwareStepCounterEngine.canTrackHardwareSteps()
-            if ((settings.healthConnectEnabled || hwReady) && persisted != null) {
+            val hwAllowed = settings.allowsHardwareStepTracking && hardwareStepCounterEngine.canTrackHardwareSteps()
+            if (settings.healthConnectEnabled && persisted != null) {
                 _healthSummary.value = persisted
-            } else if (!settings.healthConnectEnabled && !hwReady) {
+            } else if (!settings.healthConnectEnabled) {
+                hardwareStepCounterEngine.stopContinuousBatchTracking()
+                hardwareStepCounterEngine.cancelMidnightRollover()
+                HealthTelemetryWorker.cancelPeriodicSync(context)
                 _healthSummary.value = HealthSummarySnapshot(
                     dateIso = todayIso,
+                    stepsSource = StepsSource.NONE,
                     syncState = HealthSyncState.DISABLED,
                 )
             }
-            if (hwReady) {
+            if (hwAllowed) {
                 hardwareStepCounterEngine.scheduleNextMidnightRollover()
+            } else {
+                hardwareStepCounterEngine.stopContinuousBatchTracking()
+                hardwareStepCounterEngine.cancelMidnightRollover()
             }
         }
-        // Strictly opt-in periodic WorkManager scheduling based on master toggle OR hardware pedometer consent
+        // Strictly opt-in periodic WorkManager & hardware step tracking gated by user switches.
         scope.launch {
             privacySettingsStore.settings
-                .map { it.healthConnectEnabled }
+                .map { it.healthConnectEnabled to it.healthStepsEnabled }
                 .distinctUntilChanged()
-                .collect { enabled ->
-                    val hwReady = hardwareStepCounterEngine.canTrackHardwareSteps()
-                    if (enabled || hwReady) {
+                .collect { (healthEnabled, stepsEnabled) ->
+                    val allowHw = healthEnabled && stepsEnabled && hardwareStepCounterEngine.canTrackHardwareSteps()
+                    if (allowHw) {
+                        hardwareStepCounterEngine.scheduleNextMidnightRollover()
+                    } else {
+                        hardwareStepCounterEngine.stopContinuousBatchTracking()
+                        hardwareStepCounterEngine.cancelMidnightRollover()
+                    }
+                    if (healthEnabled) {
                         HealthTelemetryWorker.schedulePeriodicSync(context)
                     } else {
                         HealthTelemetryWorker.cancelPeriodicSync(context)
@@ -100,11 +113,11 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
     override suspend fun syncHealthIfEnabled(): GatewayResult<HealthSummarySnapshot> = syncMutex.withLock {
         val settings = privacySettingsStore.currentSettings()
         val todayIso = HealthStateStore.currentLocalDateIso()
-        val hasStepSensor = hardwareStepCounterEngine.hasStepCounterSensor()
-        val hasActivityPerm = hardwareStepCounterEngine.hasActivityRecognitionPermission()
-        val canTrackIndependentHwSteps = hasStepSensor && hasActivityPerm
 
-        if (!settings.healthConnectEnabled && !canTrackIndependentHwSteps) {
+        if (!settings.healthConnectEnabled) {
+            hardwareStepCounterEngine.stopContinuousBatchTracking()
+            hardwareStepCounterEngine.cancelMidnightRollover()
+            HealthTelemetryWorker.cancelPeriodicSync(context)
             val disabledSnap = HealthSummarySnapshot(
                 dateIso = todayIso,
                 stepsSource = StepsSource.NONE,
@@ -118,6 +131,10 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
             )
         }
 
+        val hasStepSensor = hardwareStepCounterEngine.hasStepCounterSensor()
+        val hasActivityPerm = hardwareStepCounterEngine.hasActivityRecognitionPermission()
+        val canTrackHwSteps = hasStepSensor && hasActivityPerm
+
         val previousToday = _healthSummary.value.takeIf { it.dateIso == todayIso }
             ?: healthStateStore.readTodaySummary(todayIso)
 
@@ -129,10 +146,12 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
         )
 
         val hcRead = healthConnectBridge.readRawMetrics(settings)
-        val shouldReadHwSteps = canTrackIndependentHwSteps &&
-            (!settings.healthConnectEnabled || settings.healthStepsEnabled)
+        val shouldReadHwSteps = canTrackHwSteps && settings.allowsHardwareStepTracking
         if (shouldReadHwSteps) {
             hardwareStepCounterEngine.scheduleNextMidnightRollover()
+        } else {
+            hardwareStepCounterEngine.stopContinuousBatchTracking()
+            hardwareStepCounterEngine.cancelMidnightRollover()
         }
         val hwResult = if (shouldReadHwSteps) {
             hardwareStepCounterEngine.readTodaySteps(todayDateIso = todayIso)

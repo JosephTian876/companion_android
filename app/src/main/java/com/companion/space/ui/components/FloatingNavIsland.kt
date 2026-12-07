@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -115,11 +116,20 @@ enum class MainTab(
         /** Golden 4-Tab Pure Companion layout (~81–94dp spacious slots, zero clipping on 360dp+). */
         val PURE_COMPANION_TABS: List<MainTab> = listOf(HOME, TOGETHER, MOMENTS, SETTINGS)
 
-        /** Full 5-Tab layout when companion map feature is enabled. */
+        /** 4-Tab Map layout when map plugin is active but games are disabled/uninstalled. */
+        val MAP_NO_GAMES_TABS: List<MainTab> = listOf(HOME, TOGETHER, MAP, SETTINGS)
+
+        /** Full 5-Tab layout when both companion map and games are enabled. */
         val FULL_MAP_TABS: List<MainTab> = listOf(HOME, TOGETHER, GAMES, MAP, SETTINGS)
 
-        fun tabsForMapMode(mapEnabled: Boolean): List<MainTab> =
-            if (mapEnabled) FULL_MAP_TABS else PURE_COMPANION_TABS
+        fun tabsForMapMode(
+            mapEnabled: Boolean,
+            gamesEnabled: Boolean = true,
+        ): List<MainTab> = when {
+            mapEnabled && gamesEnabled -> FULL_MAP_TABS
+            mapEnabled -> MAP_NO_GAMES_TABS
+            else -> PURE_COMPANION_TABS
+        }
     }
 }
 
@@ -206,6 +216,7 @@ fun FloatingNavIsland(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 480.dp)
                 .height(64.dp)
                 .botanicalFrostedGlassBackdrop(
                     cornerRadius = islandCornerRadius,

@@ -267,7 +267,7 @@ class DeviceRouteDetector @Inject constructor(
                     context,
                     btReceiver,
                     filter,
-                    ContextCompat.RECEIVER_EXPORTED,
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
                 )
             }.onFailure { receiverRegistered.set(false) }
         }

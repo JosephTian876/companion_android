@@ -1,5 +1,6 @@
 package com.companion.space.core.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -11,6 +12,7 @@ import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -111,6 +113,7 @@ data class GatewayStatusData(
     val games: GamesStatus = GamesStatus(),
     val map: MapServiceStatus = MapServiceStatus(),
     val capabilities: GatewayCapabilities = GatewayCapabilities(),
+    val features: GatewayFeaturesV2 = GatewayFeaturesV2(),
 )
 
 /**
@@ -180,6 +183,7 @@ data class GamesStatus(
     val running: Boolean = false,
     val ready: Boolean = false,
     val blockers: List<String> = emptyList(),
+    val providers: List<String> = emptyList(),
     val games: List<GameDescriptor> = emptyList(),
 )
 
@@ -195,6 +199,13 @@ data class GameDescriptor(
     val title: String = "",
     val description: String = "",
     val icon: String = "",
+    val category: String = "",
+    val tags: List<String> = emptyList(),
+    val engine: String = "",
+    val source: String = "",
+    @SerialName("min_players") val minPlayers: Int = 1,
+    @SerialName("max_players") val maxPlayers: Int = 2,
+    @SerialName("supports_lite_ui") val supportsLiteUi: Boolean = false,
 ) {
     val resolvedId: String get() = gameType.ifBlank { type.ifBlank { id } }
     val resolvedTitle: String get() = label.ifBlank { name.ifBlank { title.ifBlank { resolvedId } } }
@@ -662,13 +673,18 @@ data class MomentUploadRequest(
     @SerialName("idempotency_key") val idempotencyKey: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class MomentUploadResult(
     @SerialName("moment_id") val momentId: String = "",
     val kind: String = "text",
     @SerialName("delivered_to_chat") val deliveredToChat: Boolean = false,
-    @SerialName("pinned_to_map") val pinnedToMap: Boolean = false,
-    @SerialName("map_pin_id") val mapPinId: String? = null,
+    @SerialName("pinned_to_map")
+    @JsonNames("pinned")
+    val pinnedToMap: Boolean = false,
+    @SerialName("map_pin_id")
+    @JsonNames("pin_id")
+    val mapPinId: String? = null,
     @SerialName("map_pin_reason") val mapPinReason: String? = null,
     @SerialName("received_at") val receivedAt: Double = 0.0,
     val unsupportedOnServer: Boolean = false,
@@ -705,10 +721,19 @@ data class RoomCreateRequest(
 @Serializable
 data class RoomCreateResult(
     val url: String = "",
+    @SerialName("room_url") val roomUrl: String = "",
+    @SerialName("room_id") val roomId: String = "",
     val mode: String = "",
+    @SerialName("game_type") val gameType: String = "",
+    val engine: String = "",
+    @SerialName("reused_room") val reusedRoom: Boolean = false,
+    @SerialName("switched_game") val switchedGame: Boolean = false,
+    val uncertain: Boolean = false,
     @SerialName("expires_at") val expiresAt: Double? = null,
     @SerialName("request_id") val requestId: String = "",
-)
+) {
+    val resolvedUrl: String get() = url.ifBlank { roomUrl }
+}
 
 @Serializable
 data class RoomPrepareResult(
@@ -734,6 +759,7 @@ data class RoomInviteResult(
 @Serializable
 data class RoomJoinRequest(
     @SerialName("invitation_id") val invitationId: String,
+    @SerialName("request_id") val requestId: String = "",
 )
 
 @Serializable

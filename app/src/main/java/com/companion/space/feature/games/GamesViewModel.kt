@@ -2,6 +2,7 @@ package com.companion.space.feature.games
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.companion.space.core.discovery.NetworkReconnectMonitor
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.GameDescriptor
 import com.companion.space.core.model.GameStatsRecord
@@ -11,7 +12,9 @@ import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.network.NetworkErrorFormatter
+import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
+import com.companion.space.data.repository.LocalJournalRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.data.repository.TogetherRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -24,9 +27,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -55,6 +61,12 @@ data class GameCatalogItem(
     val isServerAvailable: Boolean,
     val category: GameCategory = GameCategory.BOARD,
     val categoryTag: String = "棋类",
+    val engine: String = "",
+    val source: String = "",
+    val tags: List<String> = emptyList(),
+    val supportsLiteUi: Boolean = false,
+    val minPlayers: Int = 1,
+    val maxPlayers: Int = 2,
 ) {
     val canonicalKind: String
         get() = gameType.substringAfter(':').ifBlank { gameType }.lowercase()
@@ -71,8 +83,11 @@ data class GamesUiState(
     val roleName: String = "伙伴",
     val avatarUrl: String = "",
     val isGamesServiceReady: Boolean = false,
+    val isOnline: Boolean = true,
     val selectedCategory: GameCategory = GameCategory.ALL,
+    val searchQuery: String = "",
     val games: List<GameCatalogItem> = emptyList(),
+    val recentlyPlayedGames: List<GameCatalogItem> = emptyList(),
     val totalUserWins: Int = 0,
     val totalCompanionWins: Int = 0,
     val totalDraws: Int = 0,
@@ -87,10 +102,10 @@ data class GamesUiState(
     val rematchError: String? = null,
 ) {
     val filteredGames: List<GameCatalogItem>
-        get() = if (selectedCategory == GameCategory.ALL) {
-            games
-        } else {
-            games.filter { it.category == selectedCategory }
+        get() = games.filter { item ->
+            val categoryMatch = selectedCategory == GameCategory.ALL || item.category == selectedCategory
+            val queryMatch = searchQuery.isBlank() || GameCatalogMetadataResolver.matchesQuery(item, searchQuery)
+            categoryMatch && queryMatch
         }
 
     val totalMatches: Int
@@ -99,6 +114,7 @@ data class GamesUiState(
 
 private data class GamesInternalState(
     val selectedCategory: GameCategory = GameCategory.ALL,
+    val searchQuery: String = "",
     val launchingGameType: String? = null,
     val launchingGameTitle: String? = null,
     val launchingElapsedSeconds: Int = 0,
@@ -111,33 +127,99 @@ private data class GamesInternalState(
 )
 
 @HiltViewModel
-class GamesViewModel @Inject constructor(
+class GamesViewModel private constructor(
     private val companionRepository: CompanionRepository,
     private val togetherRepository: TogetherRepository,
     private val privacySettingsRepository: PrivacySettingsRepository,
     private val hapticEngine: HapticFeedbackEngine,
+    private val networkReconnectMonitor: NetworkReconnectMonitor?,
+    private val authRepository: AuthRepository?,
+    private val localJournalRepository: LocalJournalRepository?,
+    private val clockMs: () -> Long,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        companionRepository: CompanionRepository,
+        togetherRepository: TogetherRepository,
+        privacySettingsRepository: PrivacySettingsRepository,
+        hapticEngine: HapticFeedbackEngine,
+        networkReconnectMonitor: NetworkReconnectMonitor,
+        authRepository: AuthRepository,
+        localJournalRepository: LocalJournalRepository,
+    ) : this(
+        companionRepository = companionRepository,
+        togetherRepository = togetherRepository,
+        privacySettingsRepository = privacySettingsRepository,
+        hapticEngine = hapticEngine,
+        networkReconnectMonitor = networkReconnectMonitor,
+        authRepository = authRepository,
+        localJournalRepository = localJournalRepository,
+        clockMs = System::currentTimeMillis,
+    )
+
+    /** Backwards-compatible constructor for pure JVM unit tests. */
+    constructor(
+        companionRepository: CompanionRepository,
+        togetherRepository: TogetherRepository,
+        privacySettingsRepository: PrivacySettingsRepository,
+        hapticEngine: HapticFeedbackEngine,
+        clockMs: () -> Long = System::currentTimeMillis,
+        authRepository: AuthRepository? = null,
+        localJournalRepository: LocalJournalRepository? = null,
+    ) : this(
+        companionRepository = companionRepository,
+        togetherRepository = togetherRepository,
+        privacySettingsRepository = privacySettingsRepository,
+        hapticEngine = hapticEngine,
+        networkReconnectMonitor = null,
+        authRepository = authRepository,
+        localJournalRepository = localJournalRepository,
+        clockMs = clockMs,
+    )
 
     private val internal = MutableStateFlow(GamesInternalState())
     private val launchIdSeq = AtomicLong(1L)
     private val _launchEvents = Channel<PendingGameLaunch>(Channel.BUFFERED)
     val launchEvents: Flow<PendingGameLaunch> = _launchEvents.receiveAsFlow()
 
+    /**
+     * Emits the newly probed healthy gateway base URL whenever Wi-Fi <-> 5G <-> Tailscale roaming
+     * completes so [GameRoomScreen] can seamlessly rewrite the active room origin without losing state.
+     */
+    private val _roamedGatewayBaseUrl = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val roamedGatewayBaseUrl: SharedFlow<String> = _roamedGatewayBaseUrl.asSharedFlow()
+
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var createRoomJob: Job? = null
     private var elapsedTickerJob: Job? = null
     private var rematchJob: Job? = null
+    private var lastCancelledGameType: String? = null
+    private var lastCancelledAtMs: Long = 0L
     private val matchDeduplicator = GameMatchResultDeduplicator()
 
-    private val builtInDefaults: List<BuiltInGameMeta> = BuiltInGamesCatalog.all
+    private val onlineFlow: StateFlow<Boolean> = networkReconnectMonitor?.isOnline ?: MutableStateFlow(true)
+
+    init {
+        if (networkReconnectMonitor != null && authRepository != null) {
+            viewModelScope.launch {
+                networkReconnectMonitor.transitions.collect { transition ->
+                    if (transition.isOnline) {
+                        probeEndpointForRoomRoaming()
+                    }
+                }
+            }
+        }
+    }
 
     val uiState: StateFlow<GamesUiState> = combine(
         companionRepository.presence,
         companionRepository.gatewayStatus,
         privacySettingsRepository.settings,
         togetherRepository.gameStats,
-        internal,
-    ) { presence: CompanionPresence, gateway: GatewayStatusData?, settings: PrivacySettings, stats: List<GameStatsRecord>, local: GamesInternalState ->
+        combine(internal, onlineFlow) { local, online -> local to online },
+    ) { presence: CompanionPresence, gateway: GatewayStatusData?, settings: PrivacySettings, stats: List<GameStatsRecord>, localOnline: Pair<GamesInternalState, Boolean> ->
+        val (local, isOnline) = localOnline
         val role = settings.customRoleAlias.trim()
             .ifBlank { presence.roleName.trim() }
             .ifBlank { "伙伴" }
@@ -153,13 +235,20 @@ class GamesViewModel @Inject constructor(
             }
         }
         val serverGames: List<GameDescriptor> = gateway?.games?.games.orEmpty()
-        val serverReady = gateway?.games?.ready == true || gateway?.games?.available == true
+            .ifEmpty { companionRepository.availableGameCatalog.value }
+        val serverReady = gateway?.games?.ready == true ||
+            gateway?.games?.available == true ||
+            companionRepository.serverGamesAvailable.value
 
-        val mergedGames = buildGameList(
+        val dynamicGames = buildGameList(
             serverGames = serverGames,
             statsMap = statsMap,
             serverReady = serverReady,
         )
+        val recentlyPlayed = dynamicGames
+            .filter { (it.stats?.lastPlayedAtMs ?: 0L) > 0L }
+            .sortedByDescending { it.stats?.lastPlayedAtMs ?: 0L }
+            .take(6)
 
         val totalUserWins = stats.sumOf { it.userWins }
         val totalCompanionWins = stats.sumOf { it.companionWins }
@@ -168,9 +257,12 @@ class GamesViewModel @Inject constructor(
         GamesUiState(
             roleName = role,
             avatarUrl = resolvedAvatar,
-            isGamesServiceReady = serverReady,
+            isGamesServiceReady = serverReady && dynamicGames.isNotEmpty(),
+            isOnline = isOnline,
             selectedCategory = local.selectedCategory,
-            games = mergedGames,
+            searchQuery = local.searchQuery,
+            games = dynamicGames,
+            recentlyPlayedGames = recentlyPlayed,
             totalUserWins = totalUserWins,
             totalCompanionWins = totalCompanionWins,
             totalDraws = totalDraws,
@@ -190,54 +282,41 @@ class GamesViewModel @Inject constructor(
         initialValue = GamesUiState(),
     )
 
+    /**
+     * 100% server-driven dynamic game catalog builder (ZERO hardcoded 19-game blind fallback).
+     * Deduplicates by full normalized `rawGameType` (e.g. `native_v2:gomoku` vs `ext:gomoku`)
+     * so built-in V2 games and external 62+ plugin games coexist cleanly while preserving exact
+     * server `game_type` prefixes on outbound requests.
+     */
     internal fun buildGameList(
         serverGames: List<GameDescriptor>,
         statsMap: Map<String, GameStatsRecord>,
         serverReady: Boolean,
     ): List<GameCatalogItem> {
-        val defaultByType = builtInDefaults.associateBy { it.type }
-        val seenCanonical = linkedSetOf<String>()
+        val seenRawIds = linkedSetOf<String>()
         val result = mutableListOf<GameCatalogItem>()
 
         serverGames.forEach { desc ->
             if (!desc.enabled) return@forEach
             val rawType = desc.resolvedId.trim()
+            if (rawType.isBlank() || !seenRawIds.add(rawType.lowercase())) return@forEach
             val canonical = desc.canonicalKind
-            if (rawType.isBlank() || canonical.isBlank() || !seenCanonical.add(canonical)) return@forEach
-            val meta = defaultByType[canonical]
-            val serverDesc = desc.description.trim()
-            val resolvedSubtitle = when {
-                serverDesc.isNotBlank() && serverDesc != GENERIC_SERVER_GAME_DESC -> serverDesc
-                meta != null -> meta.subtitle
-                else -> "一起开一局轻松互动游戏"
-            }
-            result += GameCatalogItem(
-                gameType = rawType,
-                title = desc.resolvedTitle.ifBlank { meta?.title ?: canonical },
-                subtitle = resolvedSubtitle,
-                emoji = desc.icon.ifBlank { meta?.emoji ?: "🎲" },
-                stats = statsMap[rawType.lowercase()] ?: statsMap[canonical],
-                isServerAvailable = true,
-                category = meta?.category ?: GameCategory.PARTY,
-                categoryTag = meta?.categoryTag ?: "派对",
+            val matchedStats = statsMap[rawType.lowercase()] ?: statsMap[canonical]
+            result += GameCatalogMetadataResolver.resolve(
+                descriptor = desc,
+                stats = matchedStats,
+                serverReady = serverReady,
             )
         }
-
-        builtInDefaults.forEach { meta ->
-            if (seenCanonical.add(meta.type)) {
-                result += GameCatalogItem(
-                    gameType = meta.type,
-                    title = meta.title,
-                    subtitle = meta.subtitle,
-                    emoji = meta.emoji,
-                    stats = statsMap[meta.type],
-                    isServerAvailable = serverReady,
-                    category = meta.category,
-                    categoryTag = meta.categoryTag,
-                )
-            }
-        }
         return result
+    }
+
+    fun onSearchQueryChanged(query: String) {
+        internal.update { it.copy(searchQuery = query) }
+    }
+
+    fun clearSearchQuery() {
+        internal.update { it.copy(searchQuery = "") }
     }
 
     fun selectCategory(category: GameCategory) {
@@ -261,9 +340,23 @@ class GamesViewModel @Inject constructor(
             return
         }
 
+        // Enforce 30-second cancel cooldown for the SAME gameType so re-tapping after cancel
+        // reuses the original stable request_id instead of triggering HTTP 409 on max_private_rooms: 1!
+        val nowMs = clockMs()
+        val prevCancelled = lastCancelledGameType
+        if (!prevCancelled.isNullOrBlank()) {
+            val sameGame = prevCancelled.equals(game.gameType, ignoreCase = true)
+            val withinCooldown = (nowMs - lastCancelledAtMs) in 0L until CANCEL_REQUEST_ID_COOLDOWN_MS
+            if (!sameGame || !withinCooldown) {
+                togetherRepository.clearPendingGameRequestId(prevCancelled)
+            }
+            lastCancelledGameType = null
+            lastCancelledAtMs = 0L
+        }
+
         // Switching to a different game clears any abandoned failed game's pending request_id!
         val prevFailed = internal.value.lastFailedGame
-        if (prevFailed != null && prevFailed.canonicalKind != game.canonicalKind) {
+        if (prevFailed != null && !prevFailed.gameType.equals(game.gameType, ignoreCase = true)) {
             togetherRepository.clearPendingGameRequestId(prevFailed.gameType)
         }
         togetherRepository.clearAllPendingGameRequestIds(exceptGameType = game.gameType)
@@ -271,8 +364,9 @@ class GamesViewModel @Inject constructor(
     }
 
     /**
-     * Immediately cancels any in-flight game room creation (and aborts the underlying OkHttp call),
-     * clearing stale request_ids and resetting UI state so the user can select another game cleanly.
+     * Cancels any in-flight game room creation while preserving the pending `request_id` for a
+     * 30-second cooldown window in case the user quickly re-launches the same game while the
+     * gateway is still warming up the room/tunnel (prevents HTTP 409 duplicate-room collision).
      */
     fun cancelGameLaunch() {
         val cancelledType = internal.value.launchingGameType
@@ -281,7 +375,8 @@ class GamesViewModel @Inject constructor(
         elapsedTickerJob?.cancel()
         elapsedTickerJob = null
         if (!cancelledType.isNullOrBlank()) {
-            togetherRepository.clearPendingGameRequestId(cancelledType)
+            lastCancelledGameType = cancelledType
+            lastCancelledAtMs = clockMs()
         }
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         internal.update {
@@ -403,10 +498,13 @@ class GamesViewModel @Inject constructor(
 
     /**
      * Creates a fresh room in-place for `再来一局` inside [GameRoomScreen].
+     * Prefers V2 7.x `POST /game/room/{room_id}/rematch` when [roomId] is present,
+     * falling back transparently to `POST /game/room/create` on 404.
      */
     fun createRematchRoom(
         gameType: String,
         gameTitle: String,
+        roomId: String = "",
         onRoomReady: (newRoomUrl: String) -> Unit,
     ) {
         if (internal.value.isCreatingRematch) return
@@ -415,14 +513,18 @@ class GamesViewModel @Inject constructor(
         rematchJob = viewModelScope.launch {
             internal.update { it.copy(isCreatingRematch = true, rematchError = null) }
             val res = withTimeoutOrNull(ROOM_CREATE_UX_TIMEOUT_MS) {
-                togetherRepository.createGameRoom(gameType)
+                if (roomId.isNotBlank()) {
+                    togetherRepository.rematchGameRoom(roomId, gameType)
+                } else {
+                    togetherRepository.createGameRoom(gameType)
+                }
             }
             when (res) {
                 is GatewayResult.Success -> {
                     togetherRepository.clearPendingGameRequestId(gameType)
                     hapticEngine.perform(HapticEmotion.CALL_CONNECT)
                     internal.update { it.copy(isCreatingRematch = false, rematchError = null) }
-                    onRoomReady(res.data.url)
+                    onRoomReady(res.data.resolvedUrl)
                 }
                 is GatewayResult.Error -> {
                     hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
@@ -518,6 +620,48 @@ class GamesViewModel @Inject constructor(
     suspend fun validateRoomUrlOnIo(url: String): Result<String> =
         companionRepository.validateRoomUrlOnIo(url)
 
+    /**
+     * Probes healthy gateway endpoints (LAN <-> Tailscale/5G) and emits the winning base URL
+     * to [roamedGatewayBaseUrl] so active game rooms hot-swap their origin cleanly.
+     */
+    suspend fun probeEndpointForRoomRoaming(): String? {
+        val repo = authRepository ?: return null
+        val healthy = runCatching { repo.probeAndSwitchHealthyEndpoint() }.getOrNull()?.trim()
+        if (!healthy.isNullOrBlank()) {
+            _roamedGatewayBaseUrl.tryEmit(healthy)
+            return healthy
+        }
+        return null
+    }
+
+    /**
+     * Persists a completed game match locally into 「时光手记」 (Room `diary_entries`) as a warm draft
+     * with ZERO network calls. Invokes [onSaved] with the inserted local note ID on success.
+     */
+    fun saveMatchResultToJournal(
+        gameType: String,
+        gameTitle: String,
+        outcome: String,
+        summary: String = "",
+        onSaved: (Long) -> Unit = {},
+    ) {
+        val journal = localJournalRepository ?: return
+        val partner = uiState.value.roleName
+        val draft = GameRoomBridge.buildMatchMemoryDraft(
+            gameType = gameType,
+            gameTitle = gameTitle,
+            outcome = outcome,
+            partnerName = partner,
+            summary = summary,
+            nowMs = clockMs(),
+        )
+        viewModelScope.launch {
+            val savedId = runCatching { journal.upsert(draft) }.getOrNull() ?: return@launch
+            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+            onSaved(savedId)
+        }
+    }
+
     fun clearError() {
         val prevFailed = internal.value.lastFailedGame
         if (prevFailed != null) {
@@ -551,6 +695,7 @@ class GamesViewModel @Inject constructor(
         /** Aligned with GatewayApiClient.LONG_REQUEST_READ_TIMEOUT_SEC (90s) and 60s tunnel cold-start. */
         const val ROOM_CREATE_UX_TIMEOUT_MS = 90_000L
         const val EXIT_ROOM_NOTIFY_TIMEOUT_MS = 5_000L
-        private const val GENERIC_SERVER_GAME_DESC = "陪伴游戏房间"
+        /** Preserves pending request_id for 30s after cancel to prevent 409 duplicate rooms on fast retry. */
+        const val CANCEL_REQUEST_ID_COOLDOWN_MS = 30_000L
     }
 }

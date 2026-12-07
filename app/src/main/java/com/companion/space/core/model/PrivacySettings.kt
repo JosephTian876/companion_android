@@ -1,5 +1,6 @@
 package com.companion.space.core.model
 
+import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.preferences.MapFeatureMode
 
 enum class ThemeMode {
@@ -238,6 +239,7 @@ data class PrivacySettings(
     val nowPlayingEnabled: Boolean = false,
     val gentleRoutineEnabled: Boolean = false,
     val screenHeartbeatEnabled: Boolean = false,
+    val deviceStatusSharingEnabled: Boolean = true,
 
     // Life Signals & System Native Context (ALL opt-ins DEFAULT OFF = false; zero hard-blocks!)
     val lifeSignalsEnabled: Boolean = false,
@@ -267,6 +269,7 @@ data class PrivacySettings(
 
     // Visual & Tactile Preferences
     val mapFeatureMode: MapFeatureMode = MapFeatureMode.AUTO,
+    val gameFeatureMode: GameFeatureMode = GameFeatureMode.AUTO,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accentPalette: AccentPalettePreset = AccentPalettePreset.BOTANICAL_JADE,
     val dynamicAvatarThemeEnabled: Boolean = false,
@@ -306,6 +309,24 @@ data class PrivacySettings(
             locationShareMode == LocationShareMode.OFF -> LocationShareMode.CONTINUOUS_BACKGROUND
             else -> locationShareMode
         }
+
+    /**
+     * Strict background location gate: ONLY true when the user explicitly chose
+     * [LocationShareMode.CONTINUOUS_BACKGROUND] and is NOT in 1-hour stealth pause.
+     * Guarantees [LocationShareMode.FOREGROUND_ONLY] NEVER triggers background GPS,
+     * boot recovery, WorkManager heartbeats, or network-reconnect fixes.
+     */
+    fun allowsBackgroundLocationWork(nowMs: Long = System.currentTimeMillis()): Boolean =
+        effectiveLocationShareMode == LocationShareMode.CONTINUOUS_BACKGROUND &&
+            !isLocationStealthActive(nowMs)
+
+    /**
+     * Strict opt-in gate for hardware step counter (`TYPE_STEP_COUNTER`):
+     * requires BOTH master [healthConnectEnabled] AND [healthStepsEnabled] to be explicitly ON.
+     * Prevents silent step tracking/upload merely because `ACTIVITY_RECOGNITION` was granted.
+     */
+    val allowsHardwareStepTracking: Boolean
+        get() = healthConnectEnabled && healthStepsEnabled
 
     /** Canonical unified travel companion pacing switch (syncs both legacy fields). */
     val unifiedTravelMode: TravelReactionMode

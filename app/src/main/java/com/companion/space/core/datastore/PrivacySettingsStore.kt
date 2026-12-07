@@ -24,6 +24,7 @@ import com.companion.space.core.model.ReaderLineSpacing
 import com.companion.space.core.model.ReaderPaperTheme
 import com.companion.space.core.model.ThemeMode
 import com.companion.space.core.model.TravelReactionMode
+import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.preferences.MapFeatureMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -169,6 +170,7 @@ class PrivacySettingsStore(
         prefs[KEY_NOW_PLAYING_ENABLED] = updated.nowPlayingEnabled
         prefs[KEY_GENTLE_ROUTINE_ENABLED] = updated.gentleRoutineEnabled
         prefs[KEY_SCREEN_HEARTBEAT_ENABLED] = updated.screenHeartbeatEnabled
+        prefs[KEY_DEVICE_STATUS_SHARING_ENABLED] = updated.deviceStatusSharingEnabled
 
         prefs[KEY_LIFE_SIGNALS_ENABLED] = updated.lifeSignalsEnabled
         prefs[KEY_LIFE_SIGNAL_ENABLED_CATEGORIES] = updated.lifeSignalEnabledCategories
@@ -210,6 +212,7 @@ class PrivacySettingsStore(
         prefs[KEY_ACTIVE_TRIP_PLAN_JSON] = updated.activeTripPlanJson
 
         prefs[KEY_MAP_FEATURE_MODE] = updated.mapFeatureMode.name
+        prefs[KEY_GAME_FEATURE_MODE] = updated.gameFeatureMode.name
         prefs[KEY_THEME_MODE] = updated.themeMode.name
         prefs[KEY_ACCENT_PALETTE] = updated.accentPalette.name
         prefs[KEY_DYNAMIC_AVATAR_THEME_ENABLED] = updated.dynamicAvatarThemeEnabled
@@ -325,6 +328,7 @@ class PrivacySettingsStore(
             nowPlayingEnabled = prefs[KEY_NOW_PLAYING_ENABLED] ?: false,
             gentleRoutineEnabled = prefs[KEY_GENTLE_ROUTINE_ENABLED] ?: false,
             screenHeartbeatEnabled = prefs[KEY_SCREEN_HEARTBEAT_ENABLED] ?: false,
+            deviceStatusSharingEnabled = prefs[KEY_DEVICE_STATUS_SHARING_ENABLED] ?: true,
 
             // Life Signals & System Native Context — ALL opt-ins default OFF!
             lifeSignalsEnabled = prefs[KEY_LIFE_SIGNALS_ENABLED] ?: false,
@@ -357,6 +361,7 @@ class PrivacySettingsStore(
 
             // Visual & tactile preferences
             mapFeatureMode = MapFeatureMode.fromRaw(prefs[KEY_MAP_FEATURE_MODE]),
+            gameFeatureMode = GameFeatureMode.fromRaw(prefs[KEY_GAME_FEATURE_MODE]),
             themeMode = parseEnum(prefs[KEY_THEME_MODE], ThemeMode.SYSTEM),
             accentPalette = parseEnum(prefs[KEY_ACCENT_PALETTE], AccentPalettePreset.BOTANICAL_JADE),
             dynamicAvatarThemeEnabled = prefs[KEY_DYNAMIC_AVATAR_THEME_ENABLED] ?: false,
@@ -404,6 +409,7 @@ class PrivacySettingsStore(
         private val KEY_NOW_PLAYING_ENABLED = booleanPreferencesKey("now_playing_enabled")
         private val KEY_GENTLE_ROUTINE_ENABLED = booleanPreferencesKey("gentle_routine_enabled")
         private val KEY_SCREEN_HEARTBEAT_ENABLED = booleanPreferencesKey("screen_heartbeat_enabled")
+        private val KEY_DEVICE_STATUS_SHARING_ENABLED = booleanPreferencesKey("device_status_sharing_enabled")
 
         private val KEY_LIFE_SIGNALS_ENABLED = booleanPreferencesKey("life_signals_enabled")
         private val KEY_LIFE_SIGNAL_ENABLED_CATEGORIES = stringPreferencesKey("life_signal_enabled_categories")
@@ -434,6 +440,7 @@ class PrivacySettingsStore(
         private val KEY_WIFI_LAST_LEFT_HOME_AT_MS = longPreferencesKey("wifi_anchor_last_left_home_ms")
 
         private val KEY_MAP_FEATURE_MODE = stringPreferencesKey(MapFeatureMode.PREF_KEY)
+        private val KEY_GAME_FEATURE_MODE = stringPreferencesKey(GameFeatureMode.PREF_KEY)
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_ACCENT_PALETTE = stringPreferencesKey("accent_palette")
         private val KEY_DYNAMIC_AVATAR_THEME_ENABLED = booleanPreferencesKey("dynamic_avatar_theme_enabled")

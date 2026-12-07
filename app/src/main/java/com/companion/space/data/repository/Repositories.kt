@@ -9,6 +9,7 @@ import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.DiagnosticCheckItem
 import com.companion.space.core.model.DiaryEntry
 import com.companion.space.core.model.DiscoveredGateway
+import com.companion.space.core.model.GameDescriptor
 import com.companion.space.core.model.GameStatsRecord
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.GatewayStatusData
@@ -32,6 +33,7 @@ import com.companion.space.core.model.RoomInviteResult
 import com.companion.space.core.model.SavedPlace
 import com.companion.space.core.model.WatchResumeRecord
 import com.companion.space.core.network.CompanionPushEvent
+import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.preferences.MapFeatureMode
 import com.companion.space.core.preferences.ServerCapabilities
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +47,9 @@ interface PrivacySettingsRepository {
     suspend fun update(transform: (PrivacySettings) -> PrivacySettings)
     suspend fun setMapFeatureMode(mode: MapFeatureMode) {
         update { it.copy(mapFeatureMode = mode) }
+    }
+    suspend fun setGameFeatureMode(mode: GameFeatureMode) {
+        update { it.copy(gameFeatureMode = mode) }
     }
     suspend fun resetUiPreferencesPreservingConnection() {}
 }
@@ -83,6 +88,16 @@ interface CompanionRepository {
         get() = MutableStateFlow(false)
     val isMapExperienceEnabled: StateFlow<Boolean>
         get() = effectiveMapEnabled
+    val serverGamesAvailable: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
+    val gameFeatureMode: StateFlow<GameFeatureMode>
+        get() = MutableStateFlow(GameFeatureMode.AUTO)
+    val effectiveGamesEnabled: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
+    val availableGameCatalog: StateFlow<List<GameDescriptor>>
+        get() = MutableStateFlow(emptyList())
+    val gameProviders: StateFlow<Set<String>>
+        get() = MutableStateFlow(emptySet())
     val mapSceneState: StateFlow<MapSceneState?>
         get() = MutableStateFlow(null)
     val mapLiveEvents: Flow<CompanionPushEvent>
@@ -165,6 +180,8 @@ interface TogetherRepository {
 
     suspend fun createTogetherRoom(mode: String): GatewayResult<RoomCreateResult>
     suspend fun createGameRoom(gameType: String): GatewayResult<RoomCreateResult>
+    suspend fun rematchGameRoom(roomId: String, gameType: String): GatewayResult<RoomCreateResult> =
+        createGameRoom(gameType)
     fun clearPendingGameRequestId(gameType: String) {}
     fun clearAllPendingGameRequestIds(exceptGameType: String? = null) {}
     suspend fun endGameRoom(roomUrl: String): GatewayResult<Boolean> = GatewayResult.Success(true)

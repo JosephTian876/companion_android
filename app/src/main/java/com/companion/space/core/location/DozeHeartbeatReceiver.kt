@@ -36,7 +36,7 @@ class DozeHeartbeatReceiver : BroadcastReceiver() {
             try {
                 val settings = privacySettingsStore.currentSettings()
                 dozeHeartbeatScheduler.cancelLegacyDozeAlarm()
-                if (!settings.locationSharingEnabled || settings.isLocationStealthActive()) {
+                if (!settings.allowsBackgroundLocationWork()) {
                     return@launch
                 }
                 dozeHeartbeatScheduler.enqueueImmediateHeartbeat()

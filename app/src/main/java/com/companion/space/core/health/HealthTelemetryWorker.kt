@@ -31,7 +31,9 @@ class HealthTelemetryWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         val settings = privacySettingsStore.currentSettings()
-        if (!settings.healthConnectEnabled && !hardwareStepCounterEngine.canTrackHardwareSteps()) {
+        if (!settings.healthConnectEnabled) {
+            hardwareStepCounterEngine.stopContinuousBatchTracking()
+            hardwareStepCounterEngine.cancelMidnightRollover()
             cancelPeriodicSync(applicationContext)
             return Result.success()
         }

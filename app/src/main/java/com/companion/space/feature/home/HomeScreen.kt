@@ -69,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -211,8 +212,14 @@ fun HomeScreen(
     } else {
         state.settings.dayWallpaperPath.trim()
     }
-    val wallpaperFile = remember(wallpaperPath) {
-        wallpaperPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+    val wallpaperFile by produceState<File?>(initialValue = null, key1 = wallpaperPath) {
+        value = if (wallpaperPath.isBlank()) {
+            null
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                File(wallpaperPath).takeIf { it.exists() && it.length() > 0L }
+            }
+        }
     }
 
     val primaryRhythmHighlight = state.todayRhythmItems.firstOrNull()?.let { "${it.emoji} ${it.title}" }
@@ -229,10 +236,11 @@ fun HomeScreen(
         val sharedScope = this
 
         // Asynchronous Coil wallpaper loading (zero main-thread file decoding)
-        if (wallpaperFile != null) {
-            val wallpaperRequest = remember(wallpaperFile.absolutePath) {
+        val activeWallpaperFile = wallpaperFile
+        if (activeWallpaperFile != null) {
+            val wallpaperRequest = remember(activeWallpaperFile.absolutePath) {
                 ImageRequest.Builder(context)
-                    .data(wallpaperFile)
+                    .data(activeWallpaperFile)
                     .crossfade(true)
                     .build()
             }

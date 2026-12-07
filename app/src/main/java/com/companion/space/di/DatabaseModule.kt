@@ -39,7 +39,6 @@ object DatabaseModule {
             CompanionDatabase.MIGRATION_3_4,
             CompanionDatabase.MIGRATION_4_5,
         )
-        .fallbackToDestructiveMigration()
         .build()
 
     @Provides

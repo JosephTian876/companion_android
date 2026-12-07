@@ -29,9 +29,11 @@ import com.companion.space.data.repository.HealthTelemetryRepository
 import com.companion.space.data.repository.LocationRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
@@ -81,7 +83,32 @@ class LocationShareService : LifecycleService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopTracking()
-                stopSelf()
+                lifecycleScope.launch {
+                    try {
+                        if (::locationRepository.isInitialized) {
+                            withContext(NonCancellable) {
+                                runCatching { locationRepository.stopSharing() }
+                            }
+                        }
+                    } finally {
+                        stopSelf()
+                    }
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_STEALTH_ONE_HOUR -> {
+                stopTracking()
+                lifecycleScope.launch {
+                    try {
+                        if (::locationRepository.isInitialized) {
+                            withContext(NonCancellable) {
+                                runCatching { locationRepository.pauseStealthOneHour() }
+                            }
+                        }
+                    } finally {
+                        stopSelf()
+                    }
+                }
                 return START_NOT_STICKY
             }
             ACTION_REFRESH_ICON -> {
@@ -120,7 +147,20 @@ class LocationShareService : LifecycleService() {
         adaptiveLocationEngine.start(
             if (initiallyAnchored) LocationPowerMode.LOW_POWER_GEOFENCE else LocationPowerMode.BALANCED_MOTION,
         )
-        hardwareStepCounterEngine.startContinuousBatchTracking()
+        // Strictly opt-in hardware step batching: NEVER start when health/steps toggle is OFF!
+        lifecycleScope.launch {
+            val initialSettings = runCatching { privacySettingsStore.currentSettings() }.getOrNull()
+            if (initialSettings?.allowsBackgroundLocationWork() != true) {
+                stopTracking()
+                stopSelf()
+                return@launch
+            }
+            if (initialSettings.allowsHardwareStepTracking) {
+                hardwareStepCounterEngine.startContinuousBatchTracking()
+            } else {
+                hardwareStepCounterEngine.stopContinuousBatchTracking()
+            }
+        }
         if (initiallyAnchored) {
             inertialMotionMonitor.stop()
             travelCompanionCoordinator.suspendBarometerIfNotFlying()
@@ -207,9 +247,16 @@ class LocationShareService : LifecycleService() {
                 val nowMs = System.currentTimeMillis()
                 if (nowMs - lastHealthSyncAtMs >= HEALTH_PIGGYBACK_INTERVAL_MS) {
                     val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull()
-                    if (settings?.healthConnectEnabled == true || hardwareStepCounterEngine.canTrackHardwareSteps()) {
+                    if (settings?.healthConnectEnabled == true) {
+                        if (settings.allowsHardwareStepTracking) {
+                            hardwareStepCounterEngine.startContinuousBatchTracking()
+                        } else {
+                            hardwareStepCounterEngine.stopContinuousBatchTracking()
+                        }
                         lastHealthSyncAtMs = nowMs
                         runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
+                    } else {
+                        hardwareStepCounterEngine.stopContinuousBatchTracking()
                     }
                 }
             }
@@ -218,7 +265,7 @@ class LocationShareService : LifecycleService() {
         collectorJob = lifecycleScope.launch {
             adaptiveLocationEngine.fixes.collect { fix ->
                 val settings = privacySettingsStore.currentSettings()
-                if (!settings.locationSharingEnabled || settings.isLocationStealthActive()) {
+                if (!settings.allowsBackgroundLocationWork()) {
                     stopTracking()
                     stopSelf()
                     return@collect
@@ -275,7 +322,7 @@ class LocationShareService : LifecycleService() {
     private suspend fun triggerStaleSingleFixIfAllowed() {
         if (wifiAnchorDetector.isAnchoredAtHomeOrWork()) return
         val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull() ?: return
-        if (!settings.locationSharingEnabled || settings.isLocationStealthActive()) return
+        if (!settings.allowsBackgroundLocationWork()) return
         val lastSyncMs = locationRepository.lastSuccessfulUploadAtMs.value
         val nowMs = System.currentTimeMillis()
         if (lastSyncMs <= 0L || (nowMs - lastSyncMs) > MOTION_WAKE_STALE_THRESHOLD_MS) {
@@ -290,7 +337,7 @@ class LocationShareService : LifecycleService() {
     private suspend fun triggerPassiveWifiProbeIfStale() {
         if (wifiAnchorDetector.isAnchoredAtHomeOrWork()) return
         val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull() ?: return
-        if (!settings.locationSharingEnabled || settings.isLocationStealthActive()) return
+        if (!settings.allowsBackgroundLocationWork()) return
         val lastSyncMs = locationRepository.lastSuccessfulUploadAtMs.value
         val nowMs = System.currentTimeMillis()
         if (lastSyncMs <= 0L || (nowMs - lastSyncMs) > WIFI_PASSIVE_PROBE_STALE_MS) {
@@ -378,6 +425,16 @@ class LocationShareService : LifecycleService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val stealthIntent = Intent(this, LocationShareService::class.java).apply {
+            action = ACTION_STEALTH_ONE_HOUR
+        }
+        val stealthPendingIntent = PendingIntent.getService(
+            this,
+            1003,
+            stealthIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val smallIconRes = if (::appIconManager.isInitialized) {
             appIconManager.activeSmallNotificationIconRes()
         } else {
@@ -392,6 +449,7 @@ class LocationShareService : LifecycleService() {
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(contentPendingIntent)
+            .addAction(0, "隐身1小时", stealthPendingIntent)
             .addAction(0, "暂停共享", stopPendingIntent)
 
         if (::appIconManager.isInitialized) {
@@ -408,6 +466,7 @@ class LocationShareService : LifecycleService() {
     companion object {
         const val ACTION_START = "com.companion.space.action.LOCATION_START"
         const val ACTION_STOP = "com.companion.space.action.LOCATION_STOP"
+        const val ACTION_STEALTH_ONE_HOUR = "com.companion.space.action.LOCATION_STEALTH_1H"
         const val ACTION_REFRESH_ICON = "com.companion.space.action.LOCATION_REFRESH_ICON"
         const val NOTIFICATION_ID = 2001
         private const val ACTIVITY_PIGGYBACK_SCREEN_ON_MS = 60_000L

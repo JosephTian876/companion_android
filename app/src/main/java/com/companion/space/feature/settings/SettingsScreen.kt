@@ -50,12 +50,14 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MyLocation
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Spa
@@ -102,6 +105,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
@@ -117,6 +121,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.space.BuildConfig
+import com.companion.space.core.backup.TimeCapsuleCrypto
 import com.companion.space.core.health.HealthPermissionIntentHelper
 import com.companion.space.core.icon.AppIconManager
 import com.companion.space.core.icon.AppIconPreset
@@ -128,6 +133,7 @@ import com.companion.space.core.model.HapticIntensity
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.StepsSource
 import com.companion.space.core.model.ThemeMode
+import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.search.LocalSettingsFocusCoordinator
 import com.companion.space.core.search.SettingAnchorKey
 import com.companion.space.core.search.SettingsDirectSheet
@@ -198,8 +204,29 @@ fun SettingsScreen(
     var showAdvancedDebug by remember { mutableStateOf(false) }
     var activeCropTarget by remember { mutableStateOf<LocalMediaCropTarget?>(null) }
     var showSafeResetDialog by remember { mutableStateOf(false) }
+    var showCapsuleExportDialog by remember { mutableStateOf(false) }
+    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+    var pendingImportCapsuleUri by remember { mutableStateOf<Uri?>(null) }
     var showWidgetGuideDialog by remember { mutableStateOf(false) }
     var showQsTilesGuideDialog by remember { mutableStateOf(false) }
+
+    val exportCapsuleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val passphrase = pendingExportPassphrase
+        pendingExportPassphrase = null
+        if (uri != null && !passphrase.isNullOrBlank()) {
+            viewModel.exportTimeCapsule(uri, passphrase)
+        }
+    }
+
+    val importCapsuleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            pendingImportCapsuleUri = uri
+        }
+    }
     var expandPack3BSignal by remember { mutableIntStateOf(0) }
     var expandSensitivePackSignal by remember { mutableIntStateOf(0) }
     var openCustomAppPickerSignal by remember { mutableIntStateOf(0) }
@@ -607,10 +634,65 @@ fun SettingsScreen(
                         else -> ""
                     }
                     Text(
-                        text = if (state.effectiveMapEnabled) {
-                            "当前生效：完整地图模式（可显示地图标签页与坐标纠偏$serverCapSuffix）"
+                        text = when {
+                            state.effectiveMapEnabled && state.serverCapabilities.statusProbed && !state.serverMapAvailable ->
+                                "当前处于完整地图布局，但电脑端暂未安装陪伴地图扩展（仅展示本地双城卡片，不会发起无效请求）"
+                            state.effectiveMapEnabled ->
+                                "当前生效：完整地图模式（可显示地图标签页与坐标纠偏$serverCapSuffix）"
+                            else ->
+                                "当前生效：纯净陪伴模式（已隐藏地图与多余定位磁贴，更省电清爽$serverCapSuffix）"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textTertiary,
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 14.dp),
+                    color = colors.hairlineRim,
+                )
+
+                // Three-tier Adaptive Game Feature Gate switch
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .settingAnchor(SettingAnchorKey.CONN_GAME_FEATURE_MODE, focusCoordinator),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "游戏功能显示",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = state.gameFeatureMode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    CompanionSegmentedBar(
+                        items = listOf(
+                            SegmentedTabItem(GameFeatureMode.AUTO, "自动检测"),
+                            SegmentedTabItem(GameFeatureMode.HIDDEN, "隐藏游戏"),
+                            SegmentedTabItem(GameFeatureMode.ENABLED, "始终显示"),
+                        ),
+                        selectedValue = state.gameFeatureMode,
+                        onSelect = viewModel::setGameFeatureMode,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val gamesCount = state.serverCapabilities.availableGames.size
+                    val gamesCapSuffix = when {
+                        state.serverGamesAvailable && gamesCount > 0 -> " · 已发现 $gamesCount 款可玩游戏"
+                        state.serverGamesAvailable -> " · 电脑端已开启小游戏服务"
+                        state.serverCapabilities.statusProbed -> " · 电脑端未开启小游戏扩展"
+                        else -> ""
+                    }
+                    Text(
+                        text = if (state.effectiveGamesEnabled) {
+                            "当前生效：已展开互动游戏入口与拼音秒搜$gamesCapSuffix"
                         } else {
-                            "当前生效：纯净陪伴模式（已隐藏地图与多余定位磁贴，更省电清爽$serverCapSuffix）"
+                            "当前生效：极简零干扰模式（隐藏游戏入口与搜索项$gamesCapSuffix）"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textTertiary,
@@ -1590,13 +1672,12 @@ fun SettingsScreen(
                     color = colors.hairlineRim,
                 )
 
-                // 3e. Declarative Life Dynamics & 6 System Native Signals (no duplicate outing switch or lab button!)
+                // 3e. Declarative Life Dynamics & 6 System Native Signals (unified single 3-tier travel pacing switch above)
                 LifeSignalsSettingsSection(
                     settings = state.settings,
                     displayRoleName = state.displayRoleName,
                     hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
                     systemContext = state.systemContext,
-                    onSetProactiveTravelMode = viewModel::setProactiveTravelMode,
                     onSetLifeSignalsEnabled = viewModel::setLifeSignalsEnabled,
                     onSetDetailLevel = viewModel::setLifeSignalDetailLevel,
                     onSetTransientTtlHours = viewModel::setLifeSignalTransientTtlHours,
@@ -1610,7 +1691,6 @@ fun SettingsScreen(
                     onClearWifiAnchor = viewModel::clearWifiAnchor,
                     onOpenNotificationOnboarding = { showNotificationOnboardingSheet = true },
                     onOpenNotificationLab = { showNotificationLabSheet = true },
-                    showOutingGreetingControl = false,
                     showInlineLabButton = false,
                     focusCoordinator = focusCoordinator,
                     expandPack3BSignal = expandPack3BSignal,
@@ -1959,6 +2039,107 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                // Local-only AES-256-GCM encrypted Time Capsule Backup & Restore (.cspace)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.accentBorder, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(colors.accentSoft)
+                                .border(1.dp, colors.accentBorder, RoundedCornerShape(11.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = colors.accentPrimary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "加密时光胶囊（离线备份）",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = "本地口令加密打包手记、纪念日、战绩与附件为 .cspace 文件，换机无忧且不含配对密钥",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showCapsuleExportDialog = true },
+                            enabled = !state.isCapsuleBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = colors.accentPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (state.isCapsuleBusy) "处理中…" else "导出备份",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.accentPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { importCapsuleLauncher.launch(arrayOf("*/*")) },
+                            enabled = !state.isCapsuleBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.hairlineRim),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Restore,
+                                contentDescription = null,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "恢复备份",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
                 // Safe appearance & cache reset (warm plain language!)
                 OutlinedButton(
                     onClick = { showSafeResetDialog = true },
@@ -2116,6 +2297,9 @@ fun SettingsScreen(
                 showNotificationLabSheet = true
             },
             isPureCompanionMode = !state.effectiveMapEnabled,
+            gatewayStatus = state.gatewayStatus,
+            serverCapabilities = state.serverCapabilities,
+            isPaired = state.authState.connectionState != ConnectionState.UNPAIRED,
             onDismiss = { showDiagnosticsSheet = false },
         )
     }
@@ -2178,6 +2362,137 @@ fun SettingsScreen(
                 activeCropTarget = null
             },
             onDismiss = { activeCropTarget = null },
+        )
+    }
+
+    if (showCapsuleExportDialog) {
+        var pass1 by remember { mutableStateOf("") }
+        var pass2 by remember { mutableStateOf("") }
+        var errText by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showCapsuleExportDialog = false },
+            title = { Text("设置加密时光胶囊口令") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "所有本地手记、纪念日、游戏战绩、常用地点与附件会使用你的口令离线加密为 .cspace 文件；不会导出电脑端配对密钥。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                    OutlinedTextField(
+                        value = pass1,
+                        onValueChange = {
+                            pass1 = it
+                            errText = null
+                        },
+                        label = { Text("设置口令（至少 ${TimeCapsuleCrypto.MIN_PASSPHRASE_LENGTH} 位）") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = pass2,
+                        onValueChange = {
+                            pass2 = it
+                            errText = null
+                        },
+                        label = { Text("再次确认口令") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    errText?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.coralAlert,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = pass1.trim()
+                        when {
+                            trimmed.length < TimeCapsuleCrypto.MIN_PASSPHRASE_LENGTH ->
+                                errText = "口令至少需要 ${TimeCapsuleCrypto.MIN_PASSPHRASE_LENGTH} 位字符"
+                            trimmed != pass2.trim() ->
+                                errText = "两次输入的口令不一致，请重新核对"
+                            else -> {
+                                showCapsuleExportDialog = false
+                                pendingExportPassphrase = trimmed
+                                val dateTag = java.time.LocalDate.now()
+                                    .format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+                                exportCapsuleLauncher.launch("companion-capsule-$dateTag.cspace")
+                            }
+                        }
+                    },
+                ) {
+                    Text("选择保存位置", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCapsuleExportDialog = false }) {
+                    Text("取消", maxLines = 1, softWrap = false)
+                }
+            },
+        )
+    }
+
+    pendingImportCapsuleUri?.let { importUri ->
+        var importPass by remember(importUri) { mutableStateOf("") }
+        var importErr by remember(importUri) { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { pendingImportCapsuleUri = null },
+            title = { Text("输入时光胶囊口令以恢复") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "验证通过后会安全合并恢复本地手记、纪念日、战绩、常用地点与附件，不会影响当前电脑端配对状态。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                    OutlinedTextField(
+                        value = importPass,
+                        onValueChange = {
+                            importPass = it
+                            importErr = null
+                        },
+                        label = { Text("备份加密口令") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    importErr?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.coralAlert,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = importPass.trim()
+                        if (trimmed.length < TimeCapsuleCrypto.MIN_PASSPHRASE_LENGTH) {
+                            importErr = "请输入至少 ${TimeCapsuleCrypto.MIN_PASSPHRASE_LENGTH} 位备份口令"
+                        } else {
+                            pendingImportCapsuleUri = null
+                            viewModel.importTimeCapsule(importUri, trimmed)
+                        }
+                    },
+                ) {
+                    Text("解密并恢复", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportCapsuleUri = null }) {
+                    Text("取消", maxLines = 1, softWrap = false)
+                }
+            },
         )
     }
 

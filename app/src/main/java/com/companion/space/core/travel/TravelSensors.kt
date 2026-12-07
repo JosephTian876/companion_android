@@ -222,7 +222,7 @@ class AirplaneModeMonitor @Inject constructor(
                 context,
                 receiver,
                 filter,
-                ContextCompat.RECEIVER_EXPORTED,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
         }.onFailure {
             started.set(false)

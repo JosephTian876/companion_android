@@ -281,7 +281,7 @@ class V122GameRoomAndExitFixesTest {
         assertEquals("我 12 : 9 星海森林小助手 · 平 2", sixChar)
         assertTrue(sixChar.startsWith("我 12 : 9"))
 
-        // Curated subtitles override generic "陪伴游戏房间" and category filters work across all 7 games
+        // 1) Server advertises only 2 games -> dynamic discovery strictly respects server list (NO blind 19-game append)
         val companionRepo = V122FakeCompanionRepo(
             gateway = GatewayStatusData(
                 games = GamesStatus(
@@ -308,26 +308,46 @@ class V122GameRoomAndExitFixesTest {
         )
         val job = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
-        assertEquals(19, vm.uiState.value.games.size)
+        assertEquals(2, vm.uiState.value.games.size)
         assertEquals(4, vm.uiState.value.totalUserWins)
         assertEquals(6, vm.uiState.value.totalCompanionWins)
         assertEquals(1, vm.uiState.value.totalDraws)
         val gomoku = vm.uiState.value.games.first { it.canonicalKind == "gomoku" }
         assertEquals("native_v2:gomoku", gomoku.gameType)
         assertEquals("木纹棋盘，默契对弈", gomoku.subtitle)
-
-        vm.selectCategory(GameCategory.BOARD)
-        assertEquals(6, vm.uiState.value.filteredGames.size)
-        vm.selectCategory(GameCategory.STRATEGY)
-        assertEquals(4, vm.uiState.value.filteredGames.size)
-        vm.selectCategory(GameCategory.DEDUCTION)
-        assertEquals(4, vm.uiState.value.filteredGames.size)
-        vm.selectCategory(GameCategory.PARTY)
-        assertEquals(5, vm.uiState.value.filteredGames.size)
-        vm.selectCategory(GameCategory.ALL)
-        assertEquals(19, vm.uiState.value.filteredGames.size)
-
         job.cancel()
+
+        // 2) When server advertises all 19 curated games, all 4 categories filter accurately
+        val full19Repo = V122FakeCompanionRepo(
+            gateway = GatewayStatusData(
+                games = GamesStatus(
+                    available = true,
+                    ready = true,
+                    games = com.companion.space.feature.games.BuiltInGamesCatalog.all.map { entry ->
+                        GameDescriptor(gameType = entry.type, label = entry.title, description = "陪伴游戏房间", enabled = true)
+                    },
+                ),
+            ),
+        )
+        val fullVm = GamesViewModel(
+            companionRepository = full19Repo,
+            togetherRepository = V122FakeTogetherRepo(createHandler = { GatewayResult.Error("unused") }),
+            privacySettingsRepository = V122FakeSettingsRepo(),
+            hapticEngine = V122NoOpHaptics(),
+        )
+        val fullJob = backgroundScope.launch(testDispatcher) { fullVm.uiState.collect {} }
+        assertEquals(19, fullVm.uiState.value.games.size)
+        fullVm.selectCategory(GameCategory.BOARD)
+        assertEquals(6, fullVm.uiState.value.filteredGames.size)
+        fullVm.selectCategory(GameCategory.STRATEGY)
+        assertEquals(4, fullVm.uiState.value.filteredGames.size)
+        fullVm.selectCategory(GameCategory.DEDUCTION)
+        assertEquals(4, fullVm.uiState.value.filteredGames.size)
+        fullVm.selectCategory(GameCategory.PARTY)
+        assertEquals(5, fullVm.uiState.value.filteredGames.size)
+        fullVm.selectCategory(GameCategory.ALL)
+        assertEquals(19, fullVm.uiState.value.filteredGames.size)
+        fullJob.cancel()
     }
 
     // 5. Complete Flagship Botanical Light & Dark WebView Injection + Native Theme Handshake
@@ -615,6 +635,7 @@ private class V122FakeWatchDao : WatchResumeDao {
 
 private class V122FakeBookDao : LocalBookDao {
     override fun observeAll(): Flow<List<LocalBookEntity>> = flowOf(emptyList())
+    override suspend fun getAll(): List<LocalBookEntity> = emptyList()
     override suspend fun getById(id: Long): LocalBookEntity? = null
     override suspend fun upsert(entity: LocalBookEntity): Long = 1L
     override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
@@ -623,6 +644,7 @@ private class V122FakeBookDao : LocalBookDao {
 
 private class V122FakeGameStatsDao : GameStatsDao {
     override fun observeAll(): Flow<List<GameStatsEntity>> = flowOf(emptyList())
+    override suspend fun getAll(): List<GameStatsEntity> = emptyList()
     override suspend fun getByType(gameType: String): GameStatsEntity? = null
     override suspend fun upsert(entity: GameStatsEntity) = Unit
 }

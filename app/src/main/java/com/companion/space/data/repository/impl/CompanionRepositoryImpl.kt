@@ -5,6 +5,7 @@ import com.companion.space.core.activity.NowPlayingListenerService
 import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.discovery.NetworkReconnectMonitor
 import com.companion.space.core.model.CompanionPresence
+import com.companion.space.core.model.GameDescriptor
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.GatewayStatusData
 import com.companion.space.core.model.HapticEmotion
@@ -18,6 +19,8 @@ import com.companion.space.core.network.CompanionPushEvent
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.network.IoHostValidator
 import com.companion.space.core.network.SafeWebViewProxyHelper
+import com.companion.space.core.preferences.GameFeatureGate
+import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.preferences.MapFeatureGate
 import com.companion.space.core.preferences.MapFeatureMode
 import com.companion.space.core.preferences.ServerCapabilities
@@ -60,7 +63,38 @@ class CompanionRepositoryImpl @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val serverCapabilityCache: ServerCapabilityCache,
     private val mapFeatureGate: MapFeatureGate,
+    private val gameFeatureGate: GameFeatureGate,
 ) : CompanionRepository {
+
+    /** Backwards-compatible constructor for unit tests without explicit [GameFeatureGate]. */
+    constructor(
+        context: Context,
+        authRepository: AuthRepository,
+        privacySettingsStore: PrivacySettingsStore,
+        apiClient: GatewayApiClient,
+        eventsSocket: CompanionEventsSocket,
+        hostValidator: IoHostValidator,
+        networkReconnectMonitor: NetworkReconnectMonitor,
+        hapticFeedbackEngine: HapticFeedbackEngine,
+        avatarSyncer: CompanionAvatarSyncer,
+        okHttpClient: OkHttpClient,
+        serverCapabilityCache: ServerCapabilityCache,
+        mapFeatureGate: MapFeatureGate,
+    ) : this(
+        context = context,
+        authRepository = authRepository,
+        privacySettingsStore = privacySettingsStore,
+        apiClient = apiClient,
+        eventsSocket = eventsSocket,
+        hostValidator = hostValidator,
+        networkReconnectMonitor = networkReconnectMonitor,
+        hapticFeedbackEngine = hapticFeedbackEngine,
+        avatarSyncer = avatarSyncer,
+        okHttpClient = okHttpClient,
+        serverCapabilityCache = serverCapabilityCache,
+        mapFeatureGate = mapFeatureGate,
+        gameFeatureGate = GameFeatureGate(privacySettingsStore, serverCapabilityCache),
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -86,6 +120,21 @@ class CompanionRepositoryImpl @Inject constructor(
 
     override val isMapExperienceEnabled: StateFlow<Boolean>
         get() = effectiveMapEnabled
+
+    override val serverGamesAvailable: StateFlow<Boolean> =
+        gameFeatureGate.serverGamesAvailable
+
+    override val gameFeatureMode: StateFlow<GameFeatureMode> =
+        gameFeatureGate.gameFeatureMode
+
+    override val effectiveGamesEnabled: StateFlow<Boolean> =
+        gameFeatureGate.effectiveGamesEnabled
+
+    override val availableGameCatalog: StateFlow<List<GameDescriptor>> =
+        gameFeatureGate.availableGameCatalog
+
+    override val gameProviders: StateFlow<Set<String>> =
+        gameFeatureGate.gameProviders
 
     private val _mapSceneState = MutableStateFlow<MapSceneState?>(null)
     override val mapSceneState: StateFlow<MapSceneState?> = _mapSceneState.asStateFlow()
@@ -117,7 +166,11 @@ class CompanionRepositoryImpl @Inject constructor(
             if (!switched.isNullOrBlank() && switched != baseUrl) {
                 baseUrl = switched
                 serverCapabilityCache.setActiveServer(baseUrl)
-                eventsSocket.start(baseUrl) { authRepository.getActiveSessionToken() }
+                eventsSocket.start(
+                    baseUrl = baseUrl,
+                    onUnauthorizedRecover = ::recoverSessionTokenForSocket,
+                    sessionTokenProvider = { authRepository.getActiveSessionToken() },
+                )
                 statusRes = withAutoAuthRetry(baseUrl) { token ->
                     apiClient.fetchStatus(baseUrl, token)
                 }
@@ -140,9 +193,17 @@ class CompanionRepositoryImpl @Inject constructor(
         }
 
         // Strict map gate: when `!effectiveMapEnabled` (PURE_COMPANION, or AUTO with serverMapAvailable=false),
-        // emit ZERO `/map/api/{scene,bootstrap,state}` calls!
+        // OR when the server has been probed and explicitly lacks the map extension (even under FULL_MAP),
+        // emit ZERO `/map/api/{scene,bootstrap,state}` 404 calls and never forge `presence.mapAvailable=true`!
         val mapEnabledNow = mapFeatureGate.currentEffectiveMapEnabled(baseUrl)
-        val sceneRes = if (mapEnabledNow) {
+        val serverCaps = serverCapabilityCache.get(baseUrl)
+        val serverActuallyHasMap = if (serverCaps.statusProbed) {
+            serverCaps.mapAvailable
+        } else {
+            (presenceRes as? GatewayResult.Success)?.data?.mapAvailable ?: mapEnabledNow
+        }
+        val canQueryMapBackend = mapEnabledNow && serverActuallyHasMap
+        val sceneRes = if (canQueryMapBackend) {
             runCatching {
                 withAutoAuthRetry(baseUrl) { token ->
                     apiClient.fetchMapScene(baseUrl, token)
@@ -159,14 +220,14 @@ class CompanionRepositoryImpl @Inject constructor(
 
         if (presenceRes is GatewayResult.Success) {
             val enriched = enrichPresenceWithMapScene(presenceRes.data, fetchedScene)
-            val resolved = normalizePresence(baseUrl, enriched).copy(mapAvailable = mapEnabledNow)
+            val resolved = normalizePresence(baseUrl, enriched).copy(mapAvailable = canQueryMapBackend)
             _presence.value = resolved
             WidgetStateStore.updateFromPresence(context, resolved)
             return GatewayResult.Success(resolved)
         }
         if (fetchedScene != null) {
             val fallbackPresence = enrichPresenceWithMapScene(_presence.value, fetchedScene)
-            val resolved = normalizePresence(baseUrl, fallbackPresence).copy(mapAvailable = mapEnabledNow)
+            val resolved = normalizePresence(baseUrl, fallbackPresence).copy(mapAvailable = canQueryMapBackend)
             _presence.value = resolved
             WidgetStateStore.updateFromPresence(context, resolved)
             return GatewayResult.Success(resolved)
@@ -292,7 +353,11 @@ class CompanionRepositoryImpl @Inject constructor(
                     if (transition.isOnline) {
                         val healthy = authRepository.probeAndSwitchHealthyEndpoint()
                         if (!healthy.isNullOrBlank()) {
-                            eventsSocket.start(healthy) { authRepository.getActiveSessionToken() }
+                            eventsSocket.start(
+                                baseUrl = healthy,
+                                onUnauthorizedRecover = ::recoverSessionTokenForSocket,
+                                sessionTokenProvider = { authRepository.getActiveSessionToken() },
+                            )
                         } else {
                             eventsSocket.triggerReconnectNow()
                         }
@@ -305,13 +370,20 @@ class CompanionRepositoryImpl @Inject constructor(
         scope.launch {
             val baseUrl = authRepository.getGatewayBaseUrl()
             if (baseUrl.isNotBlank()) {
-                eventsSocket.start(baseUrl) {
-                    authRepository.getActiveSessionToken()
-                }
+                eventsSocket.start(
+                    baseUrl = baseUrl,
+                    onUnauthorizedRecover = ::recoverSessionTokenForSocket,
+                    sessionTokenProvider = { authRepository.getActiveSessionToken() },
+                )
                 // Immediately hydrate live status, presence & map scene on foreground start!
                 runCatching { refreshAll() }
             }
         }
+    }
+
+    private suspend fun recoverSessionTokenForSocket(): String? {
+        val repaired = authRepository.refreshOrRecoverSession()
+        return (repaired as? GatewayResult.Success)?.data?.sessionToken?.takeIf { it.isNotBlank() }
     }
 
     override fun stopRealtimePush() {
@@ -476,46 +548,63 @@ class CompanionRepositoryImpl @Inject constructor(
         val baseUrl = authRepository.getGatewayBaseUrl().trimEnd('/')
         if (baseUrl.isBlank()) return@withContext emptyList()
         if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) return@withContext emptyList()
-        val token = authRepository.getActiveSessionToken()?.trim()?.takeIf { it.isNotEmpty() }
+        var token = authRepository.getActiveSessionToken()?.trim()?.takeIf { it.isNotEmpty() }
             ?: return@withContext emptyList()
-        val encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
-        val probeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$baseUrl/map/?token=$encodedToken")
-        if (hostValidator.validateUrl(probeUrl).isFailure) return@withContext emptyList()
+
+        suspend fun executeCookieProbe(activeToken: String): Pair<Int, List<String>> {
+            val encodedTok = URLEncoder.encode(activeToken, StandardCharsets.UTF_8.name())
+            val probeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$baseUrl/map/?token=$encodedTok")
+            if (hostValidator.validateUrl(probeUrl).isFailure) return 0 to emptyList()
+            val headReq = Request.Builder()
+                .url(probeUrl)
+                .header("Authorization", "Bearer $activeToken")
+                .header("X-Companion-Mobile-Token", activeToken)
+                .head()
+                .build()
+            return runCatching {
+                okHttpClient.newCall(headReq).execute().use { resp ->
+                    if (resp.code == 405) {
+                        val fallbackReq = Request.Builder()
+                            .url("$baseUrl/map/health")
+                            .header("Authorization", "Bearer $activeToken")
+                            .header("X-Companion-Mobile-Token", activeToken)
+                            .get()
+                            .build()
+                        okHttpClient.newCall(fallbackReq).execute().use { fb ->
+                            fb.code to fb.headers("Set-Cookie")
+                        }
+                    } else {
+                        resp.code to resp.headers("Set-Cookie")
+                    }
+                }
+            }.getOrDefault(0 to emptyList())
+        }
+
+        var (httpCode, receivedCookies) = executeCookieProbe(token)
+        // F-08 self-heal: on HTTP 401 (e.g. server restarted / session rotated), repair session ONCE and retry!
+        if (httpCode == 401) {
+            val repaired = runCatching { authRepository.refreshOrRecoverSession() }.getOrNull()
+            val refreshedToken = (repaired as? GatewayResult.Success)?.data?.sessionToken?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: runCatching { authRepository.getActiveSessionToken() }.getOrNull()?.trim()
+            if (!refreshedToken.isNullOrBlank()) {
+                token = refreshedToken
+                val retry = executeCookieProbe(token)
+                httpCode = retry.first
+                receivedCookies = retry.second
+            }
+        }
 
         val result = mutableListOf<Pair<String, String>>()
-        val request = Request.Builder()
-            .url(probeUrl)
-            .header("Authorization", "Bearer $token")
-            .header("X-Companion-Mobile-Token", token)
-            .head()
-            .build()
-        val receivedCookies = runCatching {
-            okHttpClient.newCall(request).execute().use { resp ->
-                if (resp.code == 405) {
-                    // Fallback to lightweight /map/health GET if HEAD is not allowed
-                    val fallbackReq = Request.Builder()
-                        .url("$baseUrl/map/health")
-                        .header("Authorization", "Bearer $token")
-                        .header("X-Companion-Mobile-Token", token)
-                        .get()
-                        .build()
-                    okHttpClient.newCall(fallbackReq).execute().use { fb ->
-                        fb.headers("Set-Cookie")
-                    }
-                } else {
-                    resp.headers("Set-Cookie")
-                }
-            }
-        }.getOrDefault(emptyList())
-
         receivedCookies.forEach { cookieHeader ->
             if (cookieHeader.isNotBlank()) {
                 result += baseUrl to cookieHeader
             }
         }
-        if (result.isEmpty()) {
+        if (result.isEmpty() && httpCode != 401) {
+            val encodedTok = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
             val secureFlag = if (baseUrl.startsWith("https://", ignoreCase = true)) "; Secure" else ""
-            result += "$baseUrl/map/" to "companion_map_token=$encodedToken; Path=/map; SameSite=Lax$secureFlag"
+            result += "$baseUrl/map/" to "companion_map_token=$encodedTok; Path=/map; SameSite=Lax$secureFlag"
         }
         result
     }

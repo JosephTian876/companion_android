@@ -169,6 +169,19 @@ class CallViewModel @Inject constructor(
         hapticEngine.perform(HapticEmotion.TAB_TICK)
     }
 
+    fun onMicPermissionGranted(roomUrl: String?) {
+        if (!started) {
+            startCallIfNeeded(roomUrl)
+        } else {
+            callSessionController.retryMicrophoneCapture()
+        }
+    }
+
+    fun startListenOnlyCallIfNeeded(roomUrl: String?) {
+        callSessionController.setMuted(true)
+        startCallIfNeeded(roomUrl)
+    }
+
     fun toggleSpeaker() {
         val next = !callSessionController.state.value.isSpeakerOn
         callSessionController.setSpeaker(next)

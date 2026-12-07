@@ -7,7 +7,9 @@ import com.companion.space.core.model.CompanionWeather
 import com.companion.space.core.model.ConnectionState
 import com.companion.space.core.model.DiaryEntry
 import com.companion.space.core.model.DiscoveredGateway
+import com.companion.space.core.model.GameDescriptor
 import com.companion.space.core.model.GameStatsRecord
+import com.companion.space.core.model.GamesStatus
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.GatewayStatusData
 import com.companion.space.core.model.HandoffOffer
@@ -232,8 +234,28 @@ class V125FlagshipFeaturesTest {
 
     @Test
     fun gamesRegistry_exposesAll19UpstreamGamesAcross5CategoriesWithBespokeEmblems() = runTest(testDispatcher) {
+        val expected19 = setOf(
+            "gomoku", "xiangqi", "tictactoe", "othello", "connect4",
+            "liars_dice", "battleship", "mastermind", "twenty_questions", "fate_roulette",
+            "ludo", "liars_bar", "old_maid", "custom_board", "truth_or_dare",
+            "turtle_soup", "pig_dice", "draw_guess", "blackjack",
+        )
+        // Adaptive GameFeatureGate: when server advertises 0 games, lobby stays empty (0 dead hardcoded cards)
+        val emptyVm = GamesViewModel(
+            companionRepository = V125FakeCompanionRepo(advertisedGames = emptyList()),
+            togetherRepository = V125FakeTogetherRepo(),
+            privacySettingsRepository = V125FakeSettingsRepo(),
+            hapticEngine = V125NoOpHaptics(),
+        )
+        val emptyCollector = backgroundScope.launch(testDispatcher) { emptyVm.uiState.collect {} }
+        advanceUntilIdle()
+        assertEquals(0, emptyVm.uiState.value.games.size)
+        emptyCollector.cancel()
+
+        // When server advertises all 19 games, every one gets bespoke enrichment metadata & 5 categories
+        val serverDescriptors = expected19.map { GameDescriptor(gameType = it, enabled = true) }
         val vm = GamesViewModel(
-            companionRepository = V125FakeCompanionRepo(),
+            companionRepository = V125FakeCompanionRepo(advertisedGames = serverDescriptors),
             togetherRepository = V125FakeTogetherRepo(),
             privacySettingsRepository = V125FakeSettingsRepo(),
             hapticEngine = V125NoOpHaptics(),
@@ -241,12 +263,6 @@ class V125FlagshipFeaturesTest {
         val collector = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
         advanceUntilIdle()
 
-        val expected19 = setOf(
-            "gomoku", "xiangqi", "tictactoe", "othello", "connect4",
-            "liars_dice", "battleship", "mastermind", "twenty_questions", "fate_roulette",
-            "ludo", "liars_bar", "old_maid", "custom_board", "truth_or_dare",
-            "turtle_soup", "pig_dice", "draw_guess", "blackjack",
-        )
         val actualGames = vm.uiState.value.games
         assertEquals(19, actualGames.size)
         assertEquals(expected19, actualGames.map { it.canonicalKind }.toSet())
@@ -386,7 +402,9 @@ private class V125InMemoryJournalRepo : LocalJournalRepository {
     override suspend fun seedInitialAnniversariesIfEmpty() = Unit
 }
 
-private class V125FakeCompanionRepo : CompanionRepository {
+private class V125FakeCompanionRepo(
+    advertisedGames: List<GameDescriptor> = emptyList(),
+) : CompanionRepository {
     override val presence: StateFlow<CompanionPresence> = MutableStateFlow(
         CompanionPresence(
             roleName = "林晚",
@@ -394,7 +412,19 @@ private class V125FakeCompanionRepo : CompanionRepository {
             userCity = "滨海区",
         ),
     )
-    override val gatewayStatus: StateFlow<GatewayStatusData?> = MutableStateFlow(null)
+    override val gatewayStatus: StateFlow<GatewayStatusData?> = MutableStateFlow(
+        if (advertisedGames.isEmpty()) {
+            null
+        } else {
+            GatewayStatusData(
+                games = GamesStatus(
+                    available = true,
+                    ready = true,
+                    games = advertisedGames,
+                ),
+            )
+        },
+    )
     override val handoffOffer: StateFlow<HandoffOffer?> = MutableStateFlow(null)
     override val nowPlaying: StateFlow<NowPlayingInfo?> = MutableStateFlow(null)
     override suspend fun refreshAll() = GatewayResult.Success(presence.value)

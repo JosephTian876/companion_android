@@ -5,6 +5,7 @@ import android.net.Uri
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.widget.Toast
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -78,7 +80,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -189,19 +193,43 @@ fun MapStageScreen(
         label = "live_globe_crossfade",
     )
 
-    // Predictive back returns smoothly from Scene/Indoor sub-stage to the primary Map view
+    // Predictive back & WebView modal back-stack:
+    // 1) When the live WebView is visible, give window.__MC_HANDLE_BACK__() first chance to close
+    //    lightbox, #7 postcard, tool drawer, or search dropdown without exiting the map!
+    // 2) Otherwise return smoothly from Scene/Indoor sub-stage to the primary Map view,
+    //    or delegate cleanly to NavHost back when already at Map root.
+    val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    var bypassWebBack by remember { mutableStateOf(false) }
+    LaunchedEffect(bypassWebBack) {
+        if (bypassWebBack) {
+            backDispatcher?.onBackPressed()
+            bypassWebBack = false
+        }
+    }
     val mapBackVisualState = rememberPredictiveBackState()
     val mapBackTransform = rememberPredictiveBackTransform(mapBackVisualState)
     CompanionPredictiveBackHandler(
-        enabled = state.selectedSegment != MapTopSegment.MAP &&
+        enabled = !bypassWebBack &&
             !state.isPrivacySheetOpen &&
             !showPlacesSheet &&
-            !showTravelPlanSheet,
+            !showTravelPlanSheet &&
+            (showLiveGlobeLayer || state.selectedSegment != MapTopSegment.MAP),
         state = mapBackVisualState,
     ) {
-        viewModel.selectTopSegment(MapTopSegment.MAP, isLiveWebViewActive = showLiveGlobeLayer)
-        if (showLiveGlobeLayer) {
-            retainedWebHost?.switchWebViewMode(MapTopSegment.MAP.webViewKey)
+        val host = retainedWebHost
+        if (showLiveGlobeLayer && host != null) {
+            host.tryHandleWebBack { consumed ->
+                if (!consumed) {
+                    if (state.selectedSegment != MapTopSegment.MAP) {
+                        viewModel.selectTopSegment(MapTopSegment.MAP, isLiveWebViewActive = true)
+                        host.switchWebViewMode(MapTopSegment.MAP.webViewKey)
+                    } else {
+                        bypassWebBack = true
+                    }
+                }
+            }
+        } else if (state.selectedSegment != MapTopSegment.MAP) {
+            viewModel.selectTopSegment(MapTopSegment.MAP, isLiveWebViewActive = false)
         }
     }
 
@@ -215,8 +243,24 @@ fun MapStageScreen(
         }
     }
 
-    LaunchedEffect(colors.isDark) {
-        viewModel.refreshMapUrl(colors.isDark)
+    // Zero-reload live dark/light & OKLCH accent palette sync (never destroys WebGL2 context!).
+    val accentHex = remember(colors.accentPrimary) { colorToHexRgb(colors.accentPrimary) }
+    val accentSoftHex = remember(colors.accentSoft) { colorToHexRgb(colors.accentSoft) }
+    val surfaceHex = remember(colors.surface) { colorToHexRgb(colors.surface) }
+    LaunchedEffect(colors.isDark, accentHex, accentSoftHex, surfaceHex, retainedWebState.isMapReady) {
+        if (retainedWebHost != null && retainedWebState.isMapReady) {
+            viewModel.updateLastDarkTheme(colors.isDark)
+            retainedWebHost.applyThemeLive(
+                isDark = colors.isDark,
+                accentHex = accentHex,
+                accentSoftHex = accentSoftHex,
+                surfaceHex = surfaceHex,
+            )
+        } else if (state.authenticatedMapUrl.isNullOrBlank()) {
+            viewModel.refreshMapUrl(colors.isDark)
+        } else {
+            viewModel.updateLastDarkTheme(colors.isDark)
+        }
     }
 
     // Bind native JS bridge callbacks while MapStageScreen is active (including 1:1 onViewChanged,
@@ -258,6 +302,8 @@ fun MapStageScreen(
                     }
                 }
             },
+            webResourceInterceptor = viewModel.webResourceInterceptor,
+            onRecoverAuthOnIo = viewModel::recoverMapAuthOn401,
         )
         onDispose {
             retainedWebHost?.clearFileChooserHandler()
@@ -328,7 +374,8 @@ fun MapStageScreen(
                     colors = listOf(colors.backgroundAccent, colors.background),
                 ),
             )
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .displayCutoutPadding(),
     ) {
         // SINGLE Compact 48dp Native Header Bar — ZERO double topbars, ZERO floating pill collisions!
         UnifiedLocationHeaderBar(
@@ -1565,3 +1612,6 @@ private fun SceneLightChatBar(
 }
 
 internal fun shouldApplyGlobeAlphaLayer(globeAlpha: Float): Boolean = globeAlpha < 0.999f
+
+private fun colorToHexRgb(color: Color): String =
+    String.format(java.util.Locale.US, "#%06X", color.toArgb() and 0xFFFFFF)
