@@ -34,12 +34,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 4x2 Botanical Moments ("此刻时光") desktop widget with partner portrait avatar,
- * dynamic [BotanicalGlanceTheme], anniversary countdown, readable `>= 12sp` typography,
- * silent 1-tap refresh, and one-tap Moment Snap shortcut.
- *
- * Receiver class name [CompanionDualCityWidgetReceiver] is strictly preserved for seamless
- * in-place upgrades with zero broken launcher widgets.
+ * Flagship 4x2 Jetpack Glance Dual-City Sky Widget ("双城天色"):
+ * - Left & right storybook atmospheric sky tiles showing BOTH cities' local time, weather glyph,
+ *   condition/temperature, temperature-gap / distance arc badge, and live partner status.
+ * - One-tap direct launch into the live Companion Map when map extension is active (or Home in
+ *   Pure Companion mode), plus silent 1-tap refresh (`RefreshCompanionWidgetAction`) and Moment Snap.
+ * - Preserves exact [CompanionDualCityWidgetReceiver] class name & `>= 12sp` WCAG typography.
  */
 class CompanionDualCityWidget : GlanceAppWidget() {
 
@@ -50,9 +50,11 @@ class CompanionDualCityWidget : GlanceAppWidget() {
         val avatarBitmap = withContext(Dispatchers.IO) {
             WidgetStateStore.loadWidgetAvatarBitmap(snapshot.cachedAvatarLocalPath)
         }
-        val openHomeIntent = WidgetActionRouting.buildMainActivityIntent(
+        val primarySpec = WidgetActionRouting.resolveDualCityPrimaryAction(snapshot.mapEnabled)
+        val primaryIntent = WidgetActionRouting.buildMainActivityIntent(
             context = context,
-            targetRoute = WidgetActionRouting.ROUTE_HOME,
+            quickAction = primarySpec.quickAction.ifBlank { null },
+            targetRoute = primarySpec.targetRoute,
         )
         val openMomentIntent = WidgetActionRouting.buildMainActivityIntent(
             context = context,
@@ -66,7 +68,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                     snapshot = snapshot,
                     avatarBitmap = avatarBitmap,
                     palette = palette,
-                    openHomeIntent = openHomeIntent,
+                    primaryIntent = primaryIntent,
                     openMomentIntent = openMomentIntent,
                 )
             }
@@ -78,20 +80,39 @@ class CompanionDualCityWidget : GlanceAppWidget() {
         snapshot: WidgetDisplaySnapshot,
         avatarBitmap: Bitmap?,
         palette: BotanicalGlancePalette,
-        openHomeIntent: Intent,
+        primaryIntent: Intent,
         openMomentIntent: Intent,
     ) {
         val tier = WidgetResponsiveLayout.resolveDualCityTier(LocalSize.current)
         val isWide = tier == WidgetLayoutTier.EXPANDED
+        val themeMode = BotanicalGlanceThemeResolver.parseThemeMode(snapshot.themeModeName)
+        val userTime = snapshot.formattedUserTime()
+        val companionTime = snapshot.companionLocalTime.ifBlank { userTime }
+
+        val userSky = DualCitySkyResolver.resolveSkyMood(
+            condition = snapshot.userWeatherCondition,
+            label = snapshot.userWeatherLabel,
+            isNight = snapshot.userIsNight,
+            localTimeHhMm = userTime,
+            weatherCode = snapshot.userWeatherCode,
+        )
+        val companionSky = DualCitySkyResolver.resolveSkyMood(
+            condition = snapshot.companionWeatherCondition,
+            label = snapshot.companionWeatherLabel,
+            isNight = snapshot.companionIsNight,
+            localTimeHhMm = companionTime,
+            weatherCode = snapshot.companionWeatherCode,
+        )
 
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(palette.bgColor)
                 .cornerRadius(24.dp)
-                .clickable(actionStartActivity(openHomeIntent))
-                .padding(14.dp),
+                .clickable(actionStartActivity(primaryIntent))
+                .padding(12.dp),
         ) {
+            // Row 1: Partner Avatar + Name/Badge + Silent Refresh + Primary Action
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -101,18 +122,18 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                     moodEmoji = snapshot.moodEmoji,
                     roleName = snapshot.roleName,
                     palette = palette,
-                    sizeDp = 38.dp,
+                    sizeDp = 34.dp,
                 )
 
-                Spacer(modifier = GlanceModifier.width(10.dp))
+                Spacer(modifier = GlanceModifier.width(8.dp))
 
                 Column(modifier = GlanceModifier.defaultWeight()) {
-                    val headerText = listOf(
-                        "${snapshot.moodEmoji} ${snapshot.roleName}",
-                        snapshot.companionCity,
-                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    val badgeSummary = listOfNotNull(
+                        if (snapshot.mapEnabled) snapshot.formattedDistanceBadge() else snapshot.formattedAnniversaryBadge(),
+                        snapshot.formattedTempDeltaBadge(),
+                    ).joinToString(" · ").ifBlank { snapshot.moodLabel }
                     Text(
-                        text = headerText,
+                        text = "${snapshot.moodEmoji} ${snapshot.roleName}",
                         style = TextStyle(
                             color = palette.primaryInk,
                             fontSize = 14.sp,
@@ -120,15 +141,13 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                         ),
                         maxLines = 1,
                     )
-                    Spacer(modifier = GlanceModifier.height(2.dp))
-                    val companionInfo = listOf(
-                        snapshot.companionLocalTime,
-                        snapshot.companionWeatherLabel,
-                        snapshot.formattedCompanionTemp(),
-                    ).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "此刻轻声陪伴中" }
                     Text(
-                        text = companionInfo,
-                        style = TextStyle(color = palette.secondaryInk, fontSize = 12.sp),
+                        text = badgeSummary,
+                        style = TextStyle(
+                            color = palette.accentInk,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
                         maxLines = 1,
                     )
                 }
@@ -140,11 +159,11 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                         .background(palette.pillBg)
                         .cornerRadius(12.dp)
                         .clickable(actionRunCallback<RefreshCompanionWidgetAction>())
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = if (isWide) "↻ 刷新" else "↻",
+                        text = "↻",
                         style = TextStyle(
                             color = palette.accentInk,
                             fontSize = 12.sp,
@@ -156,16 +175,18 @@ class CompanionDualCityWidget : GlanceAppWidget() {
 
                 Spacer(modifier = GlanceModifier.width(6.dp))
 
+                val ctaLabel = if (snapshot.mapEnabled) "地图" else "此刻"
+                val ctaIntent = if (snapshot.mapEnabled) primaryIntent else openMomentIntent
                 Column(
                     modifier = GlanceModifier
                         .background(palette.accentBg)
                         .cornerRadius(14.dp)
-                        .clickable(actionStartActivity(openMomentIntent))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .clickable(actionStartActivity(ctaIntent))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "分享此刻",
+                        text = ctaLabel,
                         style = TextStyle(
                             color = palette.accentOnBg,
                             fontSize = 12.sp,
@@ -176,63 +197,113 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                 }
             }
 
-            Spacer(modifier = GlanceModifier.height(10.dp))
+            Spacer(modifier = GlanceModifier.height(8.dp))
 
+            // Row 2: Dual-City Atmospheric Sky Split Tiles (User Sky | Companion Sky)
             Row(
-                modifier = GlanceModifier
-                    .fillMaxWidth()
-                    .background(palette.cardColor)
-                    .cornerRadius(14.dp)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = GlanceModifier.defaultWeight()) {
-                    val primaryLine = if (snapshot.mapEnabled && snapshot.userCity.isNotBlank()) {
-                        "你 · ${snapshot.userCity} ${snapshot.formattedUserTime()}"
-                    } else {
-                        "此刻时光 · ${snapshot.formattedUserTime()}"
-                    }
+                // Left Tile: User's Sky & Local Clock
+                Column(
+                    modifier = GlanceModifier
+                        .defaultWeight()
+                        .background(userSky.toSurfaceProvider(themeMode))
+                        .cornerRadius(14.dp)
+                        .clickable(actionStartActivity(primaryIntent))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    val userCityLabel = snapshot.userCity.ifBlank { "你这边" }
                     Text(
-                        text = primaryLine,
+                        text = "${userSky.glyph} 你 · $userCityLabel",
                         style = TextStyle(
-                            color = palette.primaryInk,
+                            color = userSky.toInkProvider(themeMode),
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.Bold,
                         ),
                         maxLines = 1,
                     )
+                    val userMeta = listOf(
+                        userTime,
+                        snapshot.userWeatherLabel.ifBlank { userSky.label },
+                        snapshot.formattedUserTemp(),
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
                     Text(
-                        text = snapshot.todayLifeMoment.ifBlank { snapshot.roomAndActivity },
-                        style = TextStyle(color = palette.secondaryInk, fontSize = 12.sp),
+                        text = userMeta,
+                        style = TextStyle(
+                            color = userSky.toInkProvider(themeMode),
+                            fontSize = 12.sp,
+                        ),
                         maxLines = 1,
                     )
                 }
 
                 Spacer(modifier = GlanceModifier.width(8.dp))
 
-                val rightBadge = when {
-                    !snapshot.mapEnabled -> snapshot.formattedAnniversaryBadge() ?: snapshot.moodLabel
-                    snapshot.formattedDistanceKm() != null -> "相距 ${snapshot.formattedDistanceKm()}"
-                    else -> snapshot.formattedAnniversaryBadge() ?: snapshot.moodLabel
+                // Right Tile: Companion's Sky & Weather
+                Column(
+                    modifier = GlanceModifier
+                        .defaultWeight()
+                        .background(companionSky.toSurfaceProvider(themeMode))
+                        .cornerRadius(14.dp)
+                        .clickable(actionStartActivity(primaryIntent))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    val compCityLabel = snapshot.companionCity.ifBlank { snapshot.roleName }
+                    Text(
+                        text = "${companionSky.glyph} $compCityLabel",
+                        style = TextStyle(
+                            color = companionSky.toInkProvider(themeMode),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        maxLines = 1,
+                    )
+                    val compMeta = listOf(
+                        companionTime,
+                        snapshot.companionWeatherLabel.ifBlank { companionSky.label },
+                        snapshot.formattedCompanionTemp(),
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    Text(
+                        text = compMeta,
+                        style = TextStyle(
+                            color = companionSky.toInkProvider(themeMode),
+                            fontSize = 12.sp,
+                        ),
+                        maxLines = 1,
+                    )
                 }
-                Text(
-                    text = rightBadge,
-                    style = TextStyle(
-                        color = palette.accentInk,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    maxLines = 1,
-                )
             }
 
-            if (isWide && snapshot.shortQuote.isNotBlank()) {
+            if (isWide) {
                 Spacer(modifier = GlanceModifier.height(6.dp))
-                Text(
-                    text = "“${snapshot.shortQuote}”",
-                    style = TextStyle(color = palette.secondaryInk, fontSize = 12.sp),
-                    maxLines = 1,
-                )
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val statusLine = snapshot.todayLifeMoment
+                        .ifBlank { snapshot.roomAndActivity }
+                        .ifBlank { snapshot.shortQuote }
+                    Text(
+                        text = statusLine,
+                        style = TextStyle(color = palette.secondaryInk, fontSize = 12.sp),
+                        maxLines = 1,
+                        modifier = GlanceModifier.defaultWeight(),
+                    )
+                    if (snapshot.mapEnabled) {
+                        Spacer(modifier = GlanceModifier.width(6.dp))
+                        Text(
+                            text = "分享此刻",
+                            style = TextStyle(
+                                color = palette.accentInk,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            maxLines = 1,
+                            modifier = GlanceModifier.clickable(actionStartActivity(openMomentIntent)),
+                        )
+                    }
+                }
             }
         }
     }

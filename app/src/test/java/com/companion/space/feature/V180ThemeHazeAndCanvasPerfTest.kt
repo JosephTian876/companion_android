@@ -18,6 +18,7 @@ import com.companion.space.ui.theme.AvatarDynamicThemeEngine
 import com.companion.space.ui.theme.BotanicalGlassPolicy
 import com.companion.space.ui.theme.BotanicalPalette
 import com.companion.space.ui.theme.classifyAtmosphereWeather
+import com.companion.space.ui.theme.classifyAtmosphereWeatherCode
 import com.companion.space.ui.theme.classifyAtmosphereWeatherCondition
 import com.companion.space.ui.theme.resolveSystemBarAppearance
 import com.companion.space.ui.theme.shouldAnimateAtmosphere
@@ -124,37 +125,40 @@ class V180ThemeHazeAndCanvasPerfTest {
 
     @Test
     fun botanicalAtmosphereCanvas_mapsAllChineseAndEnglishWeatherTerms_andPausesOfflineOrReducedMotion() {
-        // Required Chinese weather terms
-        assertEquals(AtmosphereWeatherKind.RAIN, classifyAtmosphereWeatherCondition("小雨"))
-        assertEquals(AtmosphereWeatherKind.HEAVY_RAIN_STORM, classifyAtmosphereWeatherCondition("大雨"))
-        assertEquals(AtmosphereWeatherKind.HEAVY_RAIN_STORM, classifyAtmosphereWeatherCondition("暴雨"))
-        assertEquals(AtmosphereWeatherKind.RAIN, classifyAtmosphereWeatherCondition("阵雨"))
-        assertEquals(AtmosphereWeatherKind.HEAVY_RAIN_STORM, classifyAtmosphereWeatherCondition("雷阵雨"))
-        assertEquals(AtmosphereWeatherKind.SNOW, classifyAtmosphereWeatherCondition("雪"))
-        assertEquals(AtmosphereWeatherKind.SNOW, classifyAtmosphereWeatherCondition("小雪"))
-        assertEquals(AtmosphereWeatherKind.SNOW, classifyAtmosphereWeatherCondition("雨夹雪"))
-        assertEquals(AtmosphereWeatherKind.CLOUDY_OVERCAST, classifyAtmosphereWeatherCondition("阴"))
-        assertEquals(AtmosphereWeatherKind.CLOUDY_OVERCAST, classifyAtmosphereWeatherCondition("多云"))
-        assertEquals(AtmosphereWeatherKind.CLEAR_SUNNY, classifyAtmosphereWeatherCondition("晴"))
-        assertEquals(AtmosphereWeatherKind.FOG_HAZE, classifyAtmosphereWeatherCondition("雾"))
-        assertEquals(AtmosphereWeatherKind.FOG_HAZE, classifyAtmosphereWeatherCondition("霾"))
-        assertEquals(AtmosphereWeatherKind.FOG_HAZE, classifyAtmosphereWeatherCondition("雾霾"))
+        // Authoritative WMO weather_code (0–99) mapping — takes precedence over arbitrary localized prose!
+        assertEquals(AtmosphereWeatherKind.CLEAR_SUNNY, classifyAtmosphereWeatherCode(0))
+        assertEquals(AtmosphereWeatherKind.CLEAR_SUNNY, classifyAtmosphereWeatherCode(1))
+        assertEquals(AtmosphereWeatherKind.CLOUDY_OVERCAST, classifyAtmosphereWeatherCode(2))
+        assertEquals(AtmosphereWeatherKind.CLOUDY_OVERCAST, classifyAtmosphereWeatherCode(3))
+        assertEquals(AtmosphereWeatherKind.FOG_HAZE, classifyAtmosphereWeatherCode(45))
+        assertEquals(AtmosphereWeatherKind.FOG_HAZE, classifyAtmosphereWeatherCode(48))
+        assertEquals(AtmosphereWeatherKind.RAIN, classifyAtmosphereWeatherCode(51))
+        assertEquals(AtmosphereWeatherKind.RAIN, classifyAtmosphereWeatherCode(61))
+        assertEquals(AtmosphereWeatherKind.RAIN, classifyAtmosphereWeatherCode(80))
+        assertEquals(AtmosphereWeatherKind.HEAVY_RAIN_STORM, classifyAtmosphereWeatherCode(65))
+        assertEquals(AtmosphereWeatherKind.HEAVY_RAIN_STORM, classifyAtmosphereWeatherCode(95))
+        assertEquals(AtmosphereWeatherKind.SNOW, classifyAtmosphereWeatherCode(71))
+        assertEquals(AtmosphereWeatherKind.SNOW, classifyAtmosphereWeatherCode(85))
 
-        // Localized label fallback when condition is generic "clear" or blank
+        // Adversarial check: WMO code 0 ("clear") with misleading Chinese label "今日无雪" MUST stay CLEAR_SUNNY!
+        assertEquals(
+            AtmosphereWeatherKind.CLEAR_SUNNY,
+            classifyAtmosphereWeather(CompanionWeather(condition = "clear", label = "今日无雪", weatherCode = 0)),
+        )
         assertEquals(
             AtmosphereWeatherKind.RAIN,
-            classifyAtmosphereWeather(CompanionWeather(condition = "clear", label = "小雨")),
+            classifyAtmosphereWeather(CompanionWeather(condition = "clear", label = "小雨", weatherCode = 61)),
         )
         assertEquals(
             AtmosphereWeatherKind.SNOW,
-            classifyAtmosphereWeather(CompanionWeather(condition = "", label = "小雪")),
+            classifyAtmosphereWeather(CompanionWeather(condition = "", label = "小雪", weatherCode = 73)),
         )
         assertEquals(
             AtmosphereWeatherKind.FOG_HAZE,
-            classifyAtmosphereWeather(CompanionWeather(condition = "clear", label = "轻度霾")),
+            classifyAtmosphereWeather(CompanionWeather(condition = "clear", label = "轻度霾", weatherCode = 45)),
         )
 
-        // English compatibility
+        // Legacy backend canonical ASCII condition/icon fallback compatibility
         assertEquals(AtmosphereWeatherKind.RAIN, classifyAtmosphereWeatherCondition("light drizzle"))
         assertEquals(AtmosphereWeatherKind.HEAVY_RAIN_STORM, classifyAtmosphereWeatherCondition("thunderstorm"))
         assertEquals(AtmosphereWeatherKind.SNOW, classifyAtmosphereWeatherCondition("sleet"))

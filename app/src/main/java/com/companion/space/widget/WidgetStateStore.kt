@@ -36,9 +36,17 @@ data class WidgetDisplaySnapshot(
     val companionCity: String = "",
     val companionLocalTime: String = "",
     val companionWeatherLabel: String = "",
+    val companionWeatherCondition: String = "",
+    val companionWeatherCode: Int? = null,
+    val companionIsNight: Boolean = false,
     val companionTempC: Double? = null,
     val roomAndActivity: String = "正在等你来聊聊",
     val userCity: String = "当前位置",
+    val userWeatherLabel: String = "",
+    val userWeatherCondition: String = "",
+    val userWeatherCode: Int? = null,
+    val userTempC: Double? = null,
+    val userIsNight: Boolean = false,
     val distanceKm: Double? = null,
     val todaySteps: Int? = null,
     val stepsDateIso: String = "",
@@ -69,12 +77,26 @@ data class WidgetDisplaySnapshot(
     fun formattedCompanionTemp(): String =
         companionTempC?.let { "${it.toInt()}°C" } ?: ""
 
+    fun formattedUserTemp(): String =
+        userTempC?.let { "${it.toInt()}°C" } ?: ""
+
     fun formattedDistanceKm(): String? = distanceKm?.let { km ->
         if (km >= 100.0 || kotlin.math.abs(km - kotlin.math.round(km)) < 0.05) {
             "${kotlin.math.round(km).toLong()} km"
         } else {
             String.format(java.util.Locale.US, "%.1f km", km)
         }
+    }
+
+    fun formattedDistanceBadge(): String? = distanceKm?.let { km ->
+        if (km < 35.0) "同城共处" else "相距 ${formattedDistanceKm()}"
+    }
+
+    fun formattedTempDeltaBadge(): String? {
+        val cTemp = companionTempC ?: return null
+        val uTemp = userTempC ?: return null
+        val diff = kotlin.math.abs(cTemp - uTemp).toInt()
+        return if (diff >= 3) "温差 ${diff}°C" else null
     }
 
     fun formattedAnniversaryBadge(): String? {
@@ -335,6 +357,9 @@ object WidgetStateStore {
             companionCity = presence.localCity.ifBlank { current.companionCity },
             companionLocalTime = presence.localTimeDisplay.ifBlank { current.companionLocalTime },
             companionWeatherLabel = presence.weather.label.ifBlank { current.companionWeatherLabel },
+            companionWeatherCondition = presence.weather.condition.ifBlank { current.companionWeatherCondition },
+            companionWeatherCode = presence.weather.weatherCode ?: current.companionWeatherCode,
+            companionIsNight = presence.weather.isNight,
             companionTempC = presence.weather.temperatureC ?: current.companionTempC,
             roomAndActivity = listOf(presence.room, presence.activity)
                 .filter { it.isNotBlank() }

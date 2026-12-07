@@ -107,31 +107,45 @@ enum class CompanionNavTab(
             else -> GOLDEN_FOUR_TABS
         }
 
+        fun isTabVisible(
+            tab: CompanionNavTab,
+            effectiveMapEnabled: Boolean,
+            effectiveGamesEnabled: Boolean = true,
+        ): Boolean = tab in visibleTabs(effectiveMapEnabled, effectiveGamesEnabled)
+
         fun resolveSelectedTab(
             currentRoute: String?,
             effectiveMapEnabled: Boolean,
             effectiveGamesEnabled: Boolean = true,
         ): CompanionNavTab {
             val visible = visibleTabs(effectiveMapEnabled, effectiveGamesEnabled)
-            if (currentRoute == MainTab.GAMES.route && (!effectiveMapEnabled || !effectiveGamesEnabled)) {
+            if (currentRoute == MainTab.GAMES.route && GAMES !in visible) {
                 return TOGETHER
             }
             return visible.firstOrNull { it.route == currentRoute } ?: HOME
         }
 
         /**
-         * Returns a safe fallback route when the user is on a route hidden by the current mode
-         * (e.g., sitting on `tab_map` when map mode switches OFF, or `tab_games` when games switch OFF).
+         * Single-source-of-truth route guard backed directly by [visibleTabs]:
+         * returns a safe fallback route whenever [currentRoute] is a primary tab route that is
+         * currently hidden in the active `(effectiveMapEnabled, effectiveGamesEnabled)` layout
+         * (including `tab_games` when `map=false, games=true`, preventing unhighlighted ghost tabs!).
          */
         fun resolveGuardRedirectRoute(
             currentRoute: String?,
             effectiveMapEnabled: Boolean,
             effectiveGamesEnabled: Boolean = true,
-        ): String? = when {
-            !effectiveMapEnabled && currentRoute == MainTab.MAP.route -> MainTab.HOME.route
-            !effectiveGamesEnabled && currentRoute == MainTab.GAMES.route -> MainTab.TOGETHER.route
-            effectiveMapEnabled && currentRoute == AppDestination.MOMENTS_TAB -> MainTab.HOME.route
-            else -> null
+        ): String? {
+            if (currentRoute.isNullOrBlank()) return null
+            val visibleRoutes = visibleTabs(effectiveMapEnabled, effectiveGamesEnabled)
+                .mapTo(hashSetOf()) { it.route }
+            if (currentRoute in visibleRoutes) return null
+            return when (currentRoute) {
+                MainTab.MAP.route -> MainTab.HOME.route
+                MainTab.GAMES.route -> MainTab.TOGETHER.route
+                AppDestination.MOMENTS_TAB -> MainTab.HOME.route
+                else -> null
+            }
         }
     }
 }

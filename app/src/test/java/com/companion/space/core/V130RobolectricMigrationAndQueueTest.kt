@@ -171,6 +171,7 @@ class V130RobolectricMigrationAndQueueTest {
                         )
                         """.trimIndent(),
                     )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_books_updated_at_ms` ON `local_books` (`updated_at_ms`)")
                     db.execSQL(
                         """
                         CREATE TABLE IF NOT EXISTS `moment_history` (

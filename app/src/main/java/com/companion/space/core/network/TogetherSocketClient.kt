@@ -146,7 +146,10 @@ class TogetherSocketClient @Inject constructor(
     private val hostValidator: IoHostValidator,
 ) {
 
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Sequential single-lane IO dispatcher guarantees strict FIFO WebSocket wire frame order
+    // (e.g. `ready` always persists `resume_token` before an immediately following `audio` frame).
+    private val inboundDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val ioScope = CoroutineScope(SupervisorJob() + inboundDispatcher)
 
     private val _frames = MutableSharedFlow<TogetherSocketFrame>(extraBufferCapacity = 64)
     val frames: SharedFlow<TogetherSocketFrame> = _frames.asSharedFlow()
@@ -556,8 +559,9 @@ class TogetherSocketClient @Inject constructor(
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (this@TogetherSocketClient.webSocket !== webSocket) return
-            // Decode JSON & any Base64 audio strictly on Dispatchers.IO.
+            // Decode JSON & any Base64 audio strictly on Dispatchers.IO in FIFO wire order.
             ioScope.launch {
+                if (this@TogetherSocketClient.webSocket !== webSocket) return@launch
                 decodeTextFrameOnIo(text)
             }
         }
@@ -565,6 +569,7 @@ class TogetherSocketClient @Inject constructor(
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
             if (this@TogetherSocketClient.webSocket !== webSocket) return
             ioScope.launch {
+                if (this@TogetherSocketClient.webSocket !== webSocket) return@launch
                 _frames.emit(
                     TogetherSocketFrame.AudioChunk(
                         bytes = bytes.toByteArray(),

@@ -1,10 +1,12 @@
 package com.companion.space.feature.map
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -75,6 +77,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -264,15 +267,23 @@ fun MapStageScreen(
     }
 
     // Bind native JS bridge callbacks while MapStageScreen is active (including 1:1 onViewChanged,
-    // co-build room updates, and native file chooser for 3D room photo / .glb / .vox uploads)
+    // co-build room updates, and native file chooser for 3D room photo / .glb / .vox uploads).
+    // Uses rememberUpdatedState + live permission check so granting permission never invokes a
+    // stale closure, and unbinds ALL Activity-scoped callbacks in onDispose to prevent ViewModel leaks.
+    val latestHasLocationPermission by rememberUpdatedState(state.hasLocationPermission)
+    val latestRequestLocationPermission by rememberUpdatedState(::requestLocationPermission)
+    val latestWebFileChooserLauncher by rememberUpdatedState(webFileChooserLauncher)
     DisposableEffect(retainedWebHost, viewModel) {
         retainedWebHost?.bindScreenCallbacks(
             onOpenNativeSubView = viewModel::handleBridgeSubViewRequest,
             onRequestLocationSync = {
-                if (state.hasLocationPermission) {
+                val liveGranted = latestHasLocationPermission ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                if (liveGranted) {
                     viewModel.uploadLocationNow()
                 } else {
-                    requestLocationPermission()
+                    latestRequestLocationPermission()
                 }
             },
             onFeedback = viewModel::showActionFeedback,
@@ -292,7 +303,7 @@ fun MapStageScreen(
                         false
                     } else {
                         runCatching {
-                            webFileChooserLauncher.launch(intent)
+                            latestWebFileChooserLauncher.launch(intent)
                             true
                         }.getOrElse {
                             pendingFilePathCallback = null
@@ -306,7 +317,7 @@ fun MapStageScreen(
             onRecoverAuthOnIo = viewModel::recoverMapAuthOn401,
         )
         onDispose {
-            retainedWebHost?.clearFileChooserHandler()
+            retainedWebHost?.unbindScreenCallbacks()
             runCatching { pendingFilePathCallback?.onReceiveValue(null) }
             pendingFilePathCallback = null
         }

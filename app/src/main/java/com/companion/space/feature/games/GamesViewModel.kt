@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -690,6 +691,16 @@ class GamesViewModel private constructor(
             "电脑端尚未启用小游戏服务，或创建「$gameTitle」房间失败，请检查电脑端陪伴插件状态后重试"
         }
     }
+
+    override fun onCleared() {
+        createRoomJob?.cancel()
+        elapsedTickerJob?.cancel()
+        rematchJob?.cancel()
+        cleanupScope.cancel()
+        super.onCleared()
+    }
+
+    internal fun isCleanupScopeActiveForTest(): Boolean = cleanupScope.isActive
 
     companion object {
         /** Aligned with GatewayApiClient.LONG_REQUEST_READ_TIMEOUT_SEC (90s) and 60s tunnel cold-start. */

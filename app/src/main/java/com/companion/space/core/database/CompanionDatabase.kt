@@ -122,6 +122,9 @@ abstract class CompanionDatabase : RoomDatabase() {
                 db.execSQL(
                     "UPDATE location_trail SET first_recorded_at_ms = recorded_at_ms WHERE first_recorded_at_ms = 0",
                 )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_local_books_updated_at_ms` ON `local_books` (`updated_at_ms`)",
+                )
                 // Normalize legacy GCJ-02 / BD-09 location_trail rows into canonical WGS-84
                 val cursor = db.query(
                     "SELECT id, latitude, longitude, coord_system FROM location_trail WHERE LOWER(coord_system) IN ('gcj02', 'gcj-02', 'bd09', 'bd-09', 'bd09ll')",

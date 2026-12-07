@@ -441,6 +441,22 @@ class CompanionRepositoryImpl @Inject constructor(
         return res
     }
 
+    override suspend fun refreshWidgetDualCitySnapshot(): Boolean {
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) return false
+        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) return false
+        val res = withAutoAuthRetry(baseUrl) { token ->
+            apiClient.fetchMapScene(baseUrl, token, lite = true)
+        }
+        if (res is GatewayResult.Success) {
+            val enriched = enrichPresenceWithMapScene(_presence.value, res.data)
+            _presence.value = enriched
+            WidgetStateStore.updateFromPresence(context, enriched)
+            return true
+        }
+        return false
+    }
+
     override suspend fun sendSceneChat(message: String): GatewayResult<String> {
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接网关")
@@ -486,10 +502,10 @@ class CompanionRepositoryImpl @Inject constructor(
                 res.data
             }
             _mapSceneState.value = merged
-            val enriched = enrichPresenceWithMapScene(_presence.value, merged)
-            if (enriched != _presence.value) {
-                _presence.value = enriched
-                WidgetStateStore.updateFromPresence(context, enriched)
+            val resolved = enrichPresenceWithMapScene(_presence.value, merged)
+            if (resolved != _presence.value) {
+                _presence.value = resolved
+                WidgetStateStore.updateFromPresence(context, resolved)
             }
             return GatewayResult.Success(merged)
         }
@@ -501,16 +517,12 @@ class CompanionRepositoryImpl @Inject constructor(
         scene: MapSceneState?,
     ): CompanionPresence {
         if (scene == null) return raw
-        val resolvedWeather = if (raw.weather.label.isBlank() && scene.weatherLabel.isNotBlank()) {
-            raw.weather.copy(
-                label = scene.weatherLabel,
-                temperatureC = raw.weather.temperatureC ?: scene.weatherTempC,
-            )
-        } else if (raw.weather.temperatureC == null && scene.weatherTempC != null) {
-            raw.weather.copy(temperatureC = scene.weatherTempC)
-        } else {
-            raw.weather
-        }
+        val resolvedWeather = raw.weather.copy(
+            label = raw.weather.label.ifBlank { scene.weatherLabel },
+            temperatureC = raw.weather.temperatureC ?: scene.weatherTempC,
+            weatherCode = raw.weather.weatherCode ?: scene.weatherCode,
+            adverseLevel = raw.weather.adverseLevel ?: scene.weatherAdverseLevel,
+        )
         val resolvedWorldMode = raw.worldMode.ifBlank { scene.worldMode }
         return raw.copy(
             localCity = raw.localCity.ifBlank { scene.city },

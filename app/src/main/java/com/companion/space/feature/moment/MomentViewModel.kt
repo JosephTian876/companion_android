@@ -54,17 +54,24 @@ enum class MomentCaptureMode {
  * does not expose `POST /moment`, allowing seamless local fallback into the Moments Notebook.
  */
 object MomentFallbackPolicy {
+    private val UNSUPPORTED_ERROR_CODES = setOf(
+        "moment_unsupported",
+        "endpoint_not_found",
+        "feature_unsupported",
+        "upgrade_required",
+        "v2_required",
+        "not_implemented",
+        "route_not_found",
+    )
+
+    /**
+     * Authoritative machine-readable check (`httpCode` + `errorCode`, zero Chinese prose guessing)
+     * detecting when a paired legacy server does not expose `POST /moment`.
+     */
     fun isServerMomentUnsupported(error: GatewayResult.Error): Boolean {
-        val code = error.httpCode
-        if (code == 404 || code == 405 || code == 501) return true
-        val msg = error.message.lowercase()
-        return msg.contains("404") ||
-            msg.contains("not found") ||
-            msg.contains("unsupported") ||
-            msg.contains("不支持") ||
-            msg.contains("请升级") ||
-            msg.contains("升级 v2") ||
-            msg.contains("v2")
+        if (error.httpCode in setOf(404, 405, 501)) return true
+        val errCode = error.errorCode.trim().lowercase()
+        return errCode in UNSUPPORTED_ERROR_CODES
     }
 
     fun resolveEffectivePinToMap(

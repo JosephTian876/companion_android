@@ -1,5 +1,6 @@
 package com.companion.space.core.activity
 
+import android.content.pm.ApplicationInfo
 import java.util.Locale
 
 data class ClassifiedAppActivity(
@@ -15,12 +16,16 @@ data class ClassifiedAppActivity(
 }
 
 /**
- * Classifies foreground Android apps into safe high-level categories.
+ * Classifies foreground Android apps into safe high-level categories, prioritizing OS-native
+ * Android 8+ [ApplicationInfo.category] metadata (`CATEGORY_GAME`, `CATEGORY_AUDIO`,
+ * `CATEGORY_VIDEO`, `CATEGORY_MAPS`, `CATEGORY_PRODUCTIVITY`, `CATEGORY_NEWS`, `CATEGORY_SOCIAL`)
+ * while enforcing A-class privacy redaction boundaries.
  *
  * CRITICAL ORDERING INVARIANT:
  * Music allowlist (`com.tencent.qqmusic`, `qqmusic`, NetEase, Spotify, Apple Music, etc.)
- * is ALWAYS evaluated BEFORE private markers (`"qq"`, `"wechat"`, `"bank"`, etc.) so
- * QQ音乐 is NEVER falsely redacted as a private chat app!
+ * is ALWAYS evaluated BEFORE private markers (`mobileqq`, `wechat`, `bank`, segment-bounded `qq`)
+ * so QQ音乐 is NEVER falsely redacted, and unrelated packages containing `"qq"` inside another word
+ * (e.g., `com.example.qqbar`) are NEVER falsely flagged.
  */
 object AppActivityClassifier {
 
@@ -35,10 +40,6 @@ object AppActivityClassifier {
         KnownAppRule("com.netease.cloudmusic", "网易云音乐", "music"),
         KnownAppRule("com.spotify.music", "Spotify", "music"),
         KnownAppRule("com.apple.android.music", "Apple Music", "music"),
-        KnownAppRule("com.kugou.android", "酷狗音乐", "music"),
-        KnownAppRule("cn.kuwo.player", "酷我音乐", "music"),
-        KnownAppRule("com.luna.music", "汽水音乐", "music"),
-        KnownAppRule("com.google.android.apps.youtube.music", "YouTube Music", "music"),
         KnownAppRule("app.podcast.cosmos", "小宇宙", "music"),
     )
 
@@ -53,58 +54,29 @@ object AppActivityClassifier {
         "podcast.cosmos",
     )
 
-    private val EXPLICIT_APP_RULES = listOf(
-        // Video & Streaming
+    // Minimal brand-label & travel-category overrides (Android lacks ApplicationInfo.CATEGORY_TRAVEL;
+    // general games/video/audio/maps/work/news/social apps are classified automatically via OS metadata).
+    private val MINIMAL_BRAND_AND_TRAVEL_OVERRIDES = listOf(
         KnownAppRule("tv.danmaku.bili", "B站", "video"),
-        KnownAppRule("com.bilibili.app.in", "B站", "video"),
-        KnownAppRule("com.google.android.youtube", "YouTube", "video"),
-        KnownAppRule("com.ss.android.ugc.aweme", "抖音", "video"),
-        KnownAppRule("com.qiyi.video", "爱奇艺", "video"),
-        KnownAppRule("com.tencent.qqlive", "腾讯视频", "video"),
-        KnownAppRule("com.youku.phone", "优酷", "video"),
-        // Games & Gaming Communities
         KnownAppRule("com.hypergryph.arknights", "明日方舟", "game"),
-        KnownAppRule("com.yostaren.arknights", "明日方舟", "game"),
         KnownAppRule("com.max.xiaoheihe", "小黑盒", "game"),
-        KnownAppRule("com.mihoyo.yuanshen", "原神", "game"),
-        KnownAppRule("com.mihoyo.hkrpg", "崩坏：星穹铁道", "game"),
-        KnownAppRule("com.mihoyo.nap", "绝区零", "game"),
-        KnownAppRule("com.kurogame.mingchao", "鸣潮", "game"),
-        KnownAppRule("com.valvesoftware.android.steam.community", "Steam", "game"),
-        KnownAppRule("com.taptap", "TapTap", "game"),
-        // Work, AI & Study
         KnownAppRule("com.deepseek.chat", "DeepSeek", "work"),
-        KnownAppRule("com.openai.chatgpt", "ChatGPT", "work"),
-        KnownAppRule("com.github.android", "GitHub", "work"),
-        KnownAppRule("notion.id", "Notion", "work"),
-        KnownAppRule("cn.wps.moffice_eng", "WPS Office", "work"),
-        KnownAppRule("com.microsoft.office.word", "Word", "work"),
-        KnownAppRule("com.microsoft.office.excel", "Excel", "work"),
-        // Reading & Knowledge
-        KnownAppRule("com.tencent.weread", "微信读书", "reading"),
-        KnownAppRule("com.amazon.kindle", "Kindle", "reading"),
-        KnownAppRule("com.zhihu.android", "知乎", "reading"),
-        KnownAppRule("com.xingin.xhs", "小红书", "social"),
-        KnownAppRule("com.sina.weibo", "微博", "social"),
-        // Navigation (strictly package-category only, zero route/search content)
+        // Navigation
         KnownAppRule("com.autonavi.minimap", "高德地图", "navigation"),
         KnownAppRule("com.baidu.baidumap", "百度地图", "navigation"),
         KnownAppRule("com.google.android.apps.maps", "Google Maps", "navigation"),
         KnownAppRule("com.tencent.map", "腾讯地图", "navigation"),
-        KnownAppRule("com.waze", "Waze", "navigation"),
-        // Travel, Airline, Rail & Ride-hailing (strictly package-category only, zero ticket/booking content)
+        // Travel (rail, airline, ride-hailing, OTA — not represented in Android ApplicationInfo.category)
         KnownAppRule("com.umetrip.android.msky.app", "航旅纵横", "travel"),
         KnownAppRule("com.veryzhun.pro", "飞常准", "travel"),
         KnownAppRule("com.feeyo.vz.pro.shadow", "飞常准", "travel"),
         KnownAppRule("com.mobileticket", "铁路12306", "travel"),
         KnownAppRule("com.sdu.didi.psnger", "滴滴出行", "travel"),
         KnownAppRule("com.xiaojukeji.didi.global.customer", "滴滴出行", "travel"),
-        KnownAppRule("com.ubercab", "Uber", "travel"),
         KnownAppRule("ctrip.android.view", "携程旅行", "travel"),
-        KnownAppRule("com.qunar", "去哪儿旅行", "travel"),
-        KnownAppRule("com.taobao.trip", "飞猪旅行", "travel"),
     )
 
+    // A-class privacy hard boundary: banking, IM, SMS, password/2FA managers
     private val PRIVATE_EXACT_PACKAGES = setOf(
         "com.tencent.mm",
         "com.tencent.mobileqq",
@@ -146,19 +118,36 @@ object AppActivityClassifier {
         "keepass",
         "bitwarden",
         "keychain",
-        "qq",
     )
+
+    // Segment-bounded "qq" match (matches `com.tencent.qq` or `org.qq.chat`, NEVER `com.foo.qqbar`!)
+    private val PRIVATE_QQ_SEGMENT_REGEX = Regex("""(?:^|[._-])qq(?:$|[._-])""")
+
+    /**
+     * Maps Android 8+ [ApplicationInfo.category] integer constants to canonical Companion categories.
+     */
+    fun mapAndroidApplicationCategory(applicationCategory: Int): String? = when (applicationCategory) {
+        ApplicationInfo.CATEGORY_GAME -> "game"
+        ApplicationInfo.CATEGORY_AUDIO -> "music"
+        ApplicationInfo.CATEGORY_VIDEO -> "video"
+        ApplicationInfo.CATEGORY_MAPS -> "navigation"
+        ApplicationInfo.CATEGORY_PRODUCTIVITY -> "work"
+        ApplicationInfo.CATEGORY_NEWS -> "reading"
+        ApplicationInfo.CATEGORY_SOCIAL -> "social"
+        else -> null
+    }
 
     fun classify(
         packageName: String,
         rawAppLabel: String = "",
         privacyMode: Boolean = true,
+        applicationCategory: Int = ApplicationInfo.CATEGORY_UNDEFINED,
     ): ClassifiedAppActivity {
         val pkg = packageName.trim()
         val pkgLower = pkg.lowercase(Locale.ROOT)
         val fallbackLabel = rawAppLabel.trim().ifBlank { pkg }
 
-        // 1. ALWAYS check Music allowlist FIRST so qqmusic is NEVER caught by "qq" private marker!
+        // 1. ALWAYS check Music allowlist FIRST so qqmusic is NEVER caught by private markers!
         MUSIC_PACKAGE_RULES.firstOrNull { pkgLower == it.packageMatch || pkgLower.startsWith("${it.packageMatch}.") }
             ?.let { rule ->
                 return ClassifiedAppActivity(
@@ -183,22 +172,24 @@ object AppActivityClassifier {
             )
         }
 
-        // 2. Check explicit known public apps (B站, 明日方舟, DeepSeek, 小黑盒, 微信读书, etc.)
-        EXPLICIT_APP_RULES.firstOrNull { pkgLower == it.packageMatch || pkgLower.startsWith("${it.packageMatch}.") }
-            ?.let { rule ->
-                return ClassifiedAppActivity(
-                    appId = pkg,
-                    appLabel = rule.label,
-                    displayTitle = rule.label,
-                    category = rule.category,
-                    isPrivateRedacted = false,
-                    isMusicApp = false,
-                )
-            }
+        // 2. Check minimal explicit brand & travel overrides (for Chinese display labels & travel sub-category)
+        MINIMAL_BRAND_AND_TRAVEL_OVERRIDES.firstOrNull {
+            pkgLower == it.packageMatch || pkgLower.startsWith("${it.packageMatch}.")
+        }?.let { rule ->
+            return ClassifiedAppActivity(
+                appId = pkg,
+                appLabel = rule.label,
+                displayTitle = rule.label,
+                category = rule.category,
+                isPrivateRedacted = false,
+                isMusicApp = false,
+            )
+        }
 
-        // 3. Check private banking / IM / password manager packages & markers
+        // 3. A-class privacy hard boundary: banking / IM / password manager packages & bounded markers
         val isPrivateApp = PRIVATE_EXACT_PACKAGES.any { pkgLower == it || pkgLower.startsWith("$it.") } ||
-            PRIVATE_MARKERS.any { marker -> pkgLower.contains(marker) }
+            PRIVATE_MARKERS.any { marker -> pkgLower.contains(marker) } ||
+            PRIVATE_QQ_SEGMENT_REGEX.containsMatchIn(pkgLower)
 
         if (isPrivateApp) {
             return if (privacyMode) {
@@ -222,7 +213,20 @@ object AppActivityClassifier {
             }
         }
 
-        // 4. Generic safe fallback
+        // 4. OS-native Android 8+ ApplicationInfo.category (handles ALL arbitrary games/video/music/maps/work/news/social apps!)
+        val osCategory = mapAndroidApplicationCategory(applicationCategory)
+        if (osCategory != null) {
+            return ClassifiedAppActivity(
+                appId = pkg,
+                appLabel = fallbackLabel,
+                displayTitle = fallbackLabel,
+                category = osCategory,
+                isPrivateRedacted = false,
+                isMusicApp = osCategory == "music",
+            )
+        }
+
+        // 5. Generic safe fallback
         return ClassifiedAppActivity(
             appId = pkg,
             appLabel = fallbackLabel,

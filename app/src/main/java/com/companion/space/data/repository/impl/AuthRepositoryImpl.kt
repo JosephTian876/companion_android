@@ -27,6 +27,9 @@ import com.companion.space.data.repository.AuthRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,18 +40,50 @@ import kotlinx.coroutines.sync.withLock
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class AuthRepositoryImpl @Inject constructor(
+class AuthRepositoryImpl internal constructor(
     private val privacySettingsStore: PrivacySettingsStore,
     private val tokenVault: ResilientTokenVault,
     private val apiClient: GatewayApiClient,
     private val hostValidator: IoHostValidator,
     private val lanMdnsDiscovery: LanMdnsDiscovery,
     private val serverCapabilityCache: ServerCapabilityCache,
+    failoverConfig: FailoverConfig,
 ) : AuthRepository {
+
+    internal data class FailoverConfig(
+        val lanHeadStartDelayMs: Long = LAN_HEAD_START_DELAY_MS,
+        val failoverCoalesceWindowMs: Long = FAILOVER_COALESCE_WINDOW_MS,
+        val isLanEndpoint: (String) -> Boolean = PrivateNetworkPolicy::isLanDirectUrl,
+        val clockMs: () -> Long = System::currentTimeMillis,
+    )
+
+    private val lanHeadStartDelayMs: Long = failoverConfig.lanHeadStartDelayMs
+    private val failoverCoalesceWindowMs: Long = failoverConfig.failoverCoalesceWindowMs
+    private val isLanEndpoint: (String) -> Boolean = failoverConfig.isLanEndpoint
+    private val clockMs: () -> Long = failoverConfig.clockMs
+
+    @Inject
+    constructor(
+        privacySettingsStore: PrivacySettingsStore,
+        tokenVault: ResilientTokenVault,
+        apiClient: GatewayApiClient,
+        hostValidator: IoHostValidator,
+        lanMdnsDiscovery: LanMdnsDiscovery,
+        serverCapabilityCache: ServerCapabilityCache,
+    ) : this(
+        privacySettingsStore = privacySettingsStore,
+        tokenVault = tokenVault,
+        apiClient = apiClient,
+        hostValidator = hostValidator,
+        lanMdnsDiscovery = lanMdnsDiscovery,
+        serverCapabilityCache = serverCapabilityCache,
+        failoverConfig = FailoverConfig(),
+    )
 
     constructor(
         privacySettingsStore: PrivacySettingsStore,
@@ -67,6 +102,13 @@ class AuthRepositoryImpl @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshMutex = Mutex()
+    private val failoverMutex = Mutex()
+
+    @Volatile
+    private var lastFailoverSuccessAtMs: Long = 0L
+
+    @Volatile
+    private var lastFailoverWinner: String? = null
 
     private val _authState = MutableStateFlow(AuthState())
     override val authState: StateFlow<AuthState> = _authState.asStateFlow()
@@ -322,10 +364,10 @@ class AuthRepositoryImpl @Inject constructor(
                     statusMessage = "正在静默续期会话...",
                 )
 
-                val result = when {
+                suspend fun executeRecoveryCall(targetBaseUrl: String): GatewayResult<AuthSessionData> = when {
                     !tokens.refreshToken.isNullOrBlank() -> {
                         apiClient.refreshSession(
-                            baseUrl = baseUrl,
+                            baseUrl = targetBaseUrl,
                             request = RefreshTokenRequest(
                                 refreshToken = tokens.refreshToken,
                                 deviceId = deviceId,
@@ -336,7 +378,7 @@ class AuthRepositoryImpl @Inject constructor(
                     }
                     !tokens.pairingToken.isNullOrBlank() -> {
                         apiClient.pair(
-                            baseUrl = baseUrl,
+                            baseUrl = targetBaseUrl,
                             pairingToken = tokens.pairingToken,
                             request = PairRequest(
                                 deviceName = deviceName,
@@ -344,17 +386,32 @@ class AuthRepositoryImpl @Inject constructor(
                             ),
                         )
                     }
-                    else -> {
-                        _authState.value = _authState.value.copy(
-                            connectionState = ConnectionState.AUTH_EXPIRED,
-                            statusMessage = "登录已过期，请重新扫码配对",
-                        )
-                        return@withLock GatewayResult.Error("无可用续期凭证", httpCode = 401)
+                    else -> GatewayResult.Error("无可用续期凭证", httpCode = 401)
+                }
+
+                if (tokens.refreshToken.isNullOrBlank() && tokens.pairingToken.isNullOrBlank()) {
+                    _authState.value = _authState.value.copy(
+                        connectionState = ConnectionState.AUTH_EXPIRED,
+                        statusMessage = "登录已过期，请重新扫码配对",
+                    )
+                    return@withLock GatewayResult.Error("无可用续期凭证", httpCode = 401)
+                }
+
+                var activeBaseUrl = baseUrl
+                var result = executeRecoveryCall(activeBaseUrl)
+
+                // Linked endpoint failover: if refresh/pair hit a network transport failure
+                // (e.g. Wi-Fi -> 5G leaving a blackholed LAN IP), race healthy endpoints and retry ONCE!
+                if (result is GatewayResult.Error && result.httpCode == 0) {
+                    val switchedUrl = probeAndSwitchHealthyEndpointInternal(bypassCoalesce = true)
+                    if (!switchedUrl.isNullOrBlank() && !switchedUrl.equals(activeBaseUrl, ignoreCase = true)) {
+                        activeBaseUrl = switchedUrl
+                        result = executeRecoveryCall(activeBaseUrl)
                     }
                 }
 
                 return@withLock handleAuthSuccess(
-                    baseUrl = baseUrl,
+                    baseUrl = activeBaseUrl,
                     result = result,
                     fallbackDeviceId = deviceId,
                     deviceName = deviceName,
@@ -388,41 +445,89 @@ class AuthRepositoryImpl @Inject constructor(
         privacySettingsStore.currentSettings().gatewayBaseUrl.trim()
 
     /**
-     * Seamless multi-endpoint roaming (e.g. Tailscale <-> LAN Wi-Fi):
-     * probes primary + persisted fallback URLs via fast `/health` and promotes the first reachable
-     * endpoint to active `gatewayBaseUrl` without interrupting pairing tokens.
+     * Hedged Parallel Race multi-endpoint roaming (Wi-Fi LAN <-> Tailscale/5G WAN):
+     * - Serialized by [failoverMutex] with short coalescing so concurrent network-change observers
+     *   never race or rewrite DataStore multiple times.
+     * - Direct LAN endpoints start at `t = 0ms`; Tailscale/WAN endpoints start after a 150ms LAN
+     *   head-start window (`LAN_HEAD_START_DELAY_MS`). First 200 OK wins immediately and cancels
+     *   all remaining in-flight probes (eliminating 5s+ blackholed LAN hangs on Wi-Fi -> 5G switch).
      */
-    override suspend fun probeAndSwitchHealthyEndpoint(): String? {
+    override suspend fun probeAndSwitchHealthyEndpoint(): String? =
+        probeAndSwitchHealthyEndpointInternal(bypassCoalesce = false)
+
+    private suspend fun probeAndSwitchHealthyEndpointInternal(
+        bypassCoalesce: Boolean,
+    ): String? = failoverMutex.withLock {
         val settings = privacySettingsStore.currentSettings()
         val primary = PrivateNetworkPolicy.normalizeBaseUrl(settings.gatewayBaseUrl)
         val candidates = (listOf(primary) + settings.gatewayFallbackUrls)
             .map { PrivateNetworkPolicy.normalizeBaseUrl(it) }
             .filter { it.isNotBlank() }
             .distinct()
-        if (candidates.size <= 1) return primary.takeIf { it.isNotBlank() }
+        if (candidates.size <= 1) return@withLock primary.takeIf { it.isNotBlank() }
 
-        for (candidate in candidates) {
-            if (hostValidator.validateUrl(candidate).isFailure) continue
-            val probe = apiClient.fetchHealth(candidate, fastProbe = true)
-            if (probe is GatewayResult.Success) {
-                if (!candidate.equals(primary, ignoreCase = true)) {
-                    val remainingFallbacks = candidates.filterNot { it.equals(candidate, ignoreCase = true) }
-                    privacySettingsStore.update { current ->
-                        current.copy(
-                            gatewayBaseUrl = candidate,
-                            gatewayFallbackUrls = remainingFallbacks,
-                        )
-                    }
-                    _authState.value = _authState.value.copy(
-                        baseUrl = candidate,
-                        statusMessage = "已自动切换至更通畅的网络线路",
-                    )
-                }
-                serverCapabilityCache.setActiveServer(candidate)
-                return candidate
-            }
+        val nowMs = clockMs()
+        if (!bypassCoalesce &&
+            lastFailoverWinner != null &&
+            lastFailoverWinner.equals(primary, ignoreCase = true) &&
+            (nowMs - lastFailoverSuccessAtMs) in 0L until failoverCoalesceWindowMs
+        ) {
+            return@withLock lastFailoverWinner
         }
-        return null
+
+        val validCandidates = candidates.filter { hostValidator.validateUrl(it).isSuccess }
+        if (validCandidates.isEmpty()) return@withLock null
+
+        val winner: String? = coroutineScope {
+            val winnerChannel = Channel<String>(capacity = Channel.BUFFERED)
+            val remaining = AtomicInteger(validCandidates.size)
+            val hasLanTier = validCandidates.any(isLanEndpoint)
+            val jobs = validCandidates.map { candidate ->
+                launch {
+                    val isLan = isLanEndpoint(candidate)
+                    if (hasLanTier && !isLan && lanHeadStartDelayMs > 0L) {
+                        delay(lanHeadStartDelayMs)
+                    }
+                    val probe = runCatching { apiClient.fetchHealth(candidate, fastProbe = true) }.getOrNull()
+                    if (probe is GatewayResult.Success) {
+                        winnerChannel.trySend(candidate)
+                    }
+                    if (remaining.decrementAndGet() == 0) {
+                        winnerChannel.close()
+                    }
+                }
+            }
+            val firstWinner = runCatching { winnerChannel.receive() }.getOrNull()
+            jobs.forEach { it.cancel() }
+            winnerChannel.close()
+            firstWinner
+        }
+
+        if (winner == null) return@withLock null
+
+        if (!winner.equals(primary, ignoreCase = true)) {
+            val remainingFallbacks = candidates.filterNot { it.equals(winner, ignoreCase = true) }
+            privacySettingsStore.update { current ->
+                current.copy(
+                    gatewayBaseUrl = winner,
+                    gatewayFallbackUrls = remainingFallbacks,
+                )
+            }
+            _authState.value = _authState.value.copy(
+                baseUrl = winner,
+                statusMessage = "已自动切换至更通畅的网络线路",
+            )
+            apiClient.clearMapBundleCache(primary)
+        }
+        serverCapabilityCache.setActiveServer(winner)
+        lastFailoverWinner = winner
+        lastFailoverSuccessAtMs = clockMs()
+        winner
+    }
+
+    companion object {
+        const val LAN_HEAD_START_DELAY_MS = 150L
+        const val FAILOVER_COALESCE_WINDOW_MS = 1_500L
     }
 
     override suspend fun listPairedDevices(): GatewayResult<List<PairedDeviceInfo>> {

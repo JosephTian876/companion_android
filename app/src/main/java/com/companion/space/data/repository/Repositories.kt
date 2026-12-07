@@ -113,6 +113,7 @@ interface CompanionRepository {
 
     // Map / VN Stage helpers (via /map/* proxy)
     suspend fun fetchMapScene(): GatewayResult<MapSceneState>
+    suspend fun refreshWidgetDualCitySnapshot(): Boolean = false
     suspend fun sendSceneChat(message: String): GatewayResult<String>
     suspend fun triggerSceneAction(action: String): GatewayResult<MapSceneState>
     suspend fun triggerSceneAction(

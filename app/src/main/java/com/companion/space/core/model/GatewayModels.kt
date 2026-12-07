@@ -260,6 +260,8 @@ data class CompanionWeather(
     val icon: String = "clear",
     @SerialName("temperature_c") val temperatureC: Double? = null,
     @SerialName("is_night") val isNight: Boolean = false,
+    @SerialName("weather_code") val weatherCode: Int? = null,
+    @SerialName("adverse_level") val adverseLevel: Int? = null,
 )
 
 @Serializable
@@ -1651,6 +1653,8 @@ data class MapSceneState(
     val worldMode: String = "real_earth",
     val city: String = "",
     val weatherTempC: Double? = null,
+    val weatherCode: Int? = null,
+    val weatherAdverseLevel: Int? = null,
     val companionCoords: GeoPoint? = null,
     val distanceKm: Double? = null,
     val placeId: String = "",

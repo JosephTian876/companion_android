@@ -32,6 +32,9 @@ data class RawNotificationInput(
     val postTimeMs: Long = System.currentTimeMillis(),
     val category: String? = null,
     val channelId: String? = null,
+    val channelName: String? = null,
+    val templateName: String? = null,
+    val isMessagingStyle: Boolean = false,
     val title: String = "",
     val text: String = "",
     val bigText: String = "",
@@ -149,6 +152,11 @@ data class RawNotificationInput(
             val isOngoingFlag = sbn.isOngoing ||
                 ((notification?.flags ?: 0) and Notification.FLAG_ONGOING_EVENT) != 0
 
+            val templateName = readStringCapped(Notification.EXTRA_TEMPLATE)
+            val isMessagingStyleFlag = templateName?.contains("MessagingStyle", ignoreCase = true) == true ||
+                extras.containsKey(Notification.EXTRA_MESSAGES) ||
+                notification?.category == Notification.CATEGORY_MESSAGE
+
             return RawNotificationInput(
                 notificationKey = sbn.key.orEmpty().ifBlank { "${sbn.packageName}:${sbn.id}" },
                 packageName = sbn.packageName.orEmpty().trim(),
@@ -157,6 +165,8 @@ data class RawNotificationInput(
                 postTimeMs = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis(),
                 category = notification?.category,
                 channelId = runCatching { notification?.channelId }.getOrNull(),
+                templateName = templateName,
+                isMessagingStyle = isMessagingStyleFlag,
                 title = readCharSeq(Notification.EXTRA_TITLE),
                 text = readCharSeq(Notification.EXTRA_TEXT),
                 bigText = readCharSeq(Notification.EXTRA_BIG_TEXT),

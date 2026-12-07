@@ -1,5 +1,6 @@
 package com.companion.space.core.signals
 
+import android.app.Notification
 import com.companion.space.core.model.LifeSignalCategory
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.model.TripPlan
@@ -210,8 +211,15 @@ object LifeCardRuleRegistry {
         val text = extracted.combinedText
         if (text.isBlank() && !extracted.hasCustomRemoteViewsFallback) return null
 
-        // Resolve effective category (disambiguating multi-purpose apps like 高德地图/打车 & 美团外卖/单车)
-        val effectiveCategory = resolveEffectiveCategory(pkgLower, text, extracted.businessHint, settings)
+        // Resolve effective category prioritizing Android Notification standard metadata first
+        // (EXTRA_TEMPLATE / MessagingStyle / Notification.category / NotificationChannel) before heuristics
+        val effectiveCategory = resolveEffectiveCategory(
+            pkgLower = pkgLower,
+            input = input,
+            text = text,
+            businessHint = extracted.businessHint,
+            settings = settings,
+        )
 
         // When not custom-allowed, verify the disambiguated category is actually enabled
         if (!isCustomAllowed && effectiveCategory != null &&
@@ -293,13 +301,62 @@ object LifeCardRuleRegistry {
         )
     }
 
+    /**
+     * Resolves a category from Android standard notification metadata (`EXTRA_TEMPLATE` /
+     * `MessagingStyle` / `Notification.category` / `NotificationChannel`) prior to package/text heuristics.
+     */
+    internal fun classifyFromAndroidNotificationMetadata(input: RawNotificationInput): LifeSignalCategory? {
+        val cat = input.category?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val channelHint = "${input.channelId.orEmpty()} ${input.channelName.orEmpty()}".lowercase(Locale.ROOT)
+        val template = input.templateName.orEmpty()
+
+        if (input.isMessagingStyle ||
+            template.contains("MessagingStyle", ignoreCase = true) ||
+            cat == Notification.CATEGORY_MESSAGE
+        ) {
+            return LifeSignalCategory.SENSITIVE_IM
+        }
+        if (cat == Notification.CATEGORY_EMAIL) {
+            return LifeSignalCategory.SENSITIVE_EMAIL
+        }
+        if (cat == Notification.CATEGORY_NAVIGATION ||
+            channelHint.contains("navig") ||
+            channelHint.contains("route_guidance")
+        ) {
+            return LifeSignalCategory.NAVIGATION
+        }
+        if (cat == Notification.CATEGORY_ALARM ||
+            cat == Notification.CATEGORY_STOPWATCH ||
+            (input.showChronometer && input.chronometerCountDown && channelHint.contains("focus"))
+        ) {
+            return LifeSignalCategory.FOCUS_TIMER
+        }
+        if (channelHint.contains("ride") || channelHint.contains("taxi") || channelHint.contains("trip_car")) {
+            return LifeSignalCategory.RIDE_HAILING
+        }
+        if (channelHint.contains("bike") || channelHint.contains("cycling")) {
+            return LifeSignalCategory.BIKE_SHARING
+        }
+        if (channelHint.contains("weather_alert") || channelHint.contains("meteo_warning")) {
+            return LifeSignalCategory.WEATHER_ALERT
+        }
+        return null
+    }
+
     private fun resolveEffectiveCategory(
         pkgLower: String,
+        input: RawNotificationInput,
         text: String,
         businessHint: String,
-        settings: PrivacySettings,
+        @Suppress("UNUSED_PARAMETER") settings: PrivacySettings,
     ): LifeSignalCategory? {
+        // 1. OS standard notification metadata first for multi-purpose & custom/unknown apps
+        val osCategory = classifyFromAndroidNotificationMetadata(input)
+
         if (pkgLower == "com.autonavi.minimap") {
+            if (osCategory == LifeSignalCategory.RIDE_HAILING || osCategory == LifeSignalCategory.NAVIGATION) {
+                return osCategory
+            }
             val isRideText = RIDE_DISAMBIGUATION_KEYWORDS.any { text.contains(it, ignoreCase = true) } ||
                 businessHint.contains("taxi", ignoreCase = true) ||
                 businessHint.contains("ride", ignoreCase = true)
@@ -307,12 +364,13 @@ object LifeCardRuleRegistry {
             return LifeSignalCategory.NAVIGATION
         }
         if (pkgLower == "com.sankuai.meituan") {
+            if (osCategory == LifeSignalCategory.BIKE_SHARING) return LifeSignalCategory.BIKE_SHARING
             val isBikeText = BIKE_DISAMBIGUATION_KEYWORDS.any { text.contains(it, ignoreCase = true) } ||
                 businessHint.contains("bike", ignoreCase = true)
             if (isBikeText) return LifeSignalCategory.BIKE_SHARING
             return LifeSignalCategory.FOOD_DELIVERY
         }
-        return classifyPackageCategory(pkgLower)
+        return classifyPackageCategory(pkgLower) ?: osCategory
     }
 
     // region Core Life Pack Rules
@@ -323,6 +381,7 @@ object LifeCardRuleRegistry {
     ): ExtractedLifeSignal? {
         val text = ext.combinedText
         val isNavSignal = ext.input.isOngoing ||
+            ext.input.category == Notification.CATEGORY_NAVIGATION ||
             ext.tier == ExtractionTier.TIER1_A16_PROGRESS ||
             ext.tier == ExtractionTier.TIER2_HYPEROS_FOCUS ||
             NAV_KEYWORDS.any { text.contains(it, ignoreCase = true) }
@@ -331,7 +390,8 @@ object LifeCardRuleRegistry {
         val eta = extractEtaMinutes(text) ?: ext.chronometerRemainingMinutes
         val dest = extractDestination(ext.primaryTitle, text)
         val stage = when {
-            text.contains("已到达") || text.contains("到达目的地") || text.contains("Arrived", ignoreCase = true) -> "arrived"
+            ext.progressPercent == 100 ||
+                text.contains("已到达") || text.contains("到达目的地") || text.contains("Arrived", ignoreCase = true) -> "arrived"
             text.contains("即将到达") || (eta != null && eta <= 5) -> "arriving"
             else -> "navigating"
         }
@@ -656,13 +716,16 @@ object LifeCardRuleRegistry {
     ): ExtractedLifeSignal? {
         val text = ext.combinedText
         val isFocus = ext.input.isOngoing ||
+            ext.input.category == Notification.CATEGORY_ALARM ||
+            ext.input.category == Notification.CATEGORY_STOPWATCH ||
             ext.chronometerRemainingMinutes != null ||
             FOCUS_KEYWORDS.any { text.contains(it, ignoreCase = true) }
         if (!isFocus) return null
 
         val eta = ext.chronometerRemainingMinutes ?: extractEtaMinutes(text)
         val stage = when {
-            text.contains("完成") || text.contains("结束") || text.contains("成功种下") -> "completed"
+            ext.progressPercent == 100 ||
+                text.contains("完成") || text.contains("结束") || text.contains("成功种下") -> "completed"
             text.contains("休息") || text.contains("break", ignoreCase = true) -> "break"
             else -> "focusing"
         }

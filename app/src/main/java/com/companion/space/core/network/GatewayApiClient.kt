@@ -47,8 +47,11 @@ import com.companion.space.core.preferences.ServerCapabilityCache
 import com.companion.space.core.security.PrivateNetworkPolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -131,9 +134,33 @@ class GatewayApiClient(
 
     internal val fastProbeClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
-            .connectTimeout(4L, TimeUnit.SECONDS)
-            .readTimeout(5L, TimeUnit.SECONDS)
+            .connectTimeout(2500L, TimeUnit.MILLISECONDS)
+            .readTimeout(3000L, TimeUnit.MILLISECONDS)
             .build()
+    }
+
+    private data class CachedMobileBundle(
+        val etag: String,
+        val scene: MapSceneState,
+        val cachedAtMs: Long,
+        val hasBootstrap: Boolean,
+    )
+
+    private val mobileBundleCache = ConcurrentHashMap<String, CachedMobileBundle>()
+    private val legacyBootstrapCache = ConcurrentHashMap<String, Pair<Long, MapSceneState>>()
+    private val mobileBundleUnsupportedHosts = ConcurrentHashMap.newKeySet<String>()
+
+    fun clearMapBundleCache(baseUrl: String? = null) {
+        if (baseUrl.isNullOrBlank()) {
+            mobileBundleCache.clear()
+            legacyBootstrapCache.clear()
+            mobileBundleUnsupportedHosts.clear()
+        } else {
+            val clean = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
+            mobileBundleCache.remove(clean)
+            legacyBootstrapCache.remove(clean)
+            mobileBundleUnsupportedHosts.remove(clean)
+        }
     }
 
     // region Health & Auth
@@ -1094,53 +1121,164 @@ class GatewayApiClient(
         }
     }
 
+    /**
+     * Unified Map bundle fetcher (`GET /map/api/mobile-bundle`) with `If-None-Match`
+     * ETag caching (`304 Not Modified` -> zero-parse cache hit, single RTT replacing 3 serial calls).
+     * Automatically falls back to concurrent `/scene` + `/state` + cached `/bootstrap` on legacy
+     * backends that return `404`/`405`/`501`.
+     */
     suspend fun fetchMapScene(
         baseUrl: String,
         sessionToken: String,
+        lite: Boolean = false,
     ): GatewayResult<MapSceneState> {
-        val raw = executeJson(
-            baseUrl = baseUrl,
-            path = "/map/api/scene",
-            method = "GET",
-            authToken = sessionToken,
-            bodyJson = null,
-        )
-        val sceneRes = raw.decodeMapScene(baseUrl)
+        val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
+        if (cleanBase.isBlank()) {
+            return GatewayResult.Error("请先配置电脑端连接地址")
+        }
 
-        // Fetch /map/api/bootstrap (rich indoor_spaces + floors + furniture + world/places/edges)
-        // AND /map/api/state (v2.3.0 world_mode, world_map_image_url, nodes, routes, indoor_floors).
-        val bootstrapRaw = runCatching {
+        // 1. Single-RTT ETag mobile-bundle fast path
+        if (!mobileBundleUnsupportedHosts.contains(cleanBase)) {
+            val cacheKey = if (lite) "$cleanBase#lite" else cleanBase
+            val cached = mobileBundleCache[cacheKey] ?: mobileBundleCache[cleanBase]
+            val needBootstrap = !lite && (cached == null || !cached.hasBootstrap)
+            val bundlePath = when {
+                lite -> "/map/api/mobile-bundle?lite=1"
+                needBootstrap -> "/map/api/mobile-bundle?include_bootstrap=1"
+                else -> "/map/api/mobile-bundle?include_bootstrap=0"
+            }
+            val headers = buildMap {
+                cached?.etag?.takeIf { it.isNotBlank() }?.let { put("If-None-Match", it) }
+            }
+            val bundleRaw = executeJson(
+                baseUrl = cleanBase,
+                path = bundlePath,
+                method = "GET",
+                authToken = sessionToken,
+                bodyJson = null,
+                extraHeaders = headers,
+            )
+            when (bundleRaw) {
+                is RawResponse.Http -> when {
+                    bundleRaw.code == 304 && cached != null -> {
+                        return GatewayResult.Success(cached.scene)
+                    }
+                    bundleRaw.code in 200..299 -> {
+                        val decoded = bundleRaw.decodeMobileBundle(
+                            baseUrl = cleanBase,
+                            previousCached = cached?.scene,
+                        )
+                        if (decoded is GatewayResult.Success) {
+                            val resolvedEtag = bundleRaw.etag?.takeIf { it.isNotBlank() }
+                                ?: extractBundleRevisionEtag(bundleRaw.body)
+                                ?: cached?.etag.orEmpty()
+                            val entry = CachedMobileBundle(
+                                etag = resolvedEtag,
+                                scene = decoded.data,
+                                cachedAtMs = System.currentTimeMillis(),
+                                hasBootstrap = cached?.hasBootstrap == true ||
+                                    needBootstrap ||
+                                    decoded.data.indoorSpaces.isNotEmpty() ||
+                                    decoded.data.virtualNodes.isNotEmpty(),
+                            )
+                            mobileBundleCache[cacheKey] = entry
+                            if (!lite) {
+                                mobileBundleCache[cleanBase] = entry
+                            }
+                            return decoded
+                        } else if (decoded is GatewayResult.Error && decoded.errorCode == "mobile_bundle_unsupported") {
+                            mobileBundleUnsupportedHosts.add(cleanBase)
+                        }
+                    }
+                    bundleRaw.code == 401 -> {
+                        return bundleRaw.toHttpError("陪伴地图登录态已过期，正在自动续签")
+                    }
+                    bundleRaw.code in setOf(404, 405, 501) -> {
+                        mobileBundleUnsupportedHosts.add(cleanBase)
+                    }
+                }
+                is RawResponse.Failure -> {
+                    if (cached != null && lite) {
+                        return GatewayResult.Success(cached.scene)
+                    }
+                    return bundleRaw.toError()
+                }
+            }
+        }
+
+        // 2. Backwards-compatible concurrent fallback for legacy map_companion backends
+        return fetchMapSceneLegacyConcurrent(cleanBase, sessionToken, lite)
+    }
+
+    private suspend fun fetchMapSceneLegacyConcurrent(
+        cleanBase: String,
+        sessionToken: String,
+        lite: Boolean,
+    ): GatewayResult<MapSceneState> = coroutineScope {
+        val nowMs = System.currentTimeMillis()
+        val cachedBootstrap = legacyBootstrapCache[cleanBase]
+            ?.takeIf { (nowMs - it.first) < LEGACY_BOOTSTRAP_CACHE_TTL_MS }
+            ?.second
+
+        val sceneDeferred = async {
             executeJson(
-                baseUrl = baseUrl,
-                path = "/map/api/bootstrap",
+                baseUrl = cleanBase,
+                path = "/map/api/scene",
                 method = "GET",
                 authToken = sessionToken,
                 bodyJson = null,
             )
-        }.getOrNull()
-        val stateRaw = runCatching {
-            executeJson(
-                baseUrl = baseUrl,
-                path = "/map/api/state",
-                method = "GET",
-                authToken = sessionToken,
-                bodyJson = null,
-            )
-        }.getOrNull()
+        }
+        val stateDeferred = async {
+            runCatching {
+                executeJson(
+                    baseUrl = cleanBase,
+                    path = "/map/api/state",
+                    method = "GET",
+                    authToken = sessionToken,
+                    bodyJson = null,
+                )
+            }.getOrNull()
+        }
+        val bootstrapDeferred = if (!lite && cachedBootstrap == null) {
+            async {
+                runCatching {
+                    executeJson(
+                        baseUrl = cleanBase,
+                        path = "/map/api/bootstrap",
+                        method = "GET",
+                        authToken = sessionToken,
+                        bodyJson = null,
+                    )
+                }.getOrNull()
+            }
+        } else {
+            null
+        }
 
-        val bootstrapState = (bootstrapRaw as? RawResponse.Http)
+        val raw = sceneDeferred.await()
+        val sceneRes = raw.decodeMapScene(cleanBase)
+        val stateRaw = stateDeferred.await()
+        val bootstrapRaw = bootstrapDeferred?.await()
+
+        val freshBootstrap = (bootstrapRaw as? RawResponse.Http)
             ?.takeIf { it.code in 200..299 }
-            ?.decodeMapScene(baseUrl) as? GatewayResult.Success
+            ?.decodeMapScene(cleanBase) as? GatewayResult.Success
+        if (freshBootstrap != null) {
+            legacyBootstrapCache[cleanBase] = nowMs to freshBootstrap.data
+        }
+        val effectiveBootstrap = freshBootstrap?.data ?: cachedBootstrap
+
         val liveState = (stateRaw as? RawResponse.Http)
             ?.takeIf { it.code in 200..299 }
-            ?.decodeMapScene(baseUrl) as? GatewayResult.Success
+            ?.decodeMapScene(cleanBase) as? GatewayResult.Success
 
         val merged = mergeMapSceneStates(
             scene = (sceneRes as? GatewayResult.Success)?.data,
             state = liveState?.data,
-            bootstrap = bootstrapState?.data,
+            bootstrap = effectiveBootstrap,
         )
-        return if (merged != null) {
+        if (merged != null) {
             GatewayResult.Success(merged)
         } else {
             sceneRes
@@ -1262,7 +1400,11 @@ class GatewayApiClient(
     // region Low-level Execution & Flexible Decoding
 
     private sealed interface RawResponse {
-        data class Http(val code: Int, val body: String) : RawResponse
+        data class Http(
+            val code: Int,
+            val body: String,
+            val etag: String? = null,
+        ) : RawResponse
         data class Failure(val cause: Throwable, val targetUrl: String = "") : RawResponse
     }
 
@@ -1273,6 +1415,7 @@ class GatewayApiClient(
         authToken: String?,
         bodyJson: String?,
         clientOverride: OkHttpClient = okHttpClient,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): RawResponse = withContext(ioDispatcher) {
         val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
         if (cleanBase.isBlank()) {
@@ -1286,6 +1429,7 @@ class GatewayApiClient(
             method = method,
             authToken = authToken,
             bodyJson = bodyJson,
+            extraHeaders = extraHeaders,
         )
 
         // HTTP 404 legacy AstrBot dashboard reverse-proxy prefix fallback
@@ -1301,6 +1445,7 @@ class GatewayApiClient(
                 method = method,
                 authToken = authToken,
                 bodyJson = bodyJson,
+                extraHeaders = extraHeaders,
             )
             if (fallback is RawResponse.Http && fallback.code != 404) {
                 return@withContext fallback
@@ -1361,6 +1506,7 @@ class GatewayApiClient(
                                 RawResponse.Http(
                                     code = resp.code,
                                     body = resp.body?.string().orEmpty(),
+                                    etag = resp.header("ETag"),
                                 )
                             }
                         } catch (t: Throwable) {
@@ -1484,6 +1630,92 @@ class GatewayApiClient(
         }
     }
 
+    /**
+     * Decodes `GET /api/mobile-bundle` responses (`{snapshot, weather, indoor_summary,
+     * recent_memories_pins, revision}` and/or nested `{scene, state, bootstrap}`) into a single
+     * unified [MapSceneState], preserving previously cached static `bootstrap` geometry when
+     * `include_bootstrap=0`.
+     */
+    private fun RawResponse.Http.decodeMobileBundle(
+        baseUrl: String,
+        previousCached: MapSceneState?,
+    ): GatewayResult<MapSceneState> {
+        val root = parseJsonObjectOrError()
+            ?: return toHttpError("地图聚合包响应格式异常")
+        if (code !in 200..299 || root.booleanField("ok") == false || root.stringField("status") == "error") {
+            return toEnvelopeError(root)
+        }
+        val dataObj = (root["data"] as? JsonObject) ?: root
+        val hasBundleSignal = MOBILE_BUNDLE_SENTINEL_KEYS.any { key ->
+            val el = dataObj[key]
+            el != null && el !is kotlinx.serialization.json.JsonNull
+        }
+        if (!hasBundleSignal) {
+            return GatewayResult.Error(
+                message = "服务端暂未提供聚合接口，自动回退兼容路径",
+                httpCode = 404,
+                errorCode = "mobile_bundle_unsupported",
+            )
+        }
+
+        fun decodeSubObject(obj: JsonObject?): MapSceneState? {
+            if (obj == null) return null
+            val subRaw = RawResponse.Http(code = 200, body = obj.toString())
+            return (subRaw.decodeMapScene(baseUrl) as? GatewayResult.Success)?.data
+        }
+
+        val topLevelDecoded = (RawResponse.Http(code = 200, body = dataObj.toString()).decodeMapScene(baseUrl) as? GatewayResult.Success)?.data
+        val sceneDecoded = decodeSubObject(dataObj["scene"] as? JsonObject)
+        val snapshotDecoded = decodeSubObject(dataObj["snapshot"] as? JsonObject)
+        val stateDecoded = decodeSubObject(dataObj["state"] as? JsonObject)
+        val bootstrapDecoded = decodeSubObject(dataObj["bootstrap"] as? JsonObject)
+        val indoorSummaryObj = dataObj["indoor_summary"] as? JsonObject
+        val weatherObj = dataObj["weather"] as? JsonObject
+
+        val primaryScene = mergeMapSceneStates(
+            scene = sceneDecoded ?: snapshotDecoded ?: topLevelDecoded,
+            state = stateDecoded ?: topLevelDecoded,
+            bootstrap = bootstrapDecoded ?: previousCached,
+        ) ?: return GatewayResult.Error("地图聚合包数据为空", httpCode = code)
+
+        val enriched = primaryScene.copy(
+            roomId = primaryScene.roomId.ifBlank { indoorSummaryObj?.stringField("room_id").orEmpty() },
+            roomName = primaryScene.roomName.ifBlank { indoorSummaryObj?.stringField("room_name").orEmpty() },
+            floorId = primaryScene.floorId.ifBlank { indoorSummaryObj?.stringField("floor_id").orEmpty() },
+            floorLabel = primaryScene.floorLabel.ifBlank { indoorSummaryObj?.stringField("floor_label").orEmpty() },
+            activeSpaceId = primaryScene.activeSpaceId.ifBlank {
+                indoorSummaryObj?.stringField("space_id")
+                    ?: indoorSummaryObj?.stringField("indoor_space_id")
+                    ?: ""
+            },
+            weatherLabel = primaryScene.weatherLabel.ifBlank {
+                firstNonBlank(
+                    weatherObj?.stringField("label"),
+                    weatherObj?.stringField("condition"),
+                ).orEmpty()
+            },
+            weatherTempC = primaryScene.weatherTempC ?: weatherObj?.doubleField("temperature_c"),
+            weatherCode = primaryScene.weatherCode
+                ?: weatherObj?.intField("weather_code")
+                ?: weatherObj?.intField("wmo_code"),
+            weatherAdverseLevel = primaryScene.weatherAdverseLevel
+                ?: weatherObj?.intField("adverse_level"),
+        )
+        return GatewayResult.Success(enriched)
+    }
+
+    private fun extractBundleRevisionEtag(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return null
+        val dataObj = (root["data"] as? JsonObject) ?: root
+        val rev = firstNonBlank(
+            dataObj.stringField("etag"),
+            dataObj.stringField("revision"),
+            root.stringField("revision"),
+        ) ?: return null
+        return if (rev.startsWith("\"") || rev.startsWith("W/\"")) rev else "\"$rev\""
+    }
+
     private fun mergeMapSceneStates(
         scene: MapSceneState?,
         state: MapSceneState?,
@@ -1531,6 +1763,8 @@ class GatewayApiClient(
             worldMode = worldMode,
             city = pickStr { it.city },
             weatherTempC = sources.firstNotNullOfOrNull { it.weatherTempC },
+            weatherCode = sources.firstNotNullOfOrNull { it.weatherCode },
+            weatherAdverseLevel = sources.firstNotNullOfOrNull { it.weatherAdverseLevel },
             companionCoords = sources.firstNotNullOfOrNull { it.companionCoords },
             distanceKm = sources.firstNotNullOfOrNull { it.distanceKm },
             placeId = pickStr { it.placeId },
@@ -1699,6 +1933,9 @@ class GatewayApiClient(
                             dataObj.stringField("city"),
                         ).orEmpty(),
                         weatherTempC = weatherObj?.doubleField("temperature_c"),
+                        weatherCode = weatherObj?.intField("weather_code")
+                            ?: weatherObj?.intField("wmo_code"),
+                        weatherAdverseLevel = weatherObj?.intField("adverse_level"),
                         companionCoords = coords,
                         distanceKm = distArcObj?.doubleField("distance_km")
                             ?: dataObj.doubleField("distance_km"),
@@ -2285,6 +2522,25 @@ class GatewayApiClient(
         const val LONG_REQUEST_READ_TIMEOUT_SEC = 90L
         const val ROOM_CREATE_READ_TIMEOUT_SEC = LONG_REQUEST_READ_TIMEOUT_SEC
         const val LEGACY_MOBILE_PREFIX = "/astrbot_plugin_reality_companion/mobile"
+        private const val LEGACY_BOOTSTRAP_CACHE_TTL_MS = 10L * 60_000L
+        private val MOBILE_BUNDLE_SENTINEL_KEYS = setOf(
+            "revision",
+            "etag",
+            "snapshot",
+            "scene_snapshot",
+            "scene",
+            "state",
+            "bootstrap",
+            "indoor_summary",
+            "weather",
+            "recent_memories_pins",
+            "indoor_spaces",
+            "nodes",
+            "world",
+            "world_name",
+            "place_name",
+            "city",
+        )
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val V2_ONLY_404_PATHS = setOf(
             "/companion/presence",

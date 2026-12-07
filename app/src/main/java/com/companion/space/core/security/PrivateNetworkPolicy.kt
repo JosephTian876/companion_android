@@ -136,6 +136,33 @@ object PrivateNetworkPolicy {
         return isLoopbackHost(host)
     }
 
+    /**
+     * Returns `true` when [rawUrl] targets a direct local-network / LAN endpoint (RFC 1918 IPv4,
+     * link-local, `.local`/`.lan`/`.home`, single-label LAN hostname, or loopback) as opposed to
+     * a Tailscale overlay (`100.64.0.0/10`, `*.ts.net`) or public WAN domain.
+     * Used by hedged endpoint racing to give LAN a 150ms priority window before launching WAN/Tailscale.
+     */
+    fun isLanDirectUrl(rawUrl: String): Boolean {
+        val uri = runCatching { URI(normalizeBaseUrl(rawUrl)) }.getOrNull() ?: return false
+        val rawHost = extractHost(uri) ?: return false
+        val host = normalizeHost(rawHost)
+        if (host.isEmpty()) return false
+        if (host.endsWith(".ts.net")) return false
+        if (isLoopbackHost(host)) return true
+        if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home") || host.endsWith(".home.arpa")) {
+            return true
+        }
+        parseIpv4Bytes(host)?.let { bytes ->
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            return b0 == 10 ||
+                (b0 == 172 && b1 in 16..31) ||
+                (b0 == 192 && b1 == 168) ||
+                (b0 == 169 && b1 == 254)
+        }
+        return isSingleLabelHostname(host)
+    }
+
     fun isUrlAllowed(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return false

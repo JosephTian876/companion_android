@@ -123,6 +123,80 @@ object WebViewRendererRecoveryPolicy {
 }
 
 /**
+ * Pure JVM-testable sliding-window circuit breaker for Activity-retained WebView 401 self-healing.
+ *
+ * Guarantees two complementary invariants:
+ * 1. **Zero permanent lockout across multi-day WebView lifetimes**:
+ *    - `reset()` clears attempt history whenever the map reaches ready state (`markMapReadyFromJs`),
+ *      on explicit `forceReload = true`, or after a clean silent session refresh succeeds.
+ *    - Attempts automatically age out after [windowMs] (default 60s), so 10+ consecutive natural
+ *      cookie rotations or server restarts self-heal 100%.
+ * 2. **Burst-loop protection**:
+ *    - Within a single [windowMs] burst without recovery, at most [maxAttemptsPerWindow] (2)
+ *      attempts are permitted, gated by [cooldownMs] and single-flight `inFlight` deduplication.
+ */
+class Auth401RecoveryTracker(
+    private val windowMs: Long = DEFAULT_WINDOW_MS,
+    private val maxAttemptsPerWindow: Int = DEFAULT_MAX_ATTEMPTS_PER_WINDOW,
+    private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private val recentAttemptTimestamps = ArrayDeque<Long>()
+    private var lastAttemptAtMs: Long = 0L
+    private var inFlight: Boolean = false
+
+    @Synchronized
+    fun tryAcquire(nowMs: Long = clockMs()): Boolean {
+        if (inFlight) return false
+        pruneExpiredLocked(nowMs)
+        if (recentAttemptTimestamps.size >= maxAttemptsPerWindow) return false
+        if (lastAttemptAtMs > 0L && (nowMs - lastAttemptAtMs) in 0L until cooldownMs) return false
+        inFlight = true
+        lastAttemptAtMs = nowMs
+        recentAttemptTimestamps.addLast(nowMs)
+        return true
+    }
+
+    @Synchronized
+    fun onCompleted(resetCounterOnSuccess: Boolean = false) {
+        inFlight = false
+        if (resetCounterOnSuccess) {
+            recentAttemptTimestamps.clear()
+            lastAttemptAtMs = 0L
+        }
+    }
+
+    @Synchronized
+    fun reset() {
+        recentAttemptTimestamps.clear()
+        lastAttemptAtMs = 0L
+    }
+
+    @Synchronized
+    fun recentAttemptCount(nowMs: Long = clockMs()): Int {
+        pruneExpiredLocked(nowMs)
+        return recentAttemptTimestamps.size
+    }
+
+    @Synchronized
+    fun isInFlight(): Boolean = inFlight
+
+    private fun pruneExpiredLocked(nowMs: Long) {
+        while (recentAttemptTimestamps.isNotEmpty() &&
+            (nowMs - recentAttemptTimestamps.first()) >= windowMs
+        ) {
+            recentAttemptTimestamps.removeFirst()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_WINDOW_MS: Long = 60_000L
+        const val DEFAULT_MAX_ATTEMPTS_PER_WINDOW: Int = 2
+        const val DEFAULT_COOLDOWN_MS: Long = 15_000L
+    }
+}
+
+/**
  * Pure JVM-testable JS builders for 0ms native-to-WebView view switching and fallback view-sync hook.
  */
 object RetainedMapWebViewHelper {
@@ -345,6 +419,17 @@ object RetainedMapWebViewHelper {
             "if(typeof window.__MC_ON_AUTH_REFRESHED__==='function'){window.__MC_ON_AUTH_REFRESHED__();}" +
             "window.dispatchEvent(new CustomEvent('companion:auth-refreshed'));" +
             "}catch(e){}})();"
+
+    /** Notifies live map JS after Wi-Fi <-> 5G gateway endpoint switch so SSE/WS rebind without reloading WebGL2. */
+    fun buildEndpointRoamedScript(newBaseUrl: String): String {
+        val escaped = bridgeJson.encodeToString(String.serializer(), newBaseUrl.trim().trimEnd('/'))
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        return "(function(u){try{" +
+            "if(typeof window.__MC_ON_ENDPOINT_ROAMED__==='function'){window.__MC_ON_ENDPOINT_ROAMED__(u);}" +
+            "window.dispatchEvent(new CustomEvent('companion:endpoint-roamed',{detail:{baseUrl:u}}));" +
+            "}catch(e){}})($escaped);"
+    }
 }
 
 /**
@@ -432,14 +517,11 @@ class RetainedMapWebViewHost(
     @Volatile
     private var lastCookiePrimedAtMs: Long = 0L
 
-    @Volatile
-    private var lastAuthRecoveryAtMs: Long = 0L
-
-    @Volatile
-    private var authRecoveryAttemptsForLoad: Int = 0
-
-    @Volatile
-    private var authRecoveryInFlight: Boolean = false
+    internal val auth401Tracker: Auth401RecoveryTracker = Auth401RecoveryTracker(
+        windowMs = AUTH_401_RECOVERY_WINDOW_MS,
+        maxAttemptsPerWindow = MAX_401_RECOVERIES_PER_WINDOW,
+        cooldownMs = AUTH_401_RECOVERY_COOLDOWN_MS,
+    )
 
     internal var webViewFactoryForTest: ((Context) -> WebView)? = null
 
@@ -493,7 +575,25 @@ class RetainedMapWebViewHost(
             onCoBuildEvent = onCoBuildEvent,
             onOpenQuickChat = onOpenQuickChat,
             onRequestSessionRefresh = ::recoverAuthAndPrimeCookiesSyncOnIo,
+            onAuthExpired = { triggerAuthRecoveryOn401(isMainFrame = false, allowResetOnSilentSuccess = true) },
         )
+    }
+
+    /**
+     * Releases all screen-scoped Compose & ViewModel callbacks on `MapStageScreen.onDispose`
+     * so Activity-retained WebView host NEVER leaks destroyed ViewModels or permission launchers.
+     */
+    fun unbindScreenCallbacks() {
+        onOpenSubView = {}
+        onRequestLocationSync = {}
+        onBridgeFeedback = {}
+        onViewChanged = {}
+        onCoBuildEvent = {}
+        onOpenQuickChat = {}
+        onShowFileChooserHandler = null
+        webResourceInterceptor = null
+        onRecoverAuthProvider = null
+        bridge?.clearScreenCallbacks()
     }
 
     /**
@@ -550,6 +650,7 @@ class RetainedMapWebViewHost(
         withContext(Dispatchers.Main.immediate) {
             applyCookies(freshCookies)
             lastCookiePrimedAtMs = System.currentTimeMillis()
+            auth401Tracker.reset()
             webView?.let { wv ->
                 runCatching { wv.evaluateJavascript(RetainedMapWebViewHelper.AUTH_REFRESHED_JS, null) }
             }
@@ -557,19 +658,17 @@ class RetainedMapWebViewHost(
         return true
     }
 
-    private fun triggerAuthRecoveryOn401(isMainFrame: Boolean) {
-        val now = System.currentTimeMillis()
-        if (authRecoveryInFlight) return
-        if (authRecoveryAttemptsForLoad >= MAX_401_RECOVERIES_PER_LOAD) return
-        if (lastAuthRecoveryAtMs > 0L && (now - lastAuthRecoveryAtMs) < AUTH_401_RECOVERY_COOLDOWN_MS) return
+    internal fun triggerAuthRecoveryOn401(
+        isMainFrame: Boolean,
+        allowResetOnSilentSuccess: Boolean = false,
+    ): Boolean {
         val recoverFn = onRecoverAuthProvider
         val cookiePrimer = primeCookiesProvider
-        if (recoverFn == null && cookiePrimer == null) return
+        if (recoverFn == null && cookiePrimer == null) return false
+        if (!auth401Tracker.tryAcquire()) return false
 
-        authRecoveryInFlight = true
-        lastAuthRecoveryAtMs = now
-        authRecoveryAttemptsForLoad++
         scope.launch {
+            var resetAfterSilentRefresh = false
             try {
                 val (freshUrl, freshCookies) = if (recoverFn != null) {
                     runCatching { withContext(Dispatchers.IO) { recoverFn() } }
@@ -585,6 +684,9 @@ class RetainedMapWebViewHost(
                 val wasReady = _state.value.isMapReady
                 if (wasReady && !isMainFrame) {
                     // Silent 1h-cookie refresh without destroying live WebGL2 globe!
+                    if (freshCookies.isNotEmpty() && allowResetOnSilentSuccess) {
+                        resetAfterSilentRefresh = true
+                    }
                     webView?.let { wv ->
                         runCatching { wv.evaluateJavascript(RetainedMapWebViewHelper.AUTH_REFRESHED_JS, null) }
                     }
@@ -593,18 +695,30 @@ class RetainedMapWebViewHost(
                     val validator = validateUrlProvider
                     val primer = primeCookiesProvider
                     if (!targetUrl.isNullOrBlank() && validator != null && primer != null) {
-                        ensureLoaded(
+                        ensureLoadedInternal(
                             rawUrl = targetUrl,
                             validateUrlOnIo = validator,
                             primeCookiesOnIo = primer,
                             forceReload = true,
+                            resetAuth401Counter = false,
                         )
                     }
                 }
             } finally {
-                authRecoveryInFlight = false
+                auth401Tracker.onCompleted(resetCounterOnSuccess = resetAfterSilentRefresh)
             }
         }
+        return true
+    }
+
+    /**
+     * Notifies the live map page when Wi-Fi <-> 5G gateway failover switched endpoints cleanly.
+     */
+    fun notifyEndpointRoamed(newBaseUrl: String) {
+        val wv = webView ?: return
+        if (!_state.value.isMapReady || newBaseUrl.isBlank()) return
+        val script = RetainedMapWebViewHelper.buildEndpointRoamedScript(newBaseUrl)
+        runCatching { wv.evaluateJavascript(script, null) }
     }
 
     fun clearFileChooserHandler() {
@@ -740,6 +854,22 @@ class RetainedMapWebViewHost(
         primeCookiesOnIo: suspend () -> List<Pair<String, String>>,
         forceReload: Boolean = false,
     ) {
+        ensureLoadedInternal(
+            rawUrl = rawUrl,
+            validateUrlOnIo = validateUrlOnIo,
+            primeCookiesOnIo = primeCookiesOnIo,
+            forceReload = forceReload,
+            resetAuth401Counter = true,
+        )
+    }
+
+    private fun ensureLoadedInternal(
+        rawUrl: String,
+        validateUrlOnIo: suspend (String) -> Result<String>,
+        primeCookiesOnIo: suspend () -> List<Pair<String, String>>,
+        forceReload: Boolean,
+        resetAuth401Counter: Boolean,
+    ) {
         val normalized = SafeWebViewProxyHelper.normalizeMapProxyUrl(rawUrl)
         if (normalized.isBlank()) return
         lastRequestedUrl = normalized
@@ -829,8 +959,8 @@ class RetainedMapWebViewHost(
 
             applyCookies(cookiePairs)
             lastCookiePrimedAtMs = System.currentTimeMillis()
-            if (!forceReload) {
-                authRecoveryAttemptsForLoad = 0
+            if (resetAuth401Counter) {
+                auth401Tracker.reset()
             }
 
             val wv = getOrCreateWebView()
@@ -1095,9 +1225,13 @@ class RetainedMapWebViewHost(
                 onCoBuildEvent(root["detail"]?.toString())
                 true
             }
-            "haptic" -> {
+            "haptic", "perform_haptic" -> {
                 val style = root["style"]?.jsonPrimitive?.contentOrNull
-                bridge?.triggerHaptic(style)
+                bridge?.performHaptic(style)
+                true
+            }
+            "auth_expired" -> {
+                triggerAuthRecoveryOn401(isMainFrame = false, allowResetOnSilentSuccess = true)
                 true
             }
             else -> false
@@ -1179,6 +1313,7 @@ class RetainedMapWebViewHost(
                                         !_state.value.isWebGlUnsupported &&
                                         !_state.value.isRendererLost
                                     ) {
+                                        auth401Tracker.reset()
                                         _state.update {
                                             it.copy(
                                                 isWarming = false,
@@ -1199,9 +1334,10 @@ class RetainedMapWebViewHost(
         }
     }
 
-    private fun markMapReadyFromJs() {
+    internal fun markMapReadyFromJs() {
         fallbackReadyJob?.cancel()
         if (_state.value.isWebGlUnsupported) return
+        auth401Tracker.reset()
         _state.update {
             it.copy(
                 isWarming = false,
@@ -1475,6 +1611,7 @@ class RetainedMapWebViewHost(
             sessionTokenProvider = sessionTokenProvider,
             currentPageUrlProvider = { webView?.url ?: lastRequestedUrl },
             onRequestSessionRefreshCallback = ::recoverAuthAndPrimeCookiesSyncOnIo,
+            onAuthExpiredCallback = { triggerAuthRecoveryOn401(isMainFrame = false, allowResetOnSilentSuccess = true) },
         )
         created.setDownloadListener { downloadUrl, _, contentDisposition, mimetype, _ ->
             val rawDl = downloadUrl?.trim().orEmpty()
@@ -1494,8 +1631,9 @@ class RetainedMapWebViewHost(
 
     companion object {
         private const val MAP_READY_FALLBACK_DELAY_MS = 1_100L
-        private const val AUTH_401_RECOVERY_COOLDOWN_MS = 15_000L
-        private const val MAX_401_RECOVERIES_PER_LOAD = 2
+        private const val AUTH_401_RECOVERY_WINDOW_MS = Auth401RecoveryTracker.DEFAULT_WINDOW_MS
+        private const val AUTH_401_RECOVERY_COOLDOWN_MS = Auth401RecoveryTracker.DEFAULT_COOLDOWN_MS
+        private const val MAX_401_RECOVERIES_PER_WINDOW = Auth401RecoveryTracker.DEFAULT_MAX_ATTEMPTS_PER_WINDOW
         const val WEB_MESSAGE_CHANNEL_NAME = "CompanionAndroidChannel"
         private val webMessageJson = Json { ignoreUnknownKeys = true }
     }

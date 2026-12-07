@@ -304,15 +304,16 @@ class V125FlagshipFeaturesTest {
         assertTrue(lightJs.contains("companion-v051-embed-trim"))
         assertTrue(darkJs.contains("var isDark = true"))
 
-        // Expanded v0.5.1 outcome normalization across all 19 games
-        assertEquals("win", GameRoomBridge.normalizeOutcome("破译成功"))
-        assertEquals("win", GameRoomBridge.normalizeOutcome("庄家爆牌"))
+        // Authoritative server outcome normalization (structured machine enums only, zero Chinese prose scraping)
+        assertEquals("win", GameRoomBridge.normalizeOutcome("win"))
+        assertEquals("win", GameRoomBridge.normalizeOutcome("user"))
         assertEquals("win", GameRoomBridge.normalizeOutcome("victory"))
-        assertEquals("loss", GameRoomBridge.normalizeOutcome("鬼牌留在你手里"))
-        assertEquals("loss", GameRoomBridge.normalizeOutcome("遗憾落败"))
-        assertEquals("loss", GameRoomBridge.normalizeOutcome("林晚获胜", partnerName = "林晚"))
-        assertEquals("draw", GameRoomBridge.normalizeOutcome("握手言和"))
+        assertEquals("loss", GameRoomBridge.normalizeOutcome("loss"))
+        assertEquals("loss", GameRoomBridge.normalizeOutcome("companion"))
+        assertEquals("loss", GameRoomBridge.normalizeOutcome("defeat"))
+        assertEquals("draw", GameRoomBridge.normalizeOutcome("draw"))
         assertEquals("draw", GameRoomBridge.normalizeOutcome("push"))
+        assertEquals(null, GameRoomBridge.normalizeOutcome("任意中文文案不再硬猜"))
 
         // Teardown endpoint resolver: v0.5.1 `/room/{token}` fires `POST /api/room/{token}/leave`
         val v051Endpoints = GameRoomBridge.resolveRoomTeardownEndpoints("http://192.168.1.20:6322/games/room/tok_abc?theme=light")

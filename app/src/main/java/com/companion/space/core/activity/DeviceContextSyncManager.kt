@@ -45,6 +45,7 @@ import javax.inject.Singleton
 data class ForegroundUsageSample(
     val packageName: String,
     val appLabel: String,
+    val applicationCategory: Int = android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED,
 )
 
 /**
@@ -521,6 +522,7 @@ class DeviceContextSyncManager @Inject constructor(
                     packageName = usageSample.packageName,
                     rawAppLabel = usageSample.appLabel,
                     privacyMode = settings.activityPrivacyMode,
+                    applicationCategory = usageSample.applicationCategory,
                 )
             } else {
                 null
@@ -625,12 +627,20 @@ class DeviceContextSyncManager @Inject constructor(
                 }
             }
             val pkg = latestPkg ?: return null
+            var appCategory = android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED
             val label = runCatching {
                 val pm = context.packageManager
                 val appInfo = pm.getApplicationInfo(pkg, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCategory = appInfo.category
+                }
                 pm.getApplicationLabel(appInfo)?.toString().orEmpty()
             }.getOrDefault("")
-            return ForegroundUsageSample(packageName = pkg, appLabel = label)
+            return ForegroundUsageSample(
+                packageName = pkg,
+                appLabel = label,
+                applicationCategory = appCategory,
+            )
         }
 
         private fun isSystemLauncherPackage(pkg: String): Boolean {

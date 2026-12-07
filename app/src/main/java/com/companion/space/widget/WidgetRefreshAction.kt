@@ -89,9 +89,11 @@ class RefreshCompanionWidgetAction : ActionCallback {
 
         val refreshedViaGateway = runCatching {
             val result = withTimeoutOrNull(SYNC_TIMEOUT_MS) {
-                entryPoint?.companionRepository()?.refreshAll()
+                val presenceOk = entryPoint?.companionRepository()?.refreshAll() is GatewayResult.Success
+                val bundleOk = entryPoint?.companionRepository()?.refreshWidgetDualCitySnapshot() == true
+                presenceOk || bundleOk
             }
-            result is GatewayResult.Success
+            result == true
         }.getOrDefault(false)
 
         // Only wake WorkManager offline outbox when there is actual pending work queued

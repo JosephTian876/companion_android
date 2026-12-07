@@ -582,38 +582,38 @@ class Wave2AFlagshipHardeningTest {
                         add(GameDescriptor(gameType = "native_v2:$id", label = title, enabled = true, engine = "native_v2", source = "builtin"))
                     }
                 val extSamples = listOf(
-                    "gomoku" to "星光五子棋", // dual-engine coexistence with native_v2:gomoku!
-                    "werewolf" to "狼人杀",
-                    "texas_holdem" to "德州扑克",
-                    "catan" to "卡坦岛",
-                    "mahjong" to "国标麻将",
-                    "avalon" to "阿瓦隆",
-                    "codenames" to "行动代号",
-                    "uno" to "UNO 纸牌",
-                    "splendor" to "璀璨宝石",
-                    "weiqi" to "围棋",
-                    "chess" to "国际象棋",
-                    "shogi" to "将棋",
-                    "doudizhu" to "斗地主",
-                    "guandan" to "掼蛋",
-                    "sudoku" to "数独挑战",
-                    "minesweeper" to "扫雷大作战",
-                    "rhythm_beat" to "节拍音游",
-                    "escape_room" to "密室逃脱",
-                    "murder_mystery" to "剧本推理",
-                    "wordle" to "每日猜词",
+                    Triple("gomoku", "星光五子棋", "board"), // dual-engine coexistence with native_v2:gomoku!
+                    Triple("werewolf", "狼人杀", "deduction"),
+                    Triple("texas_holdem", "德州扑克", "strategy"),
+                    Triple("catan", "卡坦岛", "strategy"),
+                    Triple("mahjong", "国标麻将", "strategy"),
+                    Triple("avalon", "阿瓦隆", "deduction"),
+                    Triple("codenames", "行动代号", "deduction"),
+                    Triple("uno", "UNO 纸牌", "strategy"),
+                    Triple("splendor", "璀璨宝石", "strategy"),
+                    Triple("weiqi", "围棋", "board"),
+                    Triple("chess", "国际象棋", "board"),
+                    Triple("shogi", "将棋", "board"),
+                    Triple("doudizhu", "斗地主", "strategy"),
+                    Triple("guandan", "掼蛋", "strategy"),
+                    Triple("sudoku", "数独挑战", "deduction"),
+                    Triple("minesweeper", "扫雷大作战", "deduction"),
+                    Triple("rhythm_beat", "节拍音游", "party"),
+                    Triple("escape_room", "密室逃脱", "deduction"),
+                    Triple("murder_mystery", "剧本推理", "deduction"),
+                    Triple("wordle", "每日猜词", "deduction"),
                 )
-                extSamples.forEach { (id, title) ->
-                    add(GameDescriptor(gameType = id, label = title, enabled = true, engine = "external_plugin", source = "plugin", supportsLiteUi = true))
+                extSamples.forEach { (id, title, cat) ->
+                    add(GameDescriptor(gameType = id, label = title, category = cat, enabled = true, engine = "external_plugin", source = "plugin", supportsLiteUi = true))
                 }
                 for (i in 1..35) {
-                    val catHint = when (i % 4) {
-                        0 -> "chess_variant_$i" to "变体棋局$i"
-                        1 -> "card_tactics_$i" to "策略牌局$i"
-                        2 -> "mystery_case_$i" to "推理迷局$i"
-                        else -> "party_coop_$i" to "欢聚派对$i"
+                    val (id, title, cat) = when (i % 4) {
+                        0 -> Triple("chess_variant_$i", "变体棋局$i", "board")
+                        1 -> Triple("card_tactics_$i", "策略牌局$i", "strategy")
+                        2 -> Triple("mystery_case_$i", "推理迷局$i", "deduction")
+                        else -> Triple("party_coop_$i", "欢聚派对$i", "party")
                     }
-                    add(GameDescriptor(gameType = catHint.first, label = catHint.second, enabled = true, engine = "external_plugin", source = "plugin"))
+                    add(GameDescriptor(gameType = id, label = title, category = cat, enabled = true, engine = "external_plugin", source = "plugin"))
                 }
             }
             assertEquals(62, catalog62.size)

@@ -166,9 +166,9 @@ object DiagnosticsPureCompanionFilter {
     ): List<DiagnosticCheckItem> {
         if (effectiveMapEnabled) return items
         return items.map { item ->
-            val isMapProbe = item.id.equals("map_companion", ignoreCase = true) ||
-                item.title.contains("/map/health", ignoreCase = true) ||
-                item.title.contains("陪伴地图")
+            val isMapProbe = "world_map" in item.requiresExtensions ||
+                item.id.equals("map_companion", ignoreCase = true) ||
+                item.title.contains("/map/health", ignoreCase = true)
             if (isMapProbe) {
                 item.copy(
                     title = "陪伴地图服务（纯陪伴模式）",

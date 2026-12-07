@@ -1078,21 +1078,22 @@ class TravelStateMachine(
         return current
     }
 
+    /**
+     * Authoritative geofence `place_kind` & structured AMap POI taxonomy (`1501*` = airport/terminal)
+     * check. NEVER overrides an explicit non-airport matched geofence `kind` (e.g., `"cafe"` named
+     * "机场路咖啡馆" will NOT trigger false flight-mode transitions!).
+     */
     private fun isAirportLocation(obs: TravelObservation): Boolean {
         if (obs.matchedPlace.matched) {
-            if (obs.matchedPlace.kind.equals("airport", ignoreCase = true)) return true
-            if (containsAirportKeyword(obs.matchedPlace.name)) return true
-            if (obs.matchedPlace.aliases.any { containsAirportKeyword(it) }) return true
+            val explicitKind = obs.matchedPlace.kind.trim().lowercase()
+            if (explicitKind == "airport") return true
+            if (explicitKind.isNotEmpty() && explicitKind != "custom" && explicitKind != "unknown") {
+                return false
+            }
         }
-        return containsAirportKeyword(obs.resolvedPlaceLabel)
-    }
-
-    private fun containsAirportKeyword(raw: String): Boolean {
-        if (raw.isBlank()) return false
-        return raw.contains("机场") ||
-            raw.contains("航站楼") ||
-            raw.contains("Airport", ignoreCase = true) ||
-            raw.contains("Terminal", ignoreCase = true)
+        val poiType = obs.matchedPlace.amap?.poiType.orEmpty().trim()
+        if (poiType.startsWith("1501")) return true
+        return false
     }
 
     private fun resolveCurrentPlaceRef(obs: TravelObservation, city: String): TravelPlaceRef? {
@@ -1104,7 +1105,11 @@ class TravelStateMachine(
             )
         }
         if (obs.resolvedPlaceLabel.isNotBlank()) {
-            val kind = if (containsAirportKeyword(obs.resolvedPlaceLabel)) "airport" else "custom"
+            val kind = if (obs.matchedPlace.amap?.poiType.orEmpty().trim().startsWith("1501")) {
+                "airport"
+            } else {
+                "custom"
+            }
             return TravelPlaceRef(
                 name = obs.resolvedPlaceLabel.take(48),
                 kind = kind,

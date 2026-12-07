@@ -117,33 +117,24 @@ object GameRoomBridge {
     }
 
     /**
-     * Normalizes structured (`"user"`, `"companion"`, `"draw"`) or localized Chinese match-result
-     * tokens into canonical Room score outcomes (`"win"`, `"loss"`, `"draw"`), covering all 19
-     * games including upstream `astrbot_plugin_game_companion` v0.5.1 phrasing.
+     * Normalizes structured authoritative server outcome / winner enums (`"win"`, `"loss"`,
+     * `"draw"`, `"user"`, `"companion"`, etc.) into canonical Room score outcomes (`"win"`,
+     * `"loss"`, `"draw"`).
+     *
+     * Authoritative Metadata Contract: NEVER reverse-parses localized Chinese victory/defeat
+     * prose; upstream game rooms emit structured `outcome` / `winner` enum values via postMessage
+     * or `data-game-outcome` / `data-game-result` attributes.
      */
-    fun normalizeOutcome(rawWinner: String, partnerName: String = ""): String? {
-        val clean = rawWinner.trim()
-        val lower = clean.lowercase()
+    fun normalizeOutcome(
+        rawOutcome: String,
+        @Suppress("UNUSED_PARAMETER") partnerName: String = "",
+    ): String? {
+        val lower = rawOutcome.trim().lowercase()
         if (lower.isEmpty()) return null
-        return when {
-            lower in setOf("user", "player", "human", "win", "self", "me", "victory", "player_win", "you_win") -> "win"
-            lower in setOf("companion", "ai", "bot", "assistant", "loss", "lose", "partner", "npc", "defeat", "bot_win", "ai_win", "companion_win") -> "loss"
-            lower in setOf("draw", "tie", "even", "push") -> "draw"
-            clean.contains("平局") || clean.contains("和棋") || clean.contains("打平") ||
-                clean.contains("握手言和") || clean.contains("势均力敌") || clean.contains("平手") -> "draw"
-            clean.contains("你赢") || clean.contains("你获胜") || clean.contains("玩家赢") ||
-                clean.contains("玩家获胜") || clean.contains("我赢") || clean.contains("合作猜中") ||
-                clean.contains("解答成功") || clean.contains("破译成功") || clean.contains("挑战成功") ||
-                clean.contains("你胜出") || clean.contains("大获全胜") || clean.contains("猜中答案") ||
-                clean.contains("恭喜获胜") || clean.contains("庄家爆牌") || clean.contains("通关成功") ||
-                clean.contains("成功脱身") || clean.contains("你拿下了这局") -> "win"
-            clean.contains("陪伴者赢") || clean.contains("伙伴赢") ||
-                (partnerName.isNotBlank() && (clean.contains("${partnerName}赢") || clean.contains("${partnerName}获胜"))) ||
-                clean.contains("对方赢") || clean.contains("对手赢") || clean.contains("对手获胜") ||
-                clean.contains("AI赢", ignoreCase = true) || clean.contains("未猜中") ||
-                clean.contains("未解答成功") || clean.contains("破译失败") || clean.contains("挑战失败") ||
-                clean.contains("你输了") || clean.contains("遗憾落败") || clean.contains("本局惜败") ||
-                clean.contains("鬼牌留在你手里") || clean.contains("遗憾出局") -> "loss"
+        return when (lower) {
+            "win", "user", "player", "human", "self", "me", "victory", "player_win", "you_win", "user_win" -> "win"
+            "loss", "lose", "companion", "ai", "bot", "assistant", "partner", "npc", "defeat", "bot_win", "ai_win", "companion_win" -> "loss"
+            "draw", "tie", "even", "push" -> "draw"
             else -> null
         }
     }
@@ -748,7 +739,7 @@ object GameRoomBridge {
               var lastFlushAt = 0;
               var THROTTLE_MS = $OBSERVER_THROTTLE_MS;
               var pendingNodes = [];
-              var RESULT_SELECTORS = '.result-banner, .game-result, .match-result, .gc-result, .winner-banner, [data-game-result], [role="dialog"], .modal-body';
+              var RESULT_SELECTORS = '[data-game-outcome], [data-game-result], [data-winner]';
 
               function stopObserver() {
                 if (throttleTimer) {
@@ -762,44 +753,33 @@ object GameRoomBridge {
                 }
               }
 
-              function notifyFinished(winner, summary) {
+              function notifyFinished(outcomeOrWinner, summary) {
                 if (reported) return;
+                var token = String(outcomeOrWinner || '').trim();
+                if (!token) return;
                 if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.onGameFinished === 'function') {
                   reported = true;
                   stopObserver();
-                  window.$JS_BRIDGE_NAME.onGameFinished(String(winner || ''), String(summary || ''));
+                  window.$JS_BRIDGE_NAME.onGameFinished(token, String(summary || ''));
                 }
               }
 
               window.addEventListener('message', function(ev) {
                 var d = ev && ev.data;
                 if (d && (d.type === 'companion_game_finished' || d.type === 'game_companion_finished' || d.type === 'gc:finished')) {
-                  notifyFinished(d.winner || d.outcome || '', d.summary || '');
+                  notifyFinished(d.outcome || d.winner || '', d.summary || '');
                 }
               });
 
-              function inspectTextForOutcome(txt) {
-                if (!txt || reported) return;
-                if (txt.indexOf('你赢了') !== -1 || txt.indexOf('你获胜') !== -1 || txt.indexOf('恭喜获胜') !== -1
-                    || txt.indexOf('玩家获胜') !== -1 || txt.indexOf('合作猜中了') !== -1
-                    || txt.indexOf('你解答成功了') !== -1 || txt.indexOf('破译成功') !== -1
-                    || txt.indexOf('挑战成功') !== -1 || txt.indexOf('猜中答案') !== -1
-                    || txt.indexOf('你胜出') !== -1 || txt.indexOf('大获全胜') !== -1
-                    || txt.indexOf('庄家爆牌') !== -1 || txt.indexOf('通关成功') !== -1
-                    || txt.indexOf('成功脱身') !== -1 || txt.indexOf('你拿下了这局') !== -1) {
-                  notifyFinished('user', '你赢了这一局');
-                } else if (txt.indexOf(partner + '赢了') !== -1 || txt.indexOf(partner + '获胜') !== -1
-                    || txt.indexOf('陪伴者赢了') !== -1 || txt.indexOf('对手获胜') !== -1
-                    || txt.indexOf('对手赢了') !== -1 || txt.indexOf('本轮未猜中') !== -1
-                    || txt.indexOf('本局未解答成功') !== -1 || txt.indexOf('破译失败') !== -1
-                    || txt.indexOf('挑战失败') !== -1 || txt.indexOf('你输了') !== -1
-                    || txt.indexOf('遗憾落败') !== -1 || txt.indexOf('本局惜败') !== -1
-                    || txt.indexOf('鬼牌留在你手里') !== -1 || txt.indexOf('遗憾出局') !== -1) {
-                  notifyFinished('companion', partner + '赢了这一局');
-                } else if (txt.indexOf('平局') !== -1 || txt.indexOf('和棋') !== -1
-                    || txt.indexOf('握手言和') !== -1 || txt.indexOf('势均力敌') !== -1
-                    || txt.indexOf('双方平手') !== -1 || txt.indexOf('本局平手') !== -1) {
-                  notifyFinished('draw', '平局');
+              function inspectStructuredOutcome(el) {
+                if (!el || reported || !el.getAttribute) return;
+                var raw = el.getAttribute('data-game-outcome')
+                  || el.getAttribute('data-game-result')
+                  || el.getAttribute('data-winner')
+                  || '';
+                if (raw) {
+                  var summary = el.getAttribute('data-game-summary') || '';
+                  notifyFinished(raw, summary);
                 }
               }
 
@@ -807,14 +787,14 @@ object GameRoomBridge {
                 if (reported || !document.body) return;
                 var containers = document.querySelectorAll(RESULT_SELECTORS);
                 for (var i = 0; i < containers.length; i++) {
-                  inspectTextForOutcome(containers[i].textContent || '');
+                  inspectStructuredOutcome(containers[i]);
                   if (reported) return;
                 }
                 if (nodesBatch && nodesBatch.length > 0) {
                   for (var j = 0; j < nodesBatch.length; j++) {
                     var n = nodesBatch[j];
-                    if (n && n.textContent) {
-                      inspectTextForOutcome(n.textContent);
+                    if (n && n.nodeType === 1) {
+                      inspectStructuredOutcome(n);
                       if (reported) return;
                     }
                   }

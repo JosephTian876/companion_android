@@ -1,5 +1,37 @@
 # 陪伴空间 (`com.companion.space`) 发布说明
 
+## v1.0.0-beta.3 (Build 10002) — CI 全绿 × WebView 401 永久自愈 × 零重载竞速漫游 × 流式 `.cspace v2` 胶囊 × 双城天色微件
+
+本版本为 `v1.0.0-beta.1` / `v1.0.0-beta.2` 的同签名无损覆盖升级版，彻底修复全部 CI 迁移与长连单测隐患、消除 Activity 级 WebView 401 锁死与生命周期泄漏，并全面升级 **双端无感共处与零重载漫游、60fps 零瞬移绘本动效、流式分块加密 `.cspace v2` 时光胶囊、服务端与系统权威元数据消费**。
+
+### 核心升级一览
+
+#### 1. 稳定性、鉴权自愈与架构清障
+- **WebView 401 滑动窗口自愈 & WS `1006` 续签桥**：`RetainedMapWebViewHost` 401 恢复计数器升级为 60 秒滑动窗口熔断，在页面就绪（`markMapReadyFromJs`）、`forceReload = true` 及静默续签成功后立即归零，彻底杜绝多天常驻后永久 401 锁死；新增 JS 桥 `onAuthExpired()` 配合地图前端 WS `1006` 探测自动无感续签，连续 10 次会话轮换 100% 自愈。
+- **地图页生命周期与闭包修复**：`MapStageScreen` 修复 `DisposableEffect` 过时定位权限闭包，并在 `onDispose` 完整解绑 Activity 级 `RetainedMapWebViewHost` 回调，彻底杜绝 ViewModel 与 launcher 泄漏；同步补齐 `GamesViewModel.onCleared()` 协程域释放与 `GoldenNavIsland` 单一真相源路由守卫。
+- **服务端与 OS 权威元数据消费（全面清理端侧猜词表）**：
+  - 游戏目录与结算：全面拆除 `GameCatalogMetadataResolver` 客户端子串词表与 `GameRoomBridge` 中文胜负文案抓取，直接消费服务端权威 `category`/`icon` 与结构化 `outcome`（`win`/`loss`/`draw`），彻底消除 `"go"` 误判 `bingo`/`sushi_go`/`dragon_*`/`gold_*` 等分类错位；
+  - 天气与错误码：`CompanionWeather` / `BotanicalAtmosphereCanvas` / 桌面双城天色微件全面优先消费标准 WMO `weather_code`（向下兼容旧后端规范英文枚举）；`NetworkErrorFormatter` / `MomentFallbackPolicy` / `DiagnosticsPureCompanionFilter` 优先消费机器可读 `error_code` 与 `requiresExtensions` 标签；
+  - Android 原生元数据优先：`AppActivityClassifier` 优先读取 Android 8+ `ApplicationInfo.category` 并收紧 `qq` 词段边界防误伤；`TravelStateMachine` 优先复用地理围栏 `place_kind` 与高德 POI 编码；`LifeCardRuleRegistry` 优先消费 `Notification.EXTRA_TEMPLATE` / `MessagingStyle` / `Notification.category` / 通知渠道字段。
+- **CI 单测与数据迁移加固**：补齐 `MIGRATION_4_5` 幂等索引自愈与迁移测试夹具，`TogetherSocketClient` 入站帧解码升级为 `Dispatchers.IO.limitedParallelism(1)` 严格 FIFO 保序，彻底消除高并发帧乱序竞态。
+
+#### 2. 双端无感共处 & 零重载漫游
+- **单程 ETag 聚合包（`/api/mobile-bundle`）**：`GatewayApiClient` 优先通过 `GET /map/api/mobile-bundle` + `If-None-Match`（`304 Not Modified` 零解析命中）单次往返取代原有 3 次串行请求，并对旧版后端自动并发降级兼容。
+- **150ms LAN 让步并发竞速换网**：`AuthRepositoryImpl` 新增 `failoverMutex` 并发合并锁与 150ms 局域网优先竞速换网策略（Wi-Fi ↔ 5G 切换迅速切至健康线路，告别 5 秒+ 局域网黑洞卡顿），并打通 `refreshOrRecoverSession` 传输失败自动联动切端点重试。
+- **线性马达触感桥 & 桌面「双城天色」微件**：新增 `CompanionAndroidBridge.performHaptic("tick" | "soft" | "arrive")` 系统级触感桥；全面升级 Jetpack Glance `CompanionDualCityWidget`，呈现双城晨曦/晴空/暮色/星夜/细雨/落雪天色分栏、温差/距离徽章、`/api/mobile-bundle?lite=1` 静默刷新与一键直达地图。
+
+#### 3. 60fps 绘本级零瞬移动效
+- **连续相位累加氛围画布**：重构 `BotanicalAtmosphereCanvas` 为基于 `withFrameNanos` 的连续单调相位累加引擎与边缘羽化淡入淡出，彻底消除原 12 秒周期重启导致的雨雪/云雾/流萤集体瞬移，同步平滑过渡天气与昼夜色彩切换并适配省电模式。
+
+#### 4. 流式 `.cspace v2` 加密时光胶囊
+- **流式 ZIP + 64 KiB 分块 AES-256-GCM**：全新 `CSPACE2\0` 流式分块 AEAD 容器彻底告别整包 Base64 内存放大，支持 100 MB 级媒体低峰值堆稳定导出与恢复，同时 100% 向下兼容读取 `v1 (CSPACE01)` 历史备份。
+- **原子事务 & 内容寻址去重**：6 组 Room 表写入全程包裹 `database.withTransaction` 原子提交；媒体附件按 SHA-256 内容寻址落盘永不互相覆盖；手记按稳定标识匹配（改标题重导 0 重复），并完整支持导出相册 `content://` URI 媒体。
+
+### 升级说明
+- 本版本延续与 `v1.0.0-beta.1` / `v1.0.0-beta.2` 相同的签名证书，直接安装 `companion_android-1.0.0-beta.3.apk` 即可无损覆盖升级。
+
+---
+
 ## v1.0.0-beta.2 (Build 10001) — 隐私加固 × 自适应游戏拓展 × 时光胶囊加密备份 × 地图体验升级
 
 本版本为 `v1.0.0-beta.1` 的正式同签名覆盖升级版（可直接无损覆盖安装，保留全部本地手记与配对状态），围绕 **隐私与鉴权底层加固、服务端 V2 7.x 契约对齐、自适应游戏大厅、连接诊断与换网无感续盘、`.cspace` 离线加密时光胶囊备份** 以及 **可选地图扩展体验打磨** 全面升级：

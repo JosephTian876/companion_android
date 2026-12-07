@@ -28,7 +28,10 @@ import androidx.glance.text.TextStyle
 import com.companion.space.core.model.AccentPalettePreset
 import com.companion.space.core.model.ThemeMode
 import com.companion.space.tile.MomentSnapTileService
+import com.companion.space.ui.theme.AtmosphereWeatherKind
 import com.companion.space.ui.theme.BotanicalPalette
+import com.companion.space.ui.theme.classifyAtmosphereWeatherCode
+import com.companion.space.ui.theme.classifyAtmosphereWeatherCondition
 import kotlin.math.roundToInt
 
 /**
@@ -116,6 +119,24 @@ object WidgetActionRouting {
             label = "写手记",
             quickAction = ACTION_OPEN_NOTEBOOK,
             targetRoute = ROUTE_NOTEBOOK,
+        )
+    }
+
+    /**
+     * Primary tap destination for the Dual-City Sky Widget: opens the live Map directly in 1 tap
+     * when map extension is enabled, or Home in Pure Companion mode (zero dead routes).
+     */
+    fun resolveDualCityPrimaryAction(mapEnabled: Boolean): WidgetQuickActionSpec = if (mapEnabled) {
+        WidgetQuickActionSpec(
+            label = "直达地图",
+            quickAction = ACTION_OPEN_MAP,
+            targetRoute = ROUTE_MAP,
+        )
+    } else {
+        WidgetQuickActionSpec(
+            label = "打开陪伴",
+            quickAction = "",
+            targetRoute = ROUTE_HOME,
         )
     }
 
@@ -264,6 +285,123 @@ object BotanicalGlanceThemeResolver {
     private fun blend(base: Color, overlay: Color, ratio: Float): Color {
         val t = ratio.coerceIn(0f, 1f)
         return overlay.copy(alpha = t).compositeOver(base.copy(alpha = 1f))
+    }
+}
+
+/**
+ * Storybook atmospheric sky tone classification for the Dual-City Sky Glance Widget.
+ * Every sky tile guarantees WCAG AA (`>= 4.5:1`) contrast for primary & secondary ink.
+ */
+enum class DualCitySkyMood(
+    val glyph: String,
+    val label: String,
+    val daySurface: Color,
+    val nightSurface: Color,
+    val dayInk: Color,
+    val nightInk: Color,
+) {
+    DAWN(
+        glyph = "🌅",
+        label = "晨曦",
+        daySurface = Color(0xFFFFEFE2),
+        nightSurface = Color(0xFF2B2428),
+        dayInk = Color(0xFF422618),
+        nightInk = Color(0xFFFBE7D8),
+    ),
+    DAY_CLEAR(
+        glyph = "☀️",
+        label = "晴空",
+        daySurface = Color(0xFFEAF4FB),
+        nightSurface = Color(0xFF1F2D3A),
+        dayInk = Color(0xFF16324A),
+        nightInk = Color(0xFFE6F2FC),
+    ),
+    DUSK(
+        glyph = "🌇",
+        label = "暮色",
+        daySurface = Color(0xFFFDEAE2),
+        nightSurface = Color(0xFF33222A),
+        dayInk = Color(0xFF4A2029),
+        nightInk = Color(0xFFFCE2DC),
+    ),
+    NIGHT_STAR(
+        glyph = "🌙",
+        label = "星夜",
+        daySurface = Color(0xFFE6EBF7),
+        nightSurface = Color(0xFF1B2336),
+        dayInk = Color(0xFF192544),
+        nightInk = Color(0xFFE8EEFB),
+    ),
+    CLOUDY(
+        glyph = "☁️",
+        label = "微云",
+        daySurface = Color(0xFFEDF1F4),
+        nightSurface = Color(0xFF232B33),
+        dayInk = Color(0xFF202B36),
+        nightInk = Color(0xFFE8EEF2),
+    ),
+    RAIN(
+        glyph = "🌧️",
+        label = "细雨",
+        daySurface = Color(0xFFE6F0F5),
+        nightSurface = Color(0xFF1C2933),
+        dayInk = Color(0xFF173042),
+        nightInk = Color(0xFFE3F0F7),
+    ),
+    SNOW(
+        glyph = "❄️",
+        label = "落雪",
+        daySurface = Color(0xFFEFF5FA),
+        nightSurface = Color(0xFF23303B),
+        dayInk = Color(0xFF183146),
+        nightInk = Color(0xFFF0F6FB),
+    );
+
+    fun toSurfaceProvider(themeMode: ThemeMode): ColorProvider =
+        GlanceColorPair(day = daySurface, night = nightSurface).toColorProvider(themeMode)
+
+    fun toInkProvider(themeMode: ThemeMode): ColorProvider =
+        GlanceColorPair(day = dayInk, night = nightInk).toColorProvider(themeMode)
+}
+
+object DualCitySkyResolver {
+
+    /**
+     * Resolves atmospheric sky mood from weather condition/label, night flag, and optional `HH:mm` clock.
+     */
+    fun resolveSkyMood(
+        condition: String,
+        @Suppress("UNUSED_PARAMETER") label: String,
+        isNight: Boolean,
+        localTimeHhMm: String = "",
+        weatherCode: Int? = null,
+    ): DualCitySkyMood {
+        val weatherKind = if (weatherCode != null) {
+            classifyAtmosphereWeatherCode(weatherCode)
+        } else {
+            classifyAtmosphereWeatherCondition(condition = condition)
+        }
+        when (weatherKind) {
+            AtmosphereWeatherKind.SNOW -> return DualCitySkyMood.SNOW
+            AtmosphereWeatherKind.RAIN, AtmosphereWeatherKind.HEAVY_RAIN_STORM -> return DualCitySkyMood.RAIN
+            AtmosphereWeatherKind.CLOUDY_OVERCAST, AtmosphereWeatherKind.FOG_HAZE -> return DualCitySkyMood.CLOUDY
+            AtmosphereWeatherKind.CLEAR_SUNNY -> Unit
+        }
+        val hour = parseHourOrNull(localTimeHhMm)
+        if (hour != null) {
+            if (hour in 5..7) return DualCitySkyMood.DAWN
+            if (hour in 17..19) return DualCitySkyMood.DUSK
+            if (hour >= 20 || hour <= 4) return DualCitySkyMood.NIGHT_STAR
+        }
+        return if (isNight) DualCitySkyMood.NIGHT_STAR else DualCitySkyMood.DAY_CLEAR
+    }
+
+    internal fun parseHourOrNull(rawTime: String): Int? {
+        val clean = rawTime.trim()
+        if (clean.isEmpty()) return null
+        val match = Regex("""\b(\d{1,2}):\d{2}\b""").find(clean) ?: return null
+        val hour = match.groupValues[1].toIntOrNull() ?: return null
+        return if (hour in 0..23) hour else null
     }
 }
 

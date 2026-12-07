@@ -1,16 +1,16 @@
 package com.companion.space.ui.theme
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import android.content.Context
+import android.os.PowerManager
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalContext
 import com.companion.space.core.model.CompanionWeather
+import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -36,7 +37,7 @@ enum class AtmosphereWeatherKind {
     FOG_HAZE,
 }
 
-private data class AtmosphereParticle(
+internal data class AtmosphereParticle(
     val seedX: Float,
     val seedY: Float,
     val radiusDp: Float,
@@ -48,110 +49,279 @@ private data class AtmosphereParticle(
 )
 
 private const val GLOW_RADIUS_BUCKETS = 5
+private const val BASE_CYCLE_SECONDS = 12f
+private const val TWO_PI_F = (2.0 * PI).toFloat()
+// Exact common period of cos(a), sin(0.8*a), and sin(2*a) is 10*PI -> C-infinity continuous wrap!
+private const val NIGHT_BOKEH_PERIOD_RAD = (10.0 * PI).toFloat()
+
+internal fun positiveMod(value: Float, modulus: Float): Float {
+    val rem = value % modulus
+    return if (rem < 0f) rem + modulus else rem
+}
 
 /**
- * Pure JVM-testable weather classifier supporting complete Chinese weather vocabulary
- * (`小雨/大雨/暴雨/阵雨/雷阵雨/雪/小雪/阴/多云/晴/雾/霾` and common variants) as well as English
- * condition codes. Inspects [CompanionWeather.condition] first, then falls back to
- * [CompanionWeather.label] if [CompanionWeather.condition] is blank or generic `"clear"`.
+ * Smooth storybook alpha ramp near screen wrap boundaries so particles gently emerge & dissolve.
  */
-fun classifyAtmosphereWeather(weather: CompanionWeather): AtmosphereWeatherKind =
-    classifyAtmosphereWeatherCondition(
-        condition = weather.condition,
-        label = weather.label,
-    )
+internal fun edgeFadeAlpha(normalizedPos: Float, margin: Float = 0.08f): Float {
+    if (margin <= 0f) return 1f
+    val fadeIn = (normalizedPos / margin).coerceIn(0f, 1f)
+    val fadeOut = ((1f - normalizedPos) / margin).coerceIn(0f, 1f)
+    return minOf(fadeIn, fadeOut)
+}
 
 /**
- * Pure JVM-testable weather classifier for raw [condition] and optional localized [label] strings.
+ * Pure JVM-testable continuous phase accumulator driving [BotanicalAtmosphereCanvas] at 60fps+:
+ * - Zero `RepeatMode.Restart` 12-second jumps: every particle advances by monotonic clamped `dt`
+ *   using primitive `FloatArray` accumulators (0 object allocations per frame, 0 precision drift).
+ * - Guaranteed zero collective teleportation across 60s+ continuous playback for ALL 6 weather kinds.
+ */
+internal class AtmospherePhaseField(
+    val weatherKind: AtmosphereWeatherKind,
+    val isNight: Boolean,
+    val particles: List<AtmosphereParticle>,
+) {
+    val count: Int = particles.size
+    val posXFrac: FloatArray = FloatArray(count) { idx ->
+        val p = particles[idx]
+        when (weatherKind) {
+            AtmosphereWeatherKind.RAIN, AtmosphereWeatherKind.HEAVY_RAIN_STORM -> positiveMod(p.seedX, RAIN_SPAN_X)
+            AtmosphereWeatherKind.FOG_HAZE, AtmosphereWeatherKind.CLOUDY_OVERCAST -> positiveMod(p.seedX, CLOUD_SPAN_X)
+            else -> p.seedX
+        }
+    }
+    val posYFrac: FloatArray = FloatArray(count) { idx ->
+        val p = particles[idx]
+        when (weatherKind) {
+            AtmosphereWeatherKind.RAIN, AtmosphereWeatherKind.HEAVY_RAIN_STORM -> positiveMod(p.seedY, RAIN_SPAN_Y)
+            AtmosphereWeatherKind.SNOW -> positiveMod(p.seedY, SNOW_SPAN_Y)
+            AtmosphereWeatherKind.CLEAR_SUNNY -> positiveMod(p.seedY, SUN_SPAN_Y)
+            else -> p.seedY
+        }
+    }
+    val oscAngle: FloatArray = FloatArray(count) { idx -> particles[idx].phase }
+
+    fun step(rawDtSeconds: Float) {
+        val dt = rawDtSeconds.coerceIn(0f, MAX_STEP_DT_SECONDS)
+        if (dt <= 0f) return
+        val cycleFrac = dt / BASE_CYCLE_SECONDS
+        val baseOmega = TWO_PI_F * cycleFrac
+
+        for (i in 0 until count) {
+            val p = particles[i]
+            when (weatherKind) {
+                AtmosphereWeatherKind.RAIN,
+                AtmosphereWeatherKind.HEAVY_RAIN_STORM,
+                -> {
+                    val fallMult = if (weatherKind == AtmosphereWeatherKind.HEAVY_RAIN_STORM) 4.4f else 3.2f
+                    val slantMult = if (weatherKind == AtmosphereWeatherKind.HEAVY_RAIN_STORM) 0.75f else 0.55f
+                    posYFrac[i] = positiveMod(posYFrac[i] + cycleFrac * fallMult * p.speedFactor, RAIN_SPAN_Y)
+                    posXFrac[i] = positiveMod(posXFrac[i] - cycleFrac * slantMult * p.speedFactor, RAIN_SPAN_X)
+                }
+
+                AtmosphereWeatherKind.SNOW -> {
+                    posYFrac[i] = positiveMod(posYFrac[i] + cycleFrac * p.speedFactor, SNOW_SPAN_Y)
+                    oscAngle[i] = positiveMod(oscAngle[i] + baseOmega, TWO_PI_F)
+                }
+
+                AtmosphereWeatherKind.FOG_HAZE,
+                AtmosphereWeatherKind.CLOUDY_OVERCAST,
+                -> {
+                    posXFrac[i] = positiveMod(posXFrac[i] + cycleFrac * p.speedFactor, CLOUD_SPAN_X)
+                    oscAngle[i] = positiveMod(oscAngle[i] + baseOmega, TWO_PI_F)
+                }
+
+                AtmosphereWeatherKind.CLEAR_SUNNY -> {
+                    if (isNight) {
+                        oscAngle[i] = positiveMod(oscAngle[i] + baseOmega * p.speedFactor, NIGHT_BOKEH_PERIOD_RAD)
+                    } else {
+                        posYFrac[i] = positiveMod(posYFrac[i] - cycleFrac * 0.45f * p.speedFactor, SUN_SPAN_Y)
+                        oscAngle[i] = positiveMod(oscAngle[i] + baseOmega, TWO_PI_F)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Pure pixel center position for particle [index], used both by `onDrawBehind` and 60s continuity tests.
+     */
+    fun computeNormalizedPosition(index: Int, widthPx: Float, heightPx: Float, density: Float): Offset {
+        val p = particles[index]
+        return when (weatherKind) {
+            AtmosphereWeatherKind.RAIN,
+            AtmosphereWeatherKind.HEAVY_RAIN_STORM,
+            -> Offset((posXFrac[index] - 0.05f) * widthPx, (posYFrac[index] - 0.08f) * heightPx)
+
+            AtmosphereWeatherKind.SNOW -> {
+                val sway = sin(oscAngle[index]) * p.driftAmplitude * density
+                val x = positiveMod(p.seedX * widthPx + sway, widthPx)
+                val y = (posYFrac[index] - 0.04f) * heightPx
+                Offset(x, y)
+            }
+
+            AtmosphereWeatherKind.FOG_HAZE,
+            AtmosphereWeatherKind.CLOUDY_OVERCAST,
+            -> {
+                val x = (posXFrac[index] - 0.12f) * widthPx
+                val y = (p.seedY * 0.72f + 0.08f) * heightPx +
+                    sin(oscAngle[index]) * p.driftAmplitude * 0.35f * density
+                Offset(x, y)
+            }
+
+            AtmosphereWeatherKind.CLEAR_SUNNY -> {
+                if (isNight) {
+                    val angle = oscAngle[index]
+                    val x = (p.seedX * widthPx) + cos(angle) * p.driftAmplitude * density
+                    val y = (p.seedY * heightPx) + sin(angle * 0.8f) * p.driftAmplitude * 0.7f * density
+                    Offset(x, y)
+                } else {
+                    val sway = sin(oscAngle[index]) * p.driftAmplitude * density
+                    val x = positiveMod(p.seedX * widthPx + sway, widthPx)
+                    val y = posYFrac[index] * heightPx
+                    Offset(x, y)
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val MAX_STEP_DT_SECONDS = 0.05f
+        const val RAIN_SPAN_Y = 1.15f
+        const val RAIN_SPAN_X = 1.10f
+        const val SNOW_SPAN_Y = 1.08f
+        const val CLOUD_SPAN_X = 1.24f
+        const val SUN_SPAN_Y = 1.05f
+
+        fun createParticles(
+            weatherKind: AtmosphereWeatherKind,
+            isNight: Boolean,
+            powerSaveMode: Boolean = false,
+        ): List<AtmosphereParticle> {
+            val baseCount = when (weatherKind) {
+                AtmosphereWeatherKind.HEAVY_RAIN_STORM -> 34
+                AtmosphereWeatherKind.RAIN -> 24
+                AtmosphereWeatherKind.SNOW -> 24
+                AtmosphereWeatherKind.FOG_HAZE -> 10
+                AtmosphereWeatherKind.CLOUDY_OVERCAST -> 12
+                AtmosphereWeatherKind.CLEAR_SUNNY -> 18
+            }
+            val count = if (powerSaveMode) (baseCount * 3 / 5).coerceAtLeast(6) else baseCount
+            return List(count) { idx ->
+                val f = idx.toFloat()
+                val bucket = idx % GLOW_RADIUS_BUCKETS
+                AtmosphereParticle(
+                    seedX = ((f * 0.618034f) % 1f),
+                    seedY = ((f * 0.381966f + 0.13f) % 1f),
+                    radiusDp = when (weatherKind) {
+                        AtmosphereWeatherKind.HEAVY_RAIN_STORM -> 1.25f + (idx % 3) * 0.35f
+                        AtmosphereWeatherKind.RAIN -> 1.05f + (idx % 3) * 0.30f
+                        AtmosphereWeatherKind.SNOW -> 2.0f + (idx % 4) * 1.05f
+                        AtmosphereWeatherKind.FOG_HAZE -> 18f + bucket * 7f
+                        AtmosphereWeatherKind.CLOUDY_OVERCAST -> 13f + bucket * 5.5f
+                        AtmosphereWeatherKind.CLEAR_SUNNY -> if (isNight) {
+                            3.0f + bucket * 1.45f
+                        } else {
+                            2.4f + bucket * 1.20f
+                        }
+                    },
+                    radiusBucketIndex = bucket,
+                    speedFactor = when (weatherKind) {
+                        AtmosphereWeatherKind.HEAVY_RAIN_STORM -> 1.15f + (idx % 5) * 0.18f
+                        AtmosphereWeatherKind.FOG_HAZE -> 0.24f + (idx % 4) * 0.08f
+                        AtmosphereWeatherKind.CLOUDY_OVERCAST -> 0.30f + (idx % 4) * 0.09f
+                        else -> 0.65f + (idx % 5) * 0.16f
+                    },
+                    driftAmplitude = when (weatherKind) {
+                        AtmosphereWeatherKind.FOG_HAZE -> 20f + (idx % 4) * 10f
+                        AtmosphereWeatherKind.CLOUDY_OVERCAST -> 14f + (idx % 4) * 8f
+                        else -> 8f + (idx % 4) * 6f
+                    },
+                    phase = (idx * 0.91f) % TWO_PI_F,
+                    alpha = when (weatherKind) {
+                        AtmosphereWeatherKind.HEAVY_RAIN_STORM -> 0.17f + (idx % 3) * 0.06f
+                        AtmosphereWeatherKind.RAIN -> 0.13f + (idx % 3) * 0.05f
+                        AtmosphereWeatherKind.SNOW -> 0.18f + (idx % 4) * 0.06f
+                        AtmosphereWeatherKind.FOG_HAZE -> 0.12f + (idx % 3) * 0.04f
+                        AtmosphereWeatherKind.CLOUDY_OVERCAST -> 0.10f + (idx % 3) * 0.04f
+                        AtmosphereWeatherKind.CLEAR_SUNNY -> if (isNight) {
+                            0.12f + (idx % 4) * 0.05f
+                        } else {
+                            0.11f + (idx % 4) * 0.04f
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Authoritative WMO Weather Code (0–99) classifier.
+ * Eliminates fragile localized weather string matching completely when the server provides `weather_code`.
+ */
+fun classifyAtmosphereWeatherCode(wmoCode: Int): AtmosphereWeatherKind = when (wmoCode) {
+    0, 1 -> AtmosphereWeatherKind.CLEAR_SUNNY
+    2, 3 -> AtmosphereWeatherKind.CLOUDY_OVERCAST
+    45, 48 -> AtmosphereWeatherKind.FOG_HAZE
+    51, 53, 55, 56, 57, 61, 63, 80, 81 -> AtmosphereWeatherKind.RAIN
+    65, 66, 67, 82, 95, 96, 99 -> AtmosphereWeatherKind.HEAVY_RAIN_STORM
+    71, 73, 75, 77, 85, 86 -> AtmosphereWeatherKind.SNOW
+    else -> AtmosphereWeatherKind.CLEAR_SUNNY
+}
+
+/**
+ * Pure JVM-testable weather classifier prioritizing authoritative WMO [CompanionWeather.weatherCode].
+ * Falls back ONLY to canonical machine ASCII [CompanionWeather.condition] / [CompanionWeather.icon]
+ * tokens for legacy backends that do not yet transmit `weather_code`. Never reverse-parses localized
+ * prose labels.
+ */
+fun classifyAtmosphereWeather(weather: CompanionWeather): AtmosphereWeatherKind {
+    weather.weatherCode?.let { return classifyAtmosphereWeatherCode(it) }
+    return classifyAtmosphereWeatherCondition(
+        condition = weather.condition,
+        icon = weather.icon,
+    )
+}
+
+/**
+ * Legacy-compatible canonical ASCII condition/icon enum mapper (zero localized Chinese substring tables).
  */
 fun classifyAtmosphereWeatherCondition(
     condition: String,
-    label: String = "",
+    icon: String = "",
 ): AtmosphereWeatherKind {
-    val fromCondition = classifySpecificToken(condition)
-    if (fromCondition != null) return fromCondition
-
-    val fromLabel = classifySpecificToken(label)
-    if (fromLabel != null) return fromLabel
-
+    classifyCanonicalAsciiCondition(condition)?.let { return it }
+    classifyCanonicalAsciiCondition(icon)?.let { return it }
     return AtmosphereWeatherKind.CLEAR_SUNNY
 }
 
-private fun classifySpecificToken(raw: String): AtmosphereWeatherKind? {
-    val text = raw.trim().lowercase()
-    if (text.isBlank()) return null
+private fun classifyCanonicalAsciiCondition(raw: String): AtmosphereWeatherKind? {
+    val token = raw.trim().lowercase().replace('-', '_').replace(' ', '_')
+    if (token.isBlank()) return null
 
-    // 1. Snow & sleet (check before rain so "雨夹雪" renders snow crystals)
-    if (text.contains("雪") ||
-        text.contains("snow") ||
-        text.contains("sleet") ||
-        text.contains("blizzard") ||
-        text.contains("flurries")
-    ) {
-        return AtmosphereWeatherKind.SNOW
-    }
+    return when {
+        token in setOf("snow", "sleet", "blizzard", "flurries", "light_snow", "heavy_snow", "snow_showers") ||
+            token.contains("snow") || token.contains("sleet") -> AtmosphereWeatherKind.SNOW
 
-    // 2. Heavy rain / rainstorm / thunderstorm
-    if (text.contains("暴雨") ||
-        text.contains("大雨") ||
-        text.contains("雷阵雨") ||
-        text.contains("雷雨") ||
-        text.contains("强阵雨") ||
-        text.contains("thunder") ||
-        text.contains("storm") ||
-        text.contains("heavy rain") ||
-        text.contains("downpour")
-    ) {
-        return AtmosphereWeatherKind.HEAVY_RAIN_STORM
-    }
+        token in setOf("storm", "thunderstorm", "heavy_rain", "downpour", "rainstorm", "squall") ||
+            token.contains("thunder") || token.contains("storm") || token.contains("heavy_rain") ->
+            AtmosphereWeatherKind.HEAVY_RAIN_STORM
 
-    // 3. Light/moderate rain, drizzle, shower
-    if (text.contains("小雨") ||
-        text.contains("中雨") ||
-        text.contains("阵雨") ||
-        text.contains("毛毛雨") ||
-        text.contains("细雨") ||
-        text.contains("冻雨") ||
-        text.contains("雨") ||
-        text.contains("rain") ||
-        text.contains("drizzle") ||
-        text.contains("shower")
-    ) {
-        return AtmosphereWeatherKind.RAIN
-    }
+        token in setOf("rain", "drizzle", "light_drizzle", "light_rain", "moderate_rain", "shower", "showers", "freezing_rain") ||
+            token.contains("rain") || token.contains("drizzle") || token.contains("shower") ->
+            AtmosphereWeatherKind.RAIN
 
-    // 4. Fog, mist, haze, smog, dust
-    if (text.contains("雾") ||
-        text.contains("霾") ||
-        text.contains("沙尘") ||
-        text.contains("浮尘") ||
-        text.contains("扬沙") ||
-        text.contains("fog") ||
-        text.contains("mist") ||
-        text.contains("haze") ||
-        text.contains("smog") ||
-        text.contains("dust") ||
-        text.contains("smoke")
-    ) {
-        return AtmosphereWeatherKind.FOG_HAZE
-    }
+        token in setOf("fog", "mist", "haze", "smog", "dust", "smoke", "sand") ||
+            token.contains("fog") || token.contains("haze") || token.contains("mist") ->
+            AtmosphereWeatherKind.FOG_HAZE
 
-    // 5. Overcast & cloudy (check before clear so "晴间多云" shows soft clouds)
-    if (text.contains("阴") ||
-        text.contains("多云") ||
-        text.contains("少云") ||
-        text.contains("overcast") ||
-        text.contains("cloud") ||
-        text.contains("partly")
-    ) {
-        return AtmosphereWeatherKind.CLOUDY_OVERCAST
-    }
+        token in setOf("cloudy", "overcast", "partly_cloudy", "mostly_cloudy", "clouds") ||
+            token.contains("cloud") || token.contains("overcast") ->
+            AtmosphereWeatherKind.CLOUDY_OVERCAST
 
-    // 6. Explicit sunny / clear — returns null only when blank/generic "clear" so localized label can refine it
-    if (text.contains("晴")) {
-        return AtmosphereWeatherKind.CLEAR_SUNNY
+        token in setOf("clear", "sunny", "fair", "mostly_clear") -> null
+        else -> null
     }
-    return null
 }
 
 /**
@@ -165,15 +335,17 @@ fun shouldAnimateAtmosphere(
 ): Boolean = enabled && isOnline && !reducedMotion
 
 /**
- * Zero-Shader-allocation-per-frame subtle ambient weather canvas adapting to companion weather
- * (full Chinese & English vocabulary) and day/night state.
+ * Zero-Shader-allocation, zero-teleport 60fps ambient storybook weather canvas adapting to
+ * companion weather (WMO `weather_code` & canonical ASCII fallback) and day/night state.
  *
- * Performance architecture:
+ * Performance & fluidity architecture:
  * - All radial gradient shaders are pre-cached once inside [Modifier.drawWithCache] whenever
  *   canvas size, palette, or weather category changes (**0 Shader allocations per draw frame**).
- * - Animation phase is read exclusively inside `onDrawBehind` (**0 recompositions per frame**).
- * - Automatically pauses animation when offline (`!isOnline`) or when system reduced-motion is
- *   enabled, rendering a calm zero-cost static wash to preserve battery.
+ * - Continuous monotonic `withFrameNanos` phase accumulation via [AtmospherePhaseField] (**0
+ *   12-second particle teleports**, **0 recompositions per frame**, **0 allocations per frame**).
+ * - Smooth animated wash color/alpha transitions when weather or day/night changes.
+ * - Automatically adapts particle density on battery saver and pauses cleanly when offline or
+ *   when system reduced-motion is enabled.
  */
 @Composable
 fun BotanicalAtmosphereCanvas(
@@ -189,6 +361,11 @@ fun BotanicalAtmosphereCanvas(
     val reducedMotion = remember(context, respectReducedMotion) {
         respectReducedMotion && isSystemReducedMotionEnabled(context)
     }
+    val powerSaveMode = remember(context) {
+        runCatching {
+            (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+        }.getOrDefault(false)
+    }
     val animate = shouldAnimateAtmosphere(
         enabled = true,
         isOnline = isOnline,
@@ -201,79 +378,35 @@ fun BotanicalAtmosphereCanvas(
     }
     val isNight = weather.isNight
 
-    val particles = remember(weatherKind, isNight) {
-        val count = when (weatherKind) {
-            AtmosphereWeatherKind.HEAVY_RAIN_STORM -> 34
-            AtmosphereWeatherKind.RAIN -> 24
-            AtmosphereWeatherKind.SNOW -> 24
-            AtmosphereWeatherKind.FOG_HAZE -> 10
-            AtmosphereWeatherKind.CLOUDY_OVERCAST -> 12
-            AtmosphereWeatherKind.CLEAR_SUNNY -> 18
-        }
-        List(count) { idx ->
-            val f = idx.toFloat()
-            val bucket = idx % GLOW_RADIUS_BUCKETS
-            AtmosphereParticle(
-                seedX = ((f * 0.618034f) % 1f),
-                seedY = ((f * 0.381966f + 0.13f) % 1f),
-                radiusDp = when (weatherKind) {
-                    AtmosphereWeatherKind.HEAVY_RAIN_STORM -> 1.25f + (idx % 3) * 0.35f
-                    AtmosphereWeatherKind.RAIN -> 1.05f + (idx % 3) * 0.30f
-                    AtmosphereWeatherKind.SNOW -> 2.0f + (idx % 4) * 1.05f
-                    AtmosphereWeatherKind.FOG_HAZE -> 18f + bucket * 7f
-                    AtmosphereWeatherKind.CLOUDY_OVERCAST -> 13f + bucket * 5.5f
-                    AtmosphereWeatherKind.CLEAR_SUNNY -> if (isNight) {
-                        3.0f + bucket * 1.45f
-                    } else {
-                        2.4f + bucket * 1.20f
-                    }
-                },
-                radiusBucketIndex = bucket,
-                speedFactor = when (weatherKind) {
-                    AtmosphereWeatherKind.HEAVY_RAIN_STORM -> 1.15f + (idx % 5) * 0.18f
-                    AtmosphereWeatherKind.FOG_HAZE -> 0.24f + (idx % 4) * 0.08f
-                    AtmosphereWeatherKind.CLOUDY_OVERCAST -> 0.30f + (idx % 4) * 0.09f
-                    else -> 0.65f + (idx % 5) * 0.16f
-                },
-                driftAmplitude = when (weatherKind) {
-                    AtmosphereWeatherKind.FOG_HAZE -> 20f + (idx % 4) * 10f
-                    AtmosphereWeatherKind.CLOUDY_OVERCAST -> 14f + (idx % 4) * 8f
-                    else -> 8f + (idx % 4) * 6f
-                },
-                phase = (idx * 0.91f) % (2f * PI.toFloat()),
-                alpha = when (weatherKind) {
-                    AtmosphereWeatherKind.HEAVY_RAIN_STORM -> 0.17f + (idx % 3) * 0.06f
-                    AtmosphereWeatherKind.RAIN -> 0.13f + (idx % 3) * 0.05f
-                    AtmosphereWeatherKind.SNOW -> 0.18f + (idx % 4) * 0.06f
-                    AtmosphereWeatherKind.FOG_HAZE -> 0.12f + (idx % 3) * 0.04f
-                    AtmosphereWeatherKind.CLOUDY_OVERCAST -> 0.10f + (idx % 3) * 0.04f
-                    AtmosphereWeatherKind.CLEAR_SUNNY -> if (isNight) {
-                        0.12f + (idx % 4) * 0.05f
-                    } else {
-                        0.11f + (idx % 4) * 0.04f
-                    }
-                },
-            )
-        }
-    }
-
-    val progressState: State<Float> = if (animate) {
-        val transition = rememberInfiniteTransition(label = "botanical_atmosphere")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 12000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
+    val phaseField = remember(weatherKind, isNight, powerSaveMode) {
+        AtmospherePhaseField(
+            weatherKind = weatherKind,
+            isNight = isNight,
+            particles = AtmospherePhaseField.createParticles(
+                weatherKind = weatherKind,
+                isNight = isNight,
+                powerSaveMode = powerSaveMode,
             ),
-            label = "atmosphere_phase",
         )
-    } else {
-        // Static serene wash when offline or reduced-motion: 0 animation frames & 0 wakeups.
-        remember { mutableFloatStateOf(0.25f) }
     }
 
-    val glowColor = when (weatherKind) {
+    val frameTickState = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(animate, phaseField) {
+        if (!animate) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val dtSec = (frameNanos - lastFrameNanos) / 1_000_000_000f
+                    phaseField.step(dtSec)
+                    frameTickState.longValue++
+                }
+                lastFrameNanos = frameNanos
+            }
+        }
+    }
+
+    val targetGlowColor = when (weatherKind) {
         AtmosphereWeatherKind.RAIN,
         AtmosphereWeatherKind.HEAVY_RAIN_STORM,
         -> colors.accentPrimary
@@ -286,6 +419,11 @@ fun BotanicalAtmosphereCanvas(
 
         AtmosphereWeatherKind.CLEAR_SUNNY -> colors.warmLamp
     }
+    val glowColor by animateColorAsState(
+        targetValue = targetGlowColor,
+        animationSpec = BotanicalMotion.effectsDefault(),
+        label = "atmosphere_wash_color",
+    )
 
     val particleGlowColor = when (weatherKind) {
         AtmosphereWeatherKind.FOG_HAZE -> if (colors.isDark) colors.textSecondary else colors.hairlineRim
@@ -294,11 +432,16 @@ fun BotanicalAtmosphereCanvas(
         else -> colors.accentPrimary
     }
 
-    val washAlpha = when (weatherKind) {
+    val targetWashAlpha = when (weatherKind) {
         AtmosphereWeatherKind.FOG_HAZE -> if (colors.isDark) 0.13f else 0.14f
         AtmosphereWeatherKind.CLOUDY_OVERCAST -> if (colors.isDark) 0.10f else 0.09f
         else -> if (colors.isDark) 0.14f else 0.11f
     }
+    val washAlpha by animateFloatAsState(
+        targetValue = targetWashAlpha,
+        animationSpec = BotanicalMotion.effectsDefault(),
+        label = "atmosphere_wash_alpha",
+    )
 
     Spacer(
         modifier = modifier.drawWithCache {
@@ -341,7 +484,7 @@ fun BotanicalAtmosphereCanvas(
 
             val rainColor = colors.accentPrimary
             val snowColor = if (colors.isDark) Color.White else colors.accentPrimary.copy(alpha = 0.72f)
-            val twoPi = (2.0 * PI).toFloat()
+            val particles = phaseField.particles
 
             onDrawBehind {
                 if (w <= 0f || h <= 0f) return@onDrawBehind
@@ -356,7 +499,9 @@ fun BotanicalAtmosphereCanvas(
                 // If offline or reduced-motion, keep only the tranquil ambient wash (0 particle motion).
                 if (!animate) return@onDrawBehind
 
-                val progress = progressState.value
+                // Read monotonic frame tick strictly inside draw phase (0 recompositions per frame!)
+                @Suppress("UNUSED_VARIABLE")
+                val tick = frameTickState.longValue
 
                 for (idx in particles.indices) {
                     val p = particles[idx]
@@ -364,15 +509,12 @@ fun BotanicalAtmosphereCanvas(
                         AtmosphereWeatherKind.RAIN,
                         AtmosphereWeatherKind.HEAVY_RAIN_STORM,
                         -> {
-                            val fallMult = if (weatherKind == AtmosphereWeatherKind.HEAVY_RAIN_STORM) 4.4f else 3.2f
-                            val slantMult = if (weatherKind == AtmosphereWeatherKind.HEAVY_RAIN_STORM) 0.75f else 0.55f
-                            val yFrac = (p.seedY + progress * fallMult * p.speedFactor) % 1.15f - 0.08f
-                            val xFrac = (p.seedX - progress * slantMult * p.speedFactor + 2f) % 1.1f - 0.05f
-                            val start = Offset(xFrac * w, yFrac * h)
+                            val start = phaseField.computeNormalizedPosition(idx, w, h, density)
+                            val yNorm = phaseField.posYFrac[idx] / AtmospherePhaseField.RAIN_SPAN_Y
                             val len = (14f + p.radiusDp * 6.5f) * density
                             val end = Offset(start.x - len * 0.24f, start.y + len)
                             drawLine(
-                                color = rainColor.copy(alpha = p.alpha),
+                                color = rainColor.copy(alpha = (p.alpha * edgeFadeAlpha(yNorm, 0.06f)).coerceIn(0f, 1f)),
                                 start = start,
                                 end = end,
                                 strokeWidth = p.radiusDp * density * 0.8f,
@@ -381,31 +523,28 @@ fun BotanicalAtmosphereCanvas(
                         }
 
                         AtmosphereWeatherKind.SNOW -> {
-                            val yFrac = (p.seedY + progress * p.speedFactor) % 1.08f - 0.04f
-                            val sway = sin(progress * twoPi + p.phase) * p.driftAmplitude * density
-                            val x = ((p.seedX * w) + sway + w) % w
-                            val y = yFrac * h
+                            val pos = phaseField.computeNormalizedPosition(idx, w, h, density)
+                            val yNorm = phaseField.posYFrac[idx] / AtmospherePhaseField.SNOW_SPAN_Y
                             val r = p.radiusDp * density
+                            val baseAlpha = if (colors.isDark) p.alpha else p.alpha * 1.35f
                             drawCircle(
                                 color = snowColor.copy(
-                                    alpha = (if (colors.isDark) p.alpha else p.alpha * 1.35f).coerceIn(0f, 1f),
+                                    alpha = (baseAlpha * edgeFadeAlpha(yNorm, 0.07f)).coerceIn(0f, 1f),
                                 ),
                                 radius = r,
-                                center = Offset(x, y),
+                                center = pos,
                             )
                         }
 
                         AtmosphereWeatherKind.FOG_HAZE,
                         AtmosphereWeatherKind.CLOUDY_OVERCAST,
                         -> {
-                            val drift = progress * p.speedFactor
-                            val x = ((p.seedX + drift) % 1.24f - 0.12f) * w
-                            val y = (p.seedY * 0.72f + 0.08f) * h +
-                                sin(progress * twoPi + p.phase) * p.driftAmplitude * 0.35f * density
+                            val pos = phaseField.computeNormalizedPosition(idx, w, h, density)
+                            val xNorm = phaseField.posXFrac[idx] / AtmospherePhaseField.CLOUD_SPAN_X
                             val bucket = p.radiusBucketIndex
                             val r = bucketRadiusPx[bucket]
-                            val effectiveAlpha = (p.alpha * 1.45f).coerceIn(0f, 0.32f)
-                            translate(left = x, top = y) {
+                            val effectiveAlpha = (p.alpha * 1.45f * edgeFadeAlpha(xNorm, 0.10f)).coerceIn(0f, 0.32f)
+                            translate(left = pos.x, top = pos.y) {
                                 drawCircle(
                                     brush = cachedGlowBrushes[bucket],
                                     radius = r,
@@ -418,14 +557,12 @@ fun BotanicalAtmosphereCanvas(
                         AtmosphereWeatherKind.CLEAR_SUNNY -> {
                             val bucket = p.radiusBucketIndex
                             val r = bucketRadiusPx[bucket]
+                            val pos = phaseField.computeNormalizedPosition(idx, w, h, density)
                             if (isNight) {
-                                // Warm window-lamp firefly bokeh (pre-cached Brush + GPU translate)
-                                val angle = progress * twoPi * p.speedFactor + p.phase
-                                val x = (p.seedX * w) + cos(angle) * p.driftAmplitude * density
-                                val y = (p.seedY * h) + sin(angle * 0.8f) * p.driftAmplitude * 0.7f * density
+                                val angle = phaseField.oscAngle[idx]
                                 val pulse = 0.55f + 0.45f * sin(angle * 2f)
                                 val effectiveAlpha = (p.alpha * pulse * 1.3f).coerceIn(0f, 1f)
-                                translate(left = x, top = y) {
+                                translate(left = pos.x, top = pos.y) {
                                     drawCircle(
                                         brush = cachedGlowBrushes[bucket],
                                         radius = r,
@@ -434,13 +571,9 @@ fun BotanicalAtmosphereCanvas(
                                     )
                                 }
                             } else {
-                                // Soft botanical sunlight motes floating upward gently
-                                val yFrac = (p.seedY - progress * 0.45f * p.speedFactor + 2f) % 1.05f
-                                val sway = sin(progress * twoPi + p.phase) * p.driftAmplitude * density
-                                val x = ((p.seedX * w) + sway + w) % w
-                                val y = yFrac * h
-                                val effectiveAlpha = (p.alpha * 1.2f).coerceIn(0f, 1f)
-                                translate(left = x, top = y) {
+                                val yNorm = phaseField.posYFrac[idx] / AtmospherePhaseField.SUN_SPAN_Y
+                                val effectiveAlpha = (p.alpha * 1.2f * edgeFadeAlpha(yNorm, 0.08f)).coerceIn(0f, 1f)
+                                translate(left = pos.x, top = pos.y) {
                                     drawCircle(
                                         brush = cachedGlowBrushes[bucket],
                                         radius = r,

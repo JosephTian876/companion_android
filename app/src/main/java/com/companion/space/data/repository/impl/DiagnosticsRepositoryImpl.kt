@@ -246,6 +246,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
                     MapFeatureMode.PURE_COMPANION -> "已跳过（当前为纯陪伴模式）"
                     else -> "已跳过（服务端未开启地图插件，不影响核心陪伴功能）"
                 },
+                requiresExtensions = setOf("world_map"),
             )
         } else if (baseUrl.isNotBlank() && !token.isNullOrBlank()) {
             val t0 = System.currentTimeMillis()
@@ -258,6 +259,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
                     status = DiagnosticStatus.PASS,
                     detail = "陪伴地图服务运行正常",
                     latencyMs = latency,
+                    requiresExtensions = setOf("world_map"),
                 )
                 is GatewayResult.Error -> DiagnosticCheckItem(
                     id = "map_companion",
@@ -265,6 +267,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
                     status = if (mapAvailable) DiagnosticStatus.WARN else DiagnosticStatus.SKIPPED,
                     detail = "陪伴地图插件未安装或未启动（不影响核心功能）",
                     latencyMs = latency,
+                    requiresExtensions = setOf("world_map"),
                 )
             }
         } else {
@@ -273,6 +276,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
                 title = "陪伴地图服务",
                 status = DiagnosticStatus.SKIPPED,
                 detail = "未配对登录，已跳过地图探测",
+                requiresExtensions = setOf("world_map"),
             )
         }
 

@@ -203,6 +203,7 @@ data class DiagnosticCheckItem(
     val actionHint: String = "",
     val actionType: DiagnosticActionType? = null,
     val actionLabel: String = "",
+    val requiresExtensions: Set<String> = emptySet(),
 )
 
 data class DiscoveredGateway(

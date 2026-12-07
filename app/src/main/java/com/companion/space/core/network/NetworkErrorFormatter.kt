@@ -34,7 +34,7 @@ object NetworkErrorFormatter {
         val lower = combined.lowercase()
 
         return when {
-            cause is MalformedIpAddressException || raw.contains("不是有效的 IP 地址") -> FormattedNetworkError(
+            cause is MalformedIpAddressException -> FormattedNetworkError(
                 title = "地址格式有误",
                 message = raw.ifBlank { "地址格式有误，请检查是否多输或漏输了数字。" },
                 hint = "",
@@ -48,9 +48,7 @@ object NetworkErrorFormatter {
 
             cause is UntrustedCleartextPublicHostException ||
                 cause is SecurityException ||
-                raw.contains("公网", ignoreCase = true) ||
-                raw.contains("明文", ignoreCase = true) ||
-                raw.contains("HTTPS", ignoreCase = true) -> FormattedNetworkError(
+                lower.contains("cleartext http traffic") -> FormattedNetworkError(
                 title = "连接安全提示",
                 message = raw.ifBlank { "公网连接默认建议使用 HTTPS 加密地址，若这是你信任的自建服务也可选择仍用 HTTP 连接。" },
                 hint = "如支持加密访问，建议改用 https:// 开头。",
@@ -118,19 +116,23 @@ object NetworkErrorFormatter {
         val errCodeLower = errorCode.orEmpty().lowercase()
 
         return when {
+            errCodeLower in setOf("public_plaintext_denied", "cleartext_public_host_denied") ->
+                "公网连接默认建议使用 HTTPS 加密地址，如确认信任当前自建服务可在设置中允许该主机。"
+
+            errCodeLower in setOf("malformed_ip_address", "invalid_host") ->
+                cleanServer.ifBlank { "地址格式有误，请检查是否多输或漏输了数字。" }
+
             errCodeLower.contains("request_conflict") ||
-                rawServerLower.contains("参数已变化") ||
                 rawServerLower.contains("already used with different") ->
                 ROOM_REQUEST_CONFLICT_MESSAGE
 
             uncertain ||
                 errCodeLower.contains("result_unknown") ||
                 errCodeLower.contains("uncertain") ||
-                rawServerLower.contains("request_id") ||
-                rawServer.contains("暂不可确认") ->
+                rawServerLower.contains("request_id") ->
                 ROOM_SYNC_UNCERTAIN_MESSAGE
 
-            errCodeLower.contains("expired") || errCodeLower.contains("qr") && httpCode in setOf(400, 404, 410) ->
+            errCodeLower.contains("expired") || (errCodeLower.contains("qr") && httpCode in setOf(400, 404, 410)) ->
                 "配对二维码已过期或已使用，请在电脑端重新生成一张新的二维码后再扫。"
 
             httpCode == 401 ->
@@ -172,14 +174,12 @@ object NetworkErrorFormatter {
         if (trimmed.isEmpty()) return ""
         val lower = trimmed.lowercase()
         if (lower.contains("mobile_together_request_conflict") ||
-            lower.contains("already used with different") ||
-            trimmed.contains("参数已变化")
+            lower.contains("already used with different")
         ) {
             return ROOM_REQUEST_CONFLICT_MESSAGE
         }
         if (lower.contains("request_id") ||
-            lower.contains("mobile_together_result_unknown") ||
-            trimmed.contains("暂不可确认")
+            lower.contains("mobile_together_result_unknown")
         ) {
             return ROOM_SYNC_UNCERTAIN_MESSAGE
         }

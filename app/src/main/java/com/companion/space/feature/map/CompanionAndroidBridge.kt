@@ -337,6 +337,67 @@ object CompanionAndroidBridgeHelper {
         }
     }
 
+    data class HapticDispatchSpec(
+        val style: String,
+        val feedbackConstant: Int,
+        val fallbackEmotion: HapticEmotion,
+    )
+
+    /**
+     * Pure JVM-testable linear-motor haptic mapping for the Map WebView JS bridge
+     * (`performHaptic("tick" | "soft" | "arrive")` and legacy `triggerHaptic`).
+     */
+    fun resolveHapticSpec(
+        style: String?,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): HapticDispatchSpec {
+        val normalized = style?.trim()?.lowercase().orEmpty()
+        return when (normalized) {
+            "arrive", "arrival" -> HapticDispatchSpec(
+                style = "arrive",
+                feedbackConstant = if (sdkInt >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.CONFIRM
+                } else {
+                    HapticFeedbackConstants.VIRTUAL_KEY
+                },
+                fallbackEmotion = HapticEmotion.HOME_ARRIVAL,
+            )
+            "confirm", "success", "landmark", "cobuild" -> HapticDispatchSpec(
+                style = normalized,
+                feedbackConstant = if (sdkInt >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.CONFIRM
+                } else {
+                    HapticFeedbackConstants.VIRTUAL_KEY
+                },
+                fallbackEmotion = HapticEmotion.COMPANION_REPLY,
+            )
+            "soft", "gentle", "lamp", "vinyl" -> HapticDispatchSpec(
+                style = "soft",
+                feedbackConstant = if (sdkInt >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.GESTURE_START
+                } else {
+                    HapticFeedbackConstants.KEYBOARD_TAP
+                },
+                fallbackEmotion = HapticEmotion.TAB_TICK,
+            )
+            "heavy", "room", "impact" -> HapticDispatchSpec(
+                style = normalized,
+                feedbackConstant = HapticFeedbackConstants.LONG_PRESS,
+                fallbackEmotion = HapticEmotion.HOME_ARRIVAL,
+            )
+            "medium", "click", "tap", "place" -> HapticDispatchSpec(
+                style = normalized,
+                feedbackConstant = HapticFeedbackConstants.CONTEXT_CLICK,
+                fallbackEmotion = HapticEmotion.COMPANION_REPLY,
+            )
+            else -> HapticDispatchSpec(
+                style = if (normalized.isBlank()) "tick" else normalized,
+                feedbackConstant = HapticFeedbackConstants.CLOCK_TICK,
+                fallbackEmotion = HapticEmotion.TAB_TICK,
+            )
+        }
+    }
+
     fun sanitizeFileTitle(rawTitle: String?): String {
         val cleaned = rawTitle.orEmpty()
             .trim()
@@ -368,6 +429,7 @@ class CompanionAndroidBridge(
     private val sessionTokenProvider: (suspend () -> String?)? = null,
     private val currentPageUrlProvider: (() -> String?)? = null,
     private val onRequestSessionRefreshCallback: (suspend () -> Boolean)? = null,
+    private val onAuthExpiredCallback: ((String?) -> Unit)? = null,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val viewProvider = viewRefProvider
@@ -398,6 +460,9 @@ class CompanionAndroidBridge(
     @Volatile
     private var onRequestSessionRefreshListener: (suspend () -> Boolean)? = onRequestSessionRefreshCallback
 
+    @Volatile
+    private var onAuthExpiredListener: ((String?) -> Unit)? = onAuthExpiredCallback
+
     fun updateCallbacks(
         onMapReady: () -> Unit,
         onOpenNativeSubView: (CompanionAndroidBridgeHelper.NativeSubViewTarget) -> Unit,
@@ -407,6 +472,7 @@ class CompanionAndroidBridge(
         onCoBuildEvent: (String?) -> Unit = onCoBuildEventListener,
         onOpenQuickChat: (CompanionAndroidBridgeHelper.QuickChatContext) -> Unit = onOpenQuickChatListener,
         onRequestSessionRefresh: (suspend () -> Boolean)? = onRequestSessionRefreshListener,
+        onAuthExpired: ((String?) -> Unit)? = onAuthExpiredListener,
     ) {
         onMapReadyListener = onMapReady
         onOpenSubViewListener = onOpenNativeSubView
@@ -416,10 +482,52 @@ class CompanionAndroidBridge(
         onCoBuildEventListener = onCoBuildEvent
         onOpenQuickChatListener = onOpenQuickChat
         onRequestSessionRefreshListener = onRequestSessionRefresh
+        onAuthExpiredListener = onAuthExpired
+    }
+
+    /**
+     * Releases all screen-scoped Compose / ViewModel callback references when `MapStageScreen`
+     * leaves composition while the Activity-retained WebView stays alive in memory.
+     */
+    fun clearScreenCallbacks() {
+        onOpenSubViewListener = {}
+        onLocationSyncListener = {}
+        onPostcardFeedbackListener = {}
+        onViewChangedListener = {}
+        onCoBuildEventListener = {}
+        onOpenQuickChatListener = {}
     }
 
     @JavascriptInterface
     fun requestSessionRefresh() {
+        val expiredHandler = onAuthExpiredListener
+        if (expiredHandler != null) {
+            mainHandler.post { expiredHandler("js_request_session_refresh") }
+            return
+        }
+        val refresher = onRequestSessionRefreshListener ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { refresher() }
+        }
+    }
+
+    /**
+     * JS bridge hook invoked by the map frontend when WS closes with code `1006`
+     * and `/api/auth/ping` (or HTTP probe) confirms `401 Unauthorized`. Triggers automatic silent
+     * session renewal & cookie re-priming without tearing down the live WebGL2 canvas.
+     */
+    @JavascriptInterface
+    fun onAuthExpired() {
+        onAuthExpired("ws_1006_probe")
+    }
+
+    @JavascriptInterface
+    fun onAuthExpired(reason: String?) {
+        val handler = onAuthExpiredListener
+        if (handler != null) {
+            mainHandler.post { handler(reason) }
+            return
+        }
         val refresher = onRequestSessionRefreshListener ?: return
         scope.launch(Dispatchers.IO) {
             runCatching { refresher() }
@@ -454,33 +562,32 @@ class CompanionAndroidBridge(
         mainHandler.post { onCoBuildEventListener(detailJson) }
     }
 
+    /**
+     * Linear-motor haptic bridge (`window.CompanionAndroidBridge.performHaptic("tick" | "soft" | "arrive")`)
+     * for furniture taps, floor switches, and companion arrival moments.
+     */
+    @JavascriptInterface
+    fun performHaptic() {
+        triggerHaptic("tick")
+    }
+
+    @JavascriptInterface
+    fun performHaptic(style: String?) {
+        triggerHaptic(style)
+    }
+
     @JavascriptInterface
     fun triggerHaptic(style: String?) {
-        val normalized = style?.trim()?.lowercase().orEmpty()
+        val spec = CompanionAndroidBridgeHelper.resolveHapticSpec(style)
         mainHandler.post {
             val view = viewProvider()
             val performed = if (view != null) {
-                val constant = when (normalized) {
-                    "confirm", "success", "landmark", "cobuild" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        HapticFeedbackConstants.CONFIRM
-                    } else {
-                        HapticFeedbackConstants.VIRTUAL_KEY
-                    }
-                    "heavy", "room", "impact" -> HapticFeedbackConstants.LONG_PRESS
-                    "medium", "click", "tap", "place" -> HapticFeedbackConstants.CONTEXT_CLICK
-                    else -> HapticFeedbackConstants.CLOCK_TICK
-                }
-                runCatching { view.performHapticFeedback(constant) }.getOrDefault(false)
+                runCatching { view.performHapticFeedback(spec.feedbackConstant) }.getOrDefault(false)
             } else {
                 false
             }
             if (!performed) {
-                val emotion = when (normalized) {
-                    "confirm", "success", "landmark", "room", "cobuild", "place" -> HapticEmotion.COMPANION_REPLY
-                    "heavy" -> HapticEmotion.HOME_ARRIVAL
-                    else -> HapticEmotion.TAB_TICK
-                }
-                hapticEngine.perform(emotion)
+                hapticEngine.perform(spec.fallbackEmotion)
             }
         }
     }
