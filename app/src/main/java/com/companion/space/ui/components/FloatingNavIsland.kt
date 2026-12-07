@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Explore
@@ -64,6 +63,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.ui.theme.BotanicalMotion
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import com.companion.space.ui.theme.botanicalFrostedGlassBackdrop
 import com.companion.space.ui.theme.botanicalGlassSheen
@@ -192,8 +192,8 @@ fun FloatingNavIsland(
     val colors = BotanicalTheme.colors
     val frostedDepth = BotanicalTheme.frostedDepth
     val selectedIndex = activeTabs.indexOf(selectedTab).coerceIn(0, activeTabs.lastIndex)
-    val islandCornerRadius = 30.dp
-    val islandShape = RoundedCornerShape(islandCornerRadius)
+    val islandCornerRadius = BotanicalRadius.NavIslandOuter
+    val islandShape = BotanicalRadius.NavIslandOuterShape
     val outerHorizontalPadding = if (activeTabs.size <= 4) 14.dp else 12.dp
     val innerHorizontalPadding = 5.dp
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -266,10 +266,10 @@ fun FloatingNavIsland(
                                 isRtl = isRtl,
                             )
                         }
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(BotanicalRadius.NavIslandInnerShape)
                         .background(colors.navIndicator)
                         .botanicalSpecularTopRim(
-                            cornerRadius = 22.dp,
+                            cornerRadius = BotanicalRadius.NavIslandInner,
                             rimColor = colors.specularRimTop,
                             enabled = true,
                             isDark = colors.isDark,
@@ -306,7 +306,7 @@ fun FloatingNavIsland(
                                     scaleX = s
                                     scaleY = s
                                 }
-                                .clip(RoundedCornerShape(22.dp))
+                                .clip(BotanicalRadius.NavIslandInnerShape)
                                 .semantics { selected = isSelected }
                                 .clickable(
                                     interactionSource = interactionSource,

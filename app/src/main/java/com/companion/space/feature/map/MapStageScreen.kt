@@ -42,7 +42,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -116,6 +115,7 @@ import com.companion.space.ui.theme.CompanionPredictiveBackHandler
 import com.companion.space.ui.theme.predictiveBackGraphics
 import com.companion.space.ui.theme.rememberPredictiveBackState
 import com.companion.space.ui.theme.rememberPredictiveBackTransform
+import androidx.compose.foundation.shape.CircleShape
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -461,7 +461,7 @@ fun MapStageScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 color = colors.accentSoft,
                 border = BorderStroke(1.dp, colors.accentBorder),
             ) {
@@ -556,7 +556,7 @@ fun MapStageScreen(
                             ) {
                                 item(key = "globe_warming_bar") {
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = MaterialTheme.shapes.small,
                                         color = colors.accentSoft,
                                         border = BorderStroke(1.dp, colors.accentBorder),
                                     ) {
@@ -590,7 +590,7 @@ fun MapStageScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(2.5.dp)
-                                                    .clip(RoundedCornerShape(999.dp)),
+                                                    .clip(CircleShape),
                                                 color = colors.accentPrimary,
                                                 trackColor = colors.surface,
                                             )
@@ -606,7 +606,7 @@ fun MapStageScreen(
                             ) {
                                 item(key = "globe_renderer_lost_banner") {
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = MaterialTheme.shapes.small,
                                         color = colors.accentSoft,
                                         border = BorderStroke(1.dp, colors.accentBorder),
                                     ) {
@@ -653,7 +653,7 @@ fun MapStageScreen(
                             retainedWebState.inlineError?.let { webErr ->
                                 item(key = "globe_inline_error") {
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = MaterialTheme.shapes.small,
                                         color = colors.warmLampSoft,
                                         border = BorderStroke(1.dp, colors.warmLampBorder),
                                     ) {
@@ -702,7 +702,7 @@ fun MapStageScreen(
                             if (retainedWebState.isWebGlUnsupported) {
                                 item(key = "webgl_unsupported_note") {
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = MaterialTheme.shapes.small,
                                         color = colors.surfaceElevated,
                                         border = BorderStroke(1.dp, colors.hairlineRim),
                                     ) {
@@ -920,9 +920,9 @@ fun MapStageScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .background(colors.surfaceElevated)
-                            .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp))
+                            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -1022,9 +1022,9 @@ private fun UnifiedLocationHeaderBar(
             modifier = Modifier
                 .weight(1f)
                 .height(34.dp)
-                .clip(RoundedCornerShape(999.dp))
+                .clip(CircleShape)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.hairlineRim, RoundedCornerShape(999.dp))
+                .border(1.dp, colors.hairlineRim, CircleShape)
                 .padding(2.5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1044,7 +1044,7 @@ private fun UnifiedLocationHeaderBar(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(CircleShape)
                         .background(bgColor)
                         .clickable { onSelectSegment(segment) },
                     contentAlignment = Alignment.Center,
@@ -1079,9 +1079,9 @@ private fun UnifiedLocationHeaderBar(
             Box(
                 modifier = Modifier
                     .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(MaterialTheme.shapes.extraSmall)
                     .background(toggleBg)
-                    .border(1.dp, toggleBorder, RoundedCornerShape(10.dp))
+                    .border(1.dp, toggleBorder, MaterialTheme.shapes.extraSmall)
                     .combinedClickable(
                         onClick = {
                             if (canUseLiveEarth) {
@@ -1308,7 +1308,7 @@ private fun NativeSceneStageContent(
                         actions.forEach { action ->
                             AssistChip(
                                 onClick = { onTriggerAction(action) },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 label = { Text(action, maxLines = 1, softWrap = false) },
                             )
                         }
@@ -1317,7 +1317,7 @@ private fun NativeSceneStageContent(
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = onOpenIndoor,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, colors.accentBorder),
                     ) {
                         Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1489,7 +1489,7 @@ private fun IndoorStageContent(
                         actions.forEach { action ->
                             AssistChip(
                                 onClick = { onTriggerAction(action) },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 label = { Text(action, maxLines = 1, softWrap = false) },
                             )
                         }
@@ -1544,14 +1544,14 @@ private fun SceneChatHistoryCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(MaterialTheme.shapes.medium)
                             .background(
                                 if (msg.isUser) colors.accentSoft else colors.surfaceElevated,
                             )
                             .border(
                                 1.dp,
                                 if (msg.isUser) colors.accentBorder else colors.hairlineRim,
-                                RoundedCornerShape(16.dp),
+                                MaterialTheme.shapes.medium,
                             )
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
@@ -1580,7 +1580,7 @@ private fun SceneLightChatBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         color = colors.frostedCardStrong,
         border = BorderStroke(1.dp, colors.hairlineRim),
         shadowElevation = if (colors.isDark) 3.dp else 1.5.dp,
@@ -1597,7 +1597,7 @@ private fun SceneLightChatBar(
                 onValueChange = onChatInputChange,
                 placeholder = { Text("在房间里轻声对${roleName}说…") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.weight(1f),
             )
             IconButton(

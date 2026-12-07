@@ -74,6 +74,7 @@ import com.companion.space.core.icon.AppIconManager
 import com.companion.space.core.icon.AppIconPreset
 import com.companion.space.ui.components.CompanionAvatar
 import com.companion.space.ui.components.CompanionBottomSheet
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 
 /**
@@ -138,7 +139,7 @@ fun AppIconCustomizerSheet(
 
             state.feedbackMessage?.let { msg ->
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = if (state.isFeedbackError) colors.coralAlertSoft else colors.accentSoft,
                     border = BorderStroke(
                         width = 1.dp,
@@ -205,7 +206,7 @@ fun AppIconCustomizerSheet(
                 Surface(
                     onClick = { viewModel.pinCompanionAvatarDirectly() },
                     enabled = !state.isPinningCompanionAvatar,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = colors.accentSoft,
                     border = BorderStroke(1.dp, colors.accentBorder),
                     modifier = Modifier.fillMaxWidth(),
@@ -221,7 +222,7 @@ fun AppIconCustomizerSheet(
                             avatarUrl = state.companionAvatarUrl,
                             roleName = state.companionDisplayName,
                             isPaired = state.hasSyncedCompanionAvatar,
-                            shape = RoundedCornerShape(13.dp),
+                            shape = MaterialTheme.shapes.small,
                             borderWidth = 1.5.dp,
                             fallbackIconSize = 20.dp,
                             initialStyle = MaterialTheme.typography.titleMedium,
@@ -253,7 +254,7 @@ fun AppIconCustomizerSheet(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(MaterialTheme.shapes.extraSmall)
                                 .background(colors.accentPrimary),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -278,9 +279,9 @@ fun AppIconCustomizerSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(MaterialTheme.shapes.medium)
                         .background(colors.surfaceElevated)
-                        .border(1.dp, colors.hairlineRim, RoundedCornerShape(18.dp))
+                        .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -289,8 +290,8 @@ fun AppIconCustomizerSheet(
                     Box(
                         modifier = Modifier
                             .size(72.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .border(1.5.dp, colors.accentBorder, RoundedCornerShape(18.dp)),
+                            .clip(MaterialTheme.shapes.medium)
+                            .border(1.5.dp, colors.accentBorder, MaterialTheme.shapes.medium),
                         contentAlignment = Alignment.Center,
                     ) {
                         val customBmp: Bitmap? = state.customPreviewBitmap
@@ -323,7 +324,7 @@ fun AppIconCustomizerSheet(
                                 AppIconPresetArtwork(
                                     preset = state.activePreset,
                                     size = 72.dp,
-                                    cornerRadius = 18.dp,
+                                    cornerRadius = BotanicalRadius.Panel,
                                 )
                             }
                         }
@@ -350,7 +351,7 @@ fun AppIconCustomizerSheet(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                     )
                                 },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 modifier = Modifier
@@ -364,7 +365,7 @@ fun AppIconCustomizerSheet(
                             OutlinedButton(
                                 onClick = viewModel::loadFromCompanionAvatar,
                                 enabled = !state.isLoadingImage,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 modifier = Modifier
@@ -385,14 +386,14 @@ fun AppIconCustomizerSheet(
                     label = { Text("自定义图标名称") },
                     placeholder = { Text("例如：陪伴空间，或伙伴的名字") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 )
 
                 Button(
                     onClick = { viewModel.pinCustomIcon(iconLabel) },
                     enabled = !state.isLoadingImage,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.accentOnPrimary,
@@ -433,12 +434,12 @@ private fun IconPresetTile(
     val colors = BotanicalTheme.colors
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.medium)
             .background(if (selected) colors.accentSoft else colors.surfaceElevated)
             .border(
                 width = if (selected) 1.5.dp else 1.dp,
                 color = if (selected) colors.accentPrimary else colors.hairlineRim,
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
             )
             .clickable(onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 8.dp),
@@ -449,7 +450,7 @@ private fun IconPresetTile(
             AppIconPresetArtwork(
                 preset = preset,
                 size = 54.dp,
-                cornerRadius = 15.dp,
+                cornerRadius = BotanicalRadius.SubCard,
             )
             if (selected) {
                 Box(

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -203,9 +202,9 @@ fun PrivacyPreviewPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(MaterialTheme.shapes.medium)
                     .background(colors.surfaceElevated)
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                     .padding(14.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -336,7 +335,7 @@ fun PrivacyPreviewPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(MaterialTheme.shapes.extraSmall)
                     .clickable { showPreciseDetails = !showPreciseDetails }
                     .padding(top = 10.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -360,7 +359,7 @@ fun PrivacyPreviewPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 10.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(MaterialTheme.shapes.small)
                         .background(colors.surfaceElevated)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -450,7 +449,7 @@ fun PrivacyPreviewPanel(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
@@ -472,7 +471,7 @@ fun PrivacyPreviewPanel(
                             noteInput = preset
                             onUpdateActivityNote(preset)
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                         label = { Text(preset, maxLines = 1, softWrap = false) },
                     )
                 }
@@ -559,9 +558,9 @@ fun PrivacyPreviewPanel(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(MaterialTheme.shapes.small)
                         .background(colors.accentSoft)
-                        .border(1.dp, colors.accentBorder, RoundedCornerShape(14.dp)),
+                        .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -614,9 +613,9 @@ fun PrivacyPreviewPanel(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(MaterialTheme.shapes.small)
                         .background(colors.warmLampSoft)
-                        .border(1.dp, colors.warmLampBorder, RoundedCornerShape(14.dp)),
+                        .border(1.dp, colors.warmLampBorder, MaterialTheme.shapes.small),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -672,7 +671,7 @@ private fun BentoPrivacyActionTile(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.height(74.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         color = containerColor,
         border = BorderStroke(1.dp, borderColor),
         tonalElevation = 0.dp,
@@ -807,9 +806,9 @@ fun PrivacyPreviewBottomSheet(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .background(colors.accentSoft)
-                            .border(1.dp, colors.accentBorder, RoundedCornerShape(13.dp)),
+                            .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(

@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Call
@@ -67,6 +66,7 @@ import com.companion.space.ui.components.SegmentedTabItem
 import com.companion.space.ui.theme.BotanicalMotion
 import com.companion.space.ui.theme.BotanicalTheme
 import java.util.Locale
+import androidx.compose.foundation.shape.CircleShape
 
 enum class TogetherHubSegment(val label: String) {
     MEDIA_STUDY("影音伴读"),
@@ -330,7 +330,7 @@ fun TogetherHubScreen(
                         )
                         OutlinedButton(
                             onClick = viewModel::cancelWorkRoomCreation,
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             border = BorderStroke(1.dp, colors.accentBorder),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                             modifier = Modifier.height(34.dp),
@@ -437,7 +437,7 @@ private fun ResumeWatchCard(
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(colors.warmLamp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -455,7 +455,7 @@ private fun ResumeWatchCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
-                    .clip(RoundedCornerShape(999.dp)),
+                    .clip(CircleShape),
                 color = colors.warmLamp,
                 trackColor = colors.surface,
             )
@@ -522,7 +522,7 @@ private fun ResumeReadCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
-                    .clip(RoundedCornerShape(999.dp)),
+                    .clip(CircleShape),
                 color = colors.accentPrimary,
                 trackColor = colors.surface,
             )
@@ -551,7 +551,7 @@ private fun TogetherModeCard(
             Box(
                 modifier = Modifier
                     .size(50.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(MaterialTheme.shapes.medium)
                     .background(iconBg),
                 contentAlignment = Alignment.Center,
             ) {
@@ -586,7 +586,7 @@ private fun TogetherModeCard(
                     )
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(CircleShape)
                             .background(colors.surfaceElevated)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {

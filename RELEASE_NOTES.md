@@ -21,7 +21,8 @@
 - **150ms LAN 让步并发竞速换网**：`AuthRepositoryImpl` 新增 `failoverMutex` 并发合并锁与 150ms 局域网优先竞速换网策略（Wi-Fi ↔ 5G 切换迅速切至健康线路，告别 5 秒+ 局域网黑洞卡顿），并打通 `refreshOrRecoverSession` 传输失败自动联动切端点重试。
 - **线性马达触感桥 & 桌面「双城天色」微件**：新增 `CompanionAndroidBridge.performHaptic("tick" | "soft" | "arrive")` 系统级触感桥；全面升级 Jetpack Glance `CompanionDualCityWidget`，呈现双城晨曦/晴空/暮色/星夜/细雨/落雪天色分栏、温差/距离徽章、`/api/mobile-bundle?lite=1` 静默刷新与一键直达地图。
 
-#### 3. 60fps 绘本级零瞬移动效
+#### 3. 统一 4dp 谐波圆角几何体系 & 60fps 绘本级零瞬移动效
+- **Botanical 4dp 谐波圆角规范与同心几何**：新增 `BotanicalRadius` 单一圆角真相源并将 `BotanicalShapes` 收口为严格的 `8 / 12 / 16 / 20 / 24 dp` 五阶尺度（`extraSmall` 控件 / `small` 子卡片与分段滑块 / `medium` 面板 / `large` `GlassCard` 默认圆角 / `extraLarge` 弹窗、底部 Sheet 顶角与全 3 套桌面微件外框），全站 41 个页面 468 处手写圆角与全部胶囊全面迁移至 `MaterialTheme.shapes.*` / `CircleShape`（清零全部 `999.dp` 魔法值与碎片化奇数像素），三大 Jetpack Glance 桌面小组件统一 `24dp` 外框与同心嵌套圆角，并内置静态回归契约测试防回归。
 - **连续相位累加氛围画布**：重构 `BotanicalAtmosphereCanvas` 为基于 `withFrameNanos` 的连续单调相位累加引擎与边缘羽化淡入淡出，彻底消除原 12 秒周期重启导致的雨雪/云雾/流萤集体瞬移，同步平滑过渡天气与昼夜色彩切换并适配省电模式。
 
 #### 4. 流式 `.cspace v2` 加密时光胶囊

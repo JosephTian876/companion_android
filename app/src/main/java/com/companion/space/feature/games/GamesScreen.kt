@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -63,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.space.core.search.botanicalPulseHighlight
 import com.companion.space.ui.components.CompanionAvatar
 import com.companion.space.ui.components.GlassCard
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import kotlinx.coroutines.delay
 
@@ -176,7 +176,7 @@ fun GamesScreen(
         if (state.games.size > 12 || state.searchQuery.isNotBlank()) {
             item(key = "games_search_pill") {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = colors.frostedCard,
                     border = BorderStroke(1.dp, colors.hairlineRim),
                     modifier = Modifier.fillMaxWidth(),
@@ -246,7 +246,7 @@ fun GamesScreen(
                         items(state.recentlyPlayedGames, key = { "recent_${it.gameType}" }) { recent ->
                             Surface(
                                 onClick = { viewModel.launchGame(recent) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 color = colors.frostedCard,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                             ) {
@@ -307,7 +307,7 @@ fun GamesScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = CircleShape,
                                 color = colors.frostedCard,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                             ) {
@@ -337,7 +337,7 @@ fun GamesScreen(
                         ) {
                             OutlinedButton(
                                 onClick = viewModel::cancelGameLaunch,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                                 modifier = Modifier.height(36.dp),
@@ -392,7 +392,7 @@ fun GamesScreen(
                         ) {
                             OutlinedButton(
                                 onClick = viewModel::clearError,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.coralAlertBorder),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                                 modifier = Modifier.height(36.dp),
@@ -408,7 +408,7 @@ fun GamesScreen(
                             if (state.canRetryLastFailed) {
                                 Button(
                                     onClick = viewModel::retryLastFailedGame,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = MaterialTheme.shapes.small,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = colors.accentPrimary,
                                         contentColor = colors.accentOnPrimary,
@@ -485,7 +485,7 @@ fun GamesScreen(
                     .fillMaxWidth()
                     .botanicalPulseHighlight(
                         active = highlightedGameId == game.gameType,
-                        cornerRadius = 22.dp,
+                        cornerRadius = BotanicalRadius.GlassCard,
                     ),
             ) {
                 GameCatalogCard(
@@ -548,7 +548,7 @@ private fun TotalScoreboardCard(
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = if (isServiceReady) colors.accentSoft else colors.surfaceElevated,
                     border = BorderStroke(
                         1.dp,
@@ -614,9 +614,9 @@ private fun ScoreboardStatCell(
     val colors = BotanicalTheme.colors
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MaterialTheme.shapes.small)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
             .padding(horizontal = 8.dp, vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -655,7 +655,7 @@ private fun GameCategoryFilterRow(
             val isSelected = cat == selected
             Surface(
                 onClick = { onSelect(cat) },
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = if (isSelected) colors.accentPrimary else colors.frostedCard,
                 border = BorderStroke(
                     1.dp,
@@ -720,7 +720,7 @@ private fun GameCatalogCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Surface(
-                        shape = RoundedCornerShape(7.dp),
+                        shape = MaterialTheme.shapes.extraSmall,
                         color = colors.accentSoft,
                         border = BorderStroke(0.75.dp, colors.accentBorder),
                     ) {
@@ -759,7 +759,7 @@ private fun GameCatalogCard(
 
             // Tactile Emerald Start CTA Pill
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 color = colors.accentPrimary,
                 contentColor = colors.accentOnPrimary,
             ) {
@@ -811,7 +811,7 @@ private fun NeverTruncatedScorePill(
     val colors = BotanicalTheme.colors
     val cleanName = partnerName.trim().ifBlank { "伙伴" }
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = colors.surfaceElevated,
         border = BorderStroke(0.75.dp, colors.hairlineRim),
     ) {

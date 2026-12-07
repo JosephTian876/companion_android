@@ -29,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -91,6 +90,7 @@ import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
+import androidx.compose.foundation.shape.CircleShape
 
 internal fun noteCardSharedKey(noteId: Long): String = "note_card_$noteId"
 internal fun notePhotoSharedKey(noteId: Long): String = "note_photo_$noteId"
@@ -131,7 +131,7 @@ fun NotebookScreen(
                 onClick = { onOpenNoteEditor(-1L) },
                 containerColor = colors.accentPrimary,
                 contentColor = colors.accentOnPrimary,
-                shape = RoundedCornerShape(18.dp),
+                shape = MaterialTheme.shapes.medium,
                 modifier = fabModifier,
                 icon = { Icon(Icons.Rounded.EditNote, contentDescription = null) },
                 text = {
@@ -216,7 +216,7 @@ fun NotebookScreen(
                     Surface(
                         onClick = viewModel::syncAllPending,
                         enabled = !state.isBatchSyncing,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = if (state.isOnline) colors.accentPrimary else colors.warmLampSoft,
                         border = BorderStroke(
                             1.dp,
@@ -275,7 +275,7 @@ fun NotebookScreen(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -326,7 +326,7 @@ fun NotebookScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = colors.accentSoft,
                     border = BorderStroke(1.dp, colors.accentBorder),
                 ) {
@@ -547,7 +547,7 @@ private fun AnniversaryStripSection(
         if (countdowns.isEmpty()) {
             Surface(
                 onClick = onAddAnniversary,
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = colors.frostedCard,
                 border = BorderStroke(1.dp, colors.hairlineRim),
                 modifier = Modifier.fillMaxWidth(),
@@ -573,7 +573,7 @@ private fun AnniversaryStripSection(
                 items(countdowns, key = { "ann_${it.item.id}_${it.item.title}" }) { cd ->
                     Surface(
                         onClick = { onEditAnniversary(cd.item) },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.medium,
                         color = if (cd.isToday) colors.warmLampSoft else colors.frostedCard,
                         border = BorderStroke(
                             1.dp,
@@ -674,7 +674,7 @@ private fun MomentReplayWallSection(
                     else -> "轻语片段"
                 }
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = colors.frostedCard,
                     border = BorderStroke(1.dp, colors.hairlineRim),
                     modifier = Modifier.width(206.dp),
@@ -746,7 +746,7 @@ private fun NotebookFilterPill(
     val colors = BotanicalTheme.colors
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = if (selected) colors.accentPrimary else colors.frostedCard,
         border = BorderStroke(1.dp, if (selected) colors.accentPrimary else colors.hairlineRim),
     ) {
@@ -872,7 +872,7 @@ private fun NotebookEntryCard(
                     SyncStatusBadge(status = entry.syncStatus, isDraft = entry.isDraft)
                     if (entry.audioUri.isNotBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = colors.surfaceElevated,
                             border = BorderStroke(0.75.dp, colors.hairlineRim),
                         ) {
@@ -901,7 +901,7 @@ private fun NotebookEntryCard(
                     }
                     entry.tags.take(3).forEach { tag ->
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = colors.accentSoft,
                         ) {
                             Text(
@@ -937,8 +937,8 @@ private fun NotebookEntryCard(
                             Modifier
                         },
                     )
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.small)
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
 
                 AsyncImage(
                     model = thumbRequest,
@@ -1005,7 +1005,7 @@ fun SyncStatusBadge(
             Quad(colors.surfaceElevated, colors.textSecondary, Icons.Rounded.Smartphone, status.label)
     }
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = bg,
         border = BorderStroke(0.75.dp, tint.copy(alpha = 0.3f)),
     ) {

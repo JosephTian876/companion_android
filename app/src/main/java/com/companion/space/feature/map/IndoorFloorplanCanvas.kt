@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Layers
@@ -337,7 +336,7 @@ fun IndoorFloorplanCanvas(
                                     selectedSpaceId = sp.id
                                     inspectedRoomId = null
                                 },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = CircleShape,
                                 color = if (selected) colors.accentSoft else colors.surfaceElevated,
                                 border = BorderStroke(
                                     width = 1.dp,
@@ -398,7 +397,7 @@ fun IndoorFloorplanCanvas(
                             selectedFloorId = floor.floorId
                             inspectedRoomId = null
                         },
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = if (selected) colors.warmLampSoft else colors.surfaceElevated,
                         border = BorderStroke(1.dp, if (selected) colors.warmLampBorder else colors.hairlineRim),
                     ) {
@@ -441,9 +440,9 @@ fun IndoorFloorplanCanvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(aspect)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(MaterialTheme.shapes.medium)
                 .background(canvasOuterBg)
-                .border(1.dp, colors.hairlineRim, RoundedCornerShape(18.dp))
+                .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                 .onSizeChanged { canvasSize = it }
                 .pointerInput(rooms, canvasSize) {
                     detectTapGestures { offset ->
@@ -609,7 +608,7 @@ fun IndoorFloorplanCanvas(
                     val labelX = (room.x * canvasSize.width + with(density) { 6.dp.toPx() }).roundToInt()
                     val labelY = (room.y * canvasSize.height + with(density) { 5.dp.toPx() }).roundToInt()
                     Surface(
-                        shape = RoundedCornerShape(7.dp),
+                        shape = MaterialTheme.shapes.extraSmall,
                         color = when {
                             isInspected -> colors.accentPrimary
                             isCompanionHere -> colors.warmLampSoft.copy(alpha = 0.96f)
@@ -676,7 +675,7 @@ fun IndoorFloorplanCanvas(
             displayRoom?.let { target ->
                 val alreadyHere = target.id == companionRoom?.id
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.dp, if (inspectedRoom != null) colors.accentBorder else colors.hairlineRim),
                     modifier = Modifier.fillMaxWidth(),
@@ -705,7 +704,7 @@ fun IndoorFloorplanCanvas(
                                 )
                                 if (alreadyHere) {
                                     Surface(
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = CircleShape,
                                         color = colors.accentSoft,
                                         border = BorderStroke(0.8.dp, colors.accentBorder),
                                     ) {
@@ -751,7 +750,7 @@ fun IndoorFloorplanCanvas(
                                     inspectedRoomId = null
                                 },
                                 enabled = !isBusy,
-                                shape = RoundedCornerShape(999.dp),
+                                shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.accentPrimary,
                                     contentColor = colors.accentOnPrimary,

@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -68,6 +67,7 @@ import com.companion.space.ui.theme.CompanionPredictiveBackHandler
 import com.companion.space.ui.theme.predictiveBackGraphics
 import com.companion.space.ui.theme.rememberPredictiveBackState
 import com.companion.space.ui.theme.rememberPredictiveBackTransform
+import androidx.compose.foundation.shape.CircleShape
 
 @Composable
 fun GameRoomScreen(
@@ -322,7 +322,7 @@ fun GameRoomScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                 ) {
                     Text(
                         text = notice,
@@ -341,7 +341,7 @@ fun GameRoomScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
             ) {
                 Text(
                     text = "网络已断开，恢复后自动续连对局（无需重开）",
@@ -359,7 +359,7 @@ fun GameRoomScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -404,7 +404,7 @@ fun GameRoomScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = MaterialTheme.shapes.large,
                 ) {
                     Column(
                         modifier = Modifier
@@ -418,7 +418,7 @@ fun GameRoomScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = CircleShape,
                                 color = colors.accentSoft,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                             ) {
@@ -477,7 +477,7 @@ fun GameRoomScreen(
                             Button(
                                 onClick = ::startRematch,
                                 enabled = !state.isCreatingRematch,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.accentPrimary,
                                     contentColor = colors.accentOnPrimary,
@@ -502,7 +502,7 @@ fun GameRoomScreen(
                             }
                             OutlinedButton(
                                 onClick = ::performUnconditionalExit,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.hairlineRim),
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -521,7 +521,7 @@ fun GameRoomScreen(
             containerColor = colors.frostedCardStrong,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textSecondary,
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             title = {
                 Text(
                     text = "确定退出当前对局吗？",
@@ -537,7 +537,7 @@ fun GameRoomScreen(
             confirmButton = {
                 Button(
                     onClick = ::performUnconditionalExit,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.accentOnPrimary,
@@ -549,7 +549,7 @@ fun GameRoomScreen(
             dismissButton = {
                 TextButton(
                     onClick = { showExitConfirm = false },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                 ) {
                     Text("继续对局", color = colors.textSecondary, maxLines = 1, softWrap = false)
                 }

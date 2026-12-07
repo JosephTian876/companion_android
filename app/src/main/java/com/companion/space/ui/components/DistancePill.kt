@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
@@ -49,7 +48,7 @@ fun DistancePill(
     isPaired: Boolean = true,
 ) {
     val colors = BotanicalTheme.colors
-    val shape = RoundedCornerShape(999.dp)
+    val shape = CircleShape
     val transition = rememberInfiniteTransition(label = "distance_pill_breath")
     val haloScale by transition.animateFloat(
         initialValue = 1.0f,

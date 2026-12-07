@@ -99,11 +99,11 @@ object BotanicalMotion {
 
 /** Expressive Botanical rounded corner scale wired into [CompanionSpaceTheme]. */
 val BotanicalShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(30.dp),
+    extraSmall = BotanicalRadius.ControlShape,
+    small = BotanicalRadius.SubCardShape,
+    medium = BotanicalRadius.PanelShape,
+    large = BotanicalRadius.GlassCardShape,
+    extraLarge = BotanicalRadius.StageShape,
 )
 
 @Immutable

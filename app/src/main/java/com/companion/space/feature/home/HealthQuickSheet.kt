@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
@@ -72,6 +71,7 @@ import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.foundation.shape.CircleShape
 
 /**
  * Pure helper formatting crisp user-facing primary/secondary copy for the Home Health card
@@ -201,7 +201,7 @@ fun HealthQuickSheet(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .background(colors.coralAlertSoft),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -234,9 +234,9 @@ fun HealthQuickSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(MaterialTheme.shapes.medium)
                     .background(colors.surfaceElevated)
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(18.dp))
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -263,7 +263,7 @@ fun HealthQuickSheet(
                     }
                     if (settings.healthConnectEnabled && summary.stepsSource != StepsSource.NONE) {
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = colors.accentSoft,
                             border = BorderStroke(1.dp, colors.accentBorder),
                         ) {
@@ -334,9 +334,9 @@ fun HealthQuickSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(MaterialTheme.shapes.small)
                         .background(colors.accentSoft)
-                        .border(1.dp, colors.accentBorder, RoundedCornerShape(14.dp))
+                        .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small)
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -374,7 +374,7 @@ fun HealthQuickSheet(
                             }
                         }
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.accentOnPrimary,
@@ -410,7 +410,7 @@ fun HealthQuickSheet(
                                         onActivityRecognitionResult(true)
                                     }
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 modifier = Modifier
@@ -432,7 +432,7 @@ fun HealthQuickSheet(
                                         onFallbackFeedback = onPermissionHint,
                                     )
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 modifier = Modifier
@@ -450,7 +450,7 @@ fun HealthQuickSheet(
                 Button(
                     onClick = onSyncNow,
                     enabled = !isSyncing,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.accentOnPrimary,
@@ -516,9 +516,9 @@ private fun HealthMetricPill(
     val colors = BotanicalTheme.colors
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MaterialTheme.shapes.small)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
             .padding(horizontal = 10.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),

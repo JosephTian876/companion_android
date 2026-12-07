@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -184,7 +183,7 @@ fun PresencePulsePill(
     modifier: Modifier = Modifier,
 ) {
     val colors = BotanicalTheme.colors
-    val shape = RoundedCornerShape(999.dp)
+    val shape = CircleShape
     val label = remember(isPaired, isOnline, roleName, nearestAnniversary, nowPlaying, rhythmHighlight) {
         AnniversaryCountdownMath.formatPresencePillLabel(
             isPaired = isPaired,
@@ -330,9 +329,9 @@ fun AnniversaryManagerSheet(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .background(colors.warmLampSoft)
-                            .border(1.dp, colors.warmLampBorder, RoundedCornerShape(13.dp)),
+                            .border(1.dp, colors.warmLampBorder, MaterialTheme.shapes.small),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -373,12 +372,12 @@ fun AnniversaryManagerSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(MaterialTheme.shapes.medium)
                                 .background(if (isEditing) colors.accentSoft else colors.surfaceElevated)
                                 .border(
                                     width = if (isEditing) 1.5.dp else 1.dp,
                                     color = if (isEditing) colors.accentPrimary else colors.hairlineRim,
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = MaterialTheme.shapes.medium,
                                 )
                                 .clickable {
                                     editingId = item.id
@@ -419,7 +418,7 @@ fun AnniversaryManagerSheet(
                             }
                             countdown?.let { cd ->
                                 Surface(
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = CircleShape,
                                     color = if (cd.isToday) colors.warmLampSoft else colors.accentSoft,
                                     border = BorderStroke(
                                         1.dp,
@@ -473,7 +472,7 @@ fun AnniversaryManagerSheet(
                 if (editingId > 0L) {
                     OutlinedButton(
                         onClick = ::resetToNew,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = MaterialTheme.shapes.extraSmall,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -492,7 +491,7 @@ fun AnniversaryManagerSheet(
                     val selected = emoji == candidate
                     Surface(
                         onClick = { emoji = candidate },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = if (selected) colors.accentSoft else colors.surfaceElevated,
                         border = BorderStroke(
                             1.dp,
@@ -516,7 +515,7 @@ fun AnniversaryManagerSheet(
                 },
                 label = { Text("纪念日名称（如：相识纪念日 / 生日）") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -529,7 +528,7 @@ fun AnniversaryManagerSheet(
                 label = { Text("日期（YYYY-MM-DD，每年自动循环倒数）") },
                 placeholder = { Text(today.toString()) },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -563,7 +562,7 @@ fun AnniversaryManagerSheet(
                 onValueChange = { note = it.take(60) },
                 label = { Text("温柔寄语（可选）") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -598,7 +597,7 @@ fun AnniversaryManagerSheet(
                     )
                     resetToNew()
                 },
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,

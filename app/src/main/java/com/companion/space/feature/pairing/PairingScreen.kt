@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -255,7 +254,7 @@ fun PairingScreen(
                                     OutlinedButton(
                                         onClick = viewModel::trustCleartextHostAndRetry,
                                         enabled = !state.isSubmitting,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = MaterialTheme.shapes.small,
                                         border = BorderStroke(1.dp, colors.coralAlertBorder),
                                         colors = ButtonDefaults.outlinedButtonColors(
                                             contentColor = colors.textPrimary,
@@ -286,9 +285,9 @@ fun PairingScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(52.dp)
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(MaterialTheme.shapes.medium)
                                         .background(colors.accentSoft)
-                                        .border(1.dp, colors.accentBorder, RoundedCornerShape(16.dp)),
+                                        .border(1.dp, colors.accentBorder, MaterialTheme.shapes.medium),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -323,7 +322,7 @@ fun PairingScreen(
                                     showFullScreenScanner = true
                                 },
                                 enabled = !state.isSubmitting && !isDecodingGallery,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = MaterialTheme.shapes.medium,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.accentPrimary,
                                     contentColor = colors.accentOnPrimary,
@@ -366,7 +365,7 @@ fun PairingScreen(
                                     )
                                 },
                                 enabled = !state.isSubmitting && !isDecodingGallery,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentPrimary),
                                 modifier = Modifier
@@ -409,9 +408,9 @@ fun PairingScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(44.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(MaterialTheme.shapes.small)
                                         .background(colors.accentSoft)
-                                        .border(1.dp, colors.accentBorder, RoundedCornerShape(14.dp)),
+                                        .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -440,7 +439,7 @@ fun PairingScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             OutlinedButton(
                                 onClick = { viewModel.selectTab(PairingTab.MANUAL) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentPrimary),
                                 modifier = Modifier
@@ -494,7 +493,7 @@ fun PairingScreen(
                                 label = { Text("电脑端连接地址") },
                                 placeholder = { Text("例如 http://192.168.1.10:6322") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(modifier = Modifier.height(12.dp))
@@ -522,7 +521,7 @@ fun PairingScreen(
                                     }
                                 },
                                 singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(modifier = Modifier.height(12.dp))
@@ -531,7 +530,7 @@ fun PairingScreen(
                                 onValueChange = viewModel::updateUserId,
                                 label = { Text("用户标识（可选，通常留空）") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(modifier = Modifier.height(16.dp))
@@ -542,7 +541,7 @@ fun PairingScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.accentPrimary,
                                     contentColor = colors.accentOnPrimary,
@@ -613,7 +612,7 @@ fun PairingScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(MaterialTheme.shapes.small)
                                     .background(colors.surfaceElevated)
                                     .padding(horizontal = 12.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -644,9 +643,9 @@ fun PairingScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .clip(MaterialTheme.shapes.small)
                                             .background(colors.surfaceElevated)
-                                            .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp))
+                                            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
                                             .padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -670,7 +669,7 @@ fun PairingScreen(
                                         Spacer(modifier = Modifier.width(10.dp))
                                         OutlinedButton(
                                             onClick = { viewModel.fillFromDiscoveredGateway(gw) },
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = MaterialTheme.shapes.small,
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                             modifier = Modifier.height(36.dp),
                                         ) {
@@ -730,9 +729,9 @@ fun PairingScreen(
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .clip(MaterialTheme.shapes.small)
                                                 .background(colors.surfaceElevated)
-                                                .border(1.dp, colors.hairlineRim, RoundedCornerShape(12.dp))
+                                                .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
                                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
@@ -824,7 +823,7 @@ internal fun PairingThreeStepGuideContent() {
         )
 
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = MaterialTheme.shapes.small,
             color = colors.accentSoft,
             border = BorderStroke(1.dp, colors.accentBorder),
             modifier = Modifier.fillMaxWidth(),

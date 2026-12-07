@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -285,7 +284,7 @@ fun NoteEditorScreen(
             Button(
                 onClick = viewModel::shareToCompanion,
                 enabled = !state.isSharing && state.hasMeaningfulContent,
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,
@@ -321,7 +320,7 @@ fun NoteEditorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 color = colors.accentSoft,
                 border = BorderStroke(1.dp, colors.accentBorder),
             ) {
@@ -469,8 +468,8 @@ fun NoteEditorScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(210.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .border(1.dp, colors.hairlineRim, RoundedCornerShape(18.dp)),
+                        .clip(MaterialTheme.shapes.medium)
+                        .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium),
                 ) {
                     AsyncImage(
                         model = photoRequest,
@@ -502,7 +501,7 @@ fun NoteEditorScreen(
             // Voice Memo Recording / Playback Bar
             if (isRecording || state.audioUri.isNotBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = if (isRecording) colors.coralAlertSoft else colors.surfaceElevated,
                     border = BorderStroke(
                         1.dp,
@@ -605,7 +604,7 @@ fun NoteEditorScreen(
                     val selected = state.moodEmoji == emoji
                     Surface(
                         onClick = { viewModel.selectMood(emoji) },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = MaterialTheme.shapes.extraSmall,
                         color = if (selected) colors.accentSoft else colors.surfaceElevated,
                         border = BorderStroke(
                             1.dp,
@@ -707,7 +706,7 @@ fun NoteEditorScreen(
                     onValueChange = { newTagInput = it.take(16) },
                     placeholder = { Text("例如：日常、散步、心情") },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -761,7 +760,7 @@ private fun RemovableMetaChip(
 ) {
     val colors = BotanicalTheme.colors
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = colors.surfaceElevated,
         border = BorderStroke(0.75.dp, colors.hairlineRim),
     ) {

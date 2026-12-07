@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -94,6 +93,7 @@ import com.companion.space.ui.theme.predictiveBackGraphics
 import com.companion.space.ui.theme.rememberPredictiveBackState
 import com.companion.space.ui.theme.rememberPredictiveBackTransform
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.shape.CircleShape
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -332,7 +332,7 @@ fun WatchTogetherScreen(
             )
             Surface(
                 onClick = { isFullscreen = false },
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = Color(0x99000000),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -414,7 +414,7 @@ fun WatchTogetherScreen(
                     )
                     if (state.qualityLabel.isNotBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = MaterialTheme.shapes.extraSmall,
                             color = colors.accentSoft,
                             border = BorderStroke(1.dp, colors.accentBorder),
                         ) {
@@ -454,7 +454,7 @@ fun WatchTogetherScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 color = colors.coralAlertSoft,
                 border = BorderStroke(1.dp, colors.coralAlertBorder),
             ) {
@@ -486,9 +486,9 @@ fun WatchTogetherScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp)
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(MaterialTheme.shapes.large)
                 .background(colors.surface)
-                .border(1.dp, colors.hairlineRim, RoundedCornerShape(22.dp)),
+                .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.large),
             contentAlignment = Alignment.Center,
         ) {
             if (state.mediaUrl.isNotBlank() && !state.isResolvingMedia) {
@@ -558,7 +558,7 @@ fun WatchTogetherScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = colors.warmLampSoft,
                 border = BorderStroke(1.dp, colors.warmLamp.copy(alpha = 0.45f)),
             ) {
@@ -587,7 +587,7 @@ fun WatchTogetherScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(14.dp),
+            shape = MaterialTheme.shapes.small,
             color = colors.frostedCardStrong,
             border = BorderStroke(1.dp, colors.hairlineRim),
         ) {
@@ -728,7 +728,7 @@ fun WatchTogetherScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(MaterialTheme.shapes.small)
                                         .background(
                                             if (bubble.fromCompanion) colors.surfaceElevated else colors.accentSoft,
                                         )
@@ -764,7 +764,7 @@ fun WatchTogetherScreen(
                 onValueChange = { commentInput = it },
                 placeholder = { Text("和${state.roleName}吐槽这一幕…") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.weight(1f),
             )
             IconButton(

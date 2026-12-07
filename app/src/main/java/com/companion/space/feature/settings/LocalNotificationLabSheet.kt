@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -60,6 +59,7 @@ import com.companion.space.ui.theme.BotanicalTheme
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import androidx.compose.foundation.shape.CircleShape
 
 /**
  * 「本地通知实验室 (Local Notification Lab)」:
@@ -141,9 +141,9 @@ fun LocalNotificationLabSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(MaterialTheme.shapes.medium)
                     .background(colors.surfaceElevated)
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -162,7 +162,7 @@ fun LocalNotificationLabSheet(
                         val selected = level == detailLevel
                         Surface(
                             onClick = { onSelectDetailLevel(level) },
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = if (selected) colors.accentPrimary else colors.frostedCard,
                             border = BorderStroke(
                                 1.dp,
@@ -206,7 +206,7 @@ fun LocalNotificationLabSheet(
                                 copiedReportNotice = false
                                 onRunSimulation(sample)
                             },
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             border = BorderStroke(1.dp, colors.accentBorder),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -235,9 +235,9 @@ fun LocalNotificationLabSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(MaterialTheme.shapes.medium)
                         .background(colors.surfaceElevated)
-                        .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                        .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -271,7 +271,7 @@ fun LocalNotificationLabSheet(
                         cm?.setPrimaryClip(ClipData.newPlainText("companion_notif_lab_schema", report))
                         copiedReportNotice = true
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.accentOnPrimary,
@@ -292,7 +292,7 @@ fun LocalNotificationLabSheet(
                         LocalNotificationLabBuffer.clear()
                         copiedReportNotice = false
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     border = BorderStroke(1.dp, colors.hairlineRim),
                 ) {
                     Icon(
@@ -326,9 +326,9 @@ private fun LabEntryCard(entry: NotificationLabEntry) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.medium)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -351,7 +351,7 @@ private fun LabEntryCard(entry: NotificationLabEntry) {
                 )
             }
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = colors.accentSoft,
                 border = BorderStroke(1.dp, colors.accentBorder),
             ) {
@@ -370,7 +370,7 @@ private fun LabEntryCard(entry: NotificationLabEntry) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(MaterialTheme.shapes.extraSmall)
                     .background(colors.warmLampSoft)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -398,7 +398,7 @@ private fun LabEntryCard(entry: NotificationLabEntry) {
             ) {
                 entry.detectedExtrasKeys.take(10).forEach { key ->
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = MaterialTheme.shapes.extraSmall,
                         color = colors.frostedCard,
                         border = BorderStroke(1.dp, colors.hairlineRim),
                     ) {
@@ -417,9 +417,9 @@ private fun LabEntryCard(entry: NotificationLabEntry) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(MaterialTheme.shapes.small)
                 .background(colors.frostedCard)
-                .border(1.dp, colors.hairlineRim, RoundedCornerShape(12.dp))
+                .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -438,7 +438,7 @@ private fun LabEntryCard(entry: NotificationLabEntry) {
         // Throttle Decision Pill
         val emitted = entry.throttleOutcome.shouldEmit
         Surface(
-            shape = RoundedCornerShape(10.dp),
+            shape = MaterialTheme.shapes.extraSmall,
             color = if (emitted) colors.accentSoft else colors.warmLampSoft,
             border = BorderStroke(1.dp, if (emitted) colors.accentBorder else colors.warmLampBorder),
             modifier = Modifier.fillMaxWidth(),

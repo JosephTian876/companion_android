@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -64,8 +63,8 @@ fun <T> CompanionSegmentedBar(
     if (items.isEmpty()) return
     val colors = BotanicalTheme.colors
     val selectedIndex = items.indexOfFirst { it.value == selectedValue }.coerceAtLeast(0)
-    val trackShape = RoundedCornerShape(16.dp)
-    val activeShape = RoundedCornerShape(12.dp)
+    val trackShape = MaterialTheme.shapes.medium
+    val activeShape = MaterialTheme.shapes.small
 
     Box(
         modifier = modifier

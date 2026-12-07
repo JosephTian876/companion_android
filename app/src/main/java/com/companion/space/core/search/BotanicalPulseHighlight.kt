@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import com.companion.space.ui.theme.isSystemReducedMotionEnabled
 import kotlinx.coroutines.delay
@@ -34,7 +35,7 @@ import kotlinx.coroutines.delay
  */
 fun Modifier.botanicalPulseHighlight(
     active: Boolean,
-    cornerRadius: Dp = 14.dp,
+    cornerRadius: Dp = BotanicalRadius.SubCard,
 ): Modifier = composed {
     if (!active) return@composed this
 
@@ -88,7 +89,7 @@ fun Modifier.botanicalPulseHighlight(
 fun Modifier.settingAnchor(
     anchor: SettingAnchorKey,
     coordinator: SettingsFocusCoordinator?,
-    cornerRadius: Dp = 14.dp,
+    cornerRadius: Dp = BotanicalRadius.SubCard,
 ): Modifier {
     if (coordinator == null) return this
     return composed {

@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.MyLocation
@@ -171,9 +170,9 @@ fun DualCityTileMapCanvas(
         modifier = modifier
             .fillMaxWidth()
             .height(228.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(MaterialTheme.shapes.medium)
             .background(oceanColor)
-            .border(1.dp, colors.hairlineRim, RoundedCornerShape(18.dp))
+            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
             .onSizeChanged { viewportSize = it },
     ) {
         // Dedicated interactive map surface layer below HUD controls so 1-finger pan and 2-finger
@@ -392,7 +391,7 @@ fun DualCityTileMapCanvas(
                         userInteracted = false
                         recenterTick++
                     },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = Color(0xC9101C18),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                 ) {
@@ -410,7 +409,7 @@ fun DualCityTileMapCanvas(
             if (showOpenEarthPill) {
                 Surface(
                     onClick = onOpenLiveEarth,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = Color(0xD410221C),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                 ) {

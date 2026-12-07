@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material3.CircularProgressIndicator
@@ -100,7 +99,7 @@ fun LiveGpsStatusChip(
 
     FlowRow(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MaterialTheme.shapes.small)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .semantics(mergeDescendants = true) {
                 contentDescription = statusLine
@@ -157,7 +156,7 @@ private fun LiveGpsTokenBadge(
     dotPulsing: Boolean,
     pulseScale: Float,
 ) {
-    val shape = RoundedCornerShape(999.dp)
+    val shape = CircleShape
     Row(
         modifier = Modifier
             .clip(shape)
@@ -215,7 +214,7 @@ fun QuickLocationUploadButton(
     enabled: Boolean = true,
 ) {
     val colors = BotanicalTheme.colors
-    val shape = RoundedCornerShape(999.dp)
+    val shape = CircleShape
     val bgColor by animateColorAsState(
         targetValue = if (isUploading) colors.accentSoft else colors.accentPrimary,
         animationSpec = tween(180),

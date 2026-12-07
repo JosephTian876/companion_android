@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
@@ -294,9 +293,9 @@ fun DiagnosticsSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(MaterialTheme.shapes.medium)
                         .background(colors.coralAlertSoft)
-                        .border(1.dp, colors.coralAlertBorder, RoundedCornerShape(16.dp))
+                        .border(1.dp, colors.coralAlertBorder, MaterialTheme.shapes.medium)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -361,7 +360,7 @@ fun DiagnosticsSheet(
             if (onOpenNotificationLab != null) {
                 OutlinedButton(
                     onClick = onOpenNotificationLab,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     border = BorderStroke(1.dp, colors.accentBorder),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -385,7 +384,7 @@ fun DiagnosticsSheet(
                 OutlinedButton(
                     onClick = onRunAgain,
                     enabled = !isRunning,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     border = BorderStroke(1.dp, colors.accentBorder),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier
@@ -409,7 +408,7 @@ fun DiagnosticsSheet(
                         copiedNotice = true
                     },
                     enabled = items.isNotEmpty() && !isRunning,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -446,9 +445,9 @@ private fun DiagnosticItemRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.medium)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -487,7 +486,7 @@ private fun DiagnosticItemRow(
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = bg,
                     border = BorderStroke(1.dp, tint.copy(alpha = 0.35f)),
                 ) {
@@ -513,9 +512,9 @@ private fun DiagnosticItemRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(MaterialTheme.shapes.extraSmall)
                     .background(colors.frostedCard)
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(10.dp))
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.extraSmall)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text(
@@ -530,7 +529,7 @@ private fun DiagnosticItemRow(
         if (repairType != null && item.status != DiagnosticStatus.PASS) {
             OutlinedButton(
                 onClick = { onRepairAction(repairType) },
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 border = BorderStroke(1.dp, colors.accentBorder),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 modifier = Modifier
@@ -559,9 +558,9 @@ private fun ServerCapabilityRadarCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(MaterialTheme.shapes.medium)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.accentBorder, RoundedCornerShape(18.dp))
+            .border(1.dp, colors.accentBorder, MaterialTheme.shapes.medium)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -576,7 +575,7 @@ private fun ServerCapabilityRadarCard(
                 color = colors.textPrimary,
             )
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = colors.accentSoft,
                 border = BorderStroke(1.dp, colors.accentBorder),
             ) {
@@ -595,12 +594,12 @@ private fun ServerCapabilityRadarCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(colors.frostedCard)
                     .border(
                         width = 1.dp,
                         color = if (radarItem.isReady) colors.accentBorder else colors.hairlineRim,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                     )
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),

@@ -37,7 +37,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -117,6 +116,8 @@ import com.companion.space.ui.theme.rememberPredictiveBackTransform
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.shape.CircleShape
+import com.companion.space.ui.theme.BotanicalRadius
 
 private data class ReaderPaperColors(
     val background: Color,
@@ -372,7 +373,7 @@ fun ReadTogetherScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = appColors.coralAlertSoft,
                     border = BorderStroke(1.dp, appColors.coralAlertBorder),
                 ) {
@@ -401,7 +402,7 @@ fun ReadTogetherScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = appColors.accentSoft,
                     border = BorderStroke(1.dp, appColors.accentBorder),
                 ) {
@@ -482,7 +483,7 @@ fun ReadTogetherScreen(
                                 OutlinedButton(
                                     onClick = viewModel::syncActiveLocalBookToCloud,
                                     enabled = !state.isSyncingBook,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = MaterialTheme.shapes.small,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                 ) {
                                     if (state.isSyncingBook) {
@@ -502,7 +503,7 @@ fun ReadTogetherScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .background(
                                     if (isQuoted) appColors.accentSoft.copy(alpha = 0.45f) else Color.Transparent,
                                 )
@@ -539,7 +540,7 @@ fun ReadTogetherScreen(
                             OutlinedButton(
                                 onClick = { viewModel.selectChapter(state.chapterIndex - 1) },
                                 enabled = state.chapterIndex > 0,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(46.dp),
@@ -550,7 +551,7 @@ fun ReadTogetherScreen(
                             Button(
                                 onClick = { viewModel.selectChapter(state.chapterIndex + 1) },
                                 enabled = toc.isEmpty() || state.chapterIndex < toc.lastIndex,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.small,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = appColors.accentPrimary,
                                     contentColor = appColors.accentOnPrimary,
@@ -704,7 +705,7 @@ private fun UnifiedBookshelfView(
                     placeholder = { Text("搜索云端书架书名或作者…") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -748,12 +749,12 @@ private fun UnifiedBookshelfView(
                                 color = colors.textSecondary,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(onClick = onRefreshCloud, shape = RoundedCornerShape(14.dp)) {
+                                OutlinedButton(onClick = onRefreshCloud, shape = MaterialTheme.shapes.small) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("刷新云端", maxLines = 1, softWrap = false)
                                 }
-                                Button(onClick = onImportClick, shape = RoundedCornerShape(14.dp)) {
+                                Button(onClick = onImportClick, shape = MaterialTheme.shapes.small) {
                                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("导入电子书", maxLines = 1, softWrap = false)
@@ -773,7 +774,7 @@ private fun UnifiedBookshelfView(
                             Box(
                                 modifier = Modifier
                                     .size(46.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(MaterialTheme.shapes.small)
                                     .background(colors.accentSoft),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -806,7 +807,7 @@ private fun UnifiedBookshelfView(
                 Button(
                     onClick = onImportClick,
                     enabled = !state.isImporting,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.accentOnPrimary,
@@ -850,7 +851,7 @@ private fun UnifiedBookshelfView(
                             Box(
                                 modifier = Modifier
                                     .size(46.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(MaterialTheme.shapes.small)
                                     .background(colors.warmLampSoft),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -906,7 +907,7 @@ private fun ReaderSideChatDrawer(
         color = colors.frostedCard,
         contentColor = colors.textPrimary,
         shadowElevation = 8.dp,
-        shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+        shape = BotanicalRadius.SideSheetStartShape,
     ) {
         Column(
             modifier = Modifier
@@ -930,7 +931,7 @@ private fun ReaderSideChatDrawer(
                         color = colors.textPrimary,
                     )
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = colors.accentSoft,
                         border = BorderStroke(1.dp, colors.accentBorder),
                         modifier = Modifier.padding(top = 4.dp),
@@ -966,7 +967,7 @@ private fun ReaderSideChatDrawer(
             // Quoted paragraph preview + quick chips ("展开说说", "跳到这段")
             state.quotedParagraph?.let { quote ->
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.dp, colors.accentBorder),
                     modifier = Modifier.fillMaxWidth(),
@@ -1053,12 +1054,12 @@ private fun ReaderSideChatDrawer(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth(0.88f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .background(if (msg.fromCompanion) colors.surfaceElevated else colors.accentSoft)
                                 .border(
                                     1.dp,
                                     if (msg.fromCompanion) colors.hairlineRim else colors.accentBorder,
-                                    RoundedCornerShape(14.dp),
+                                    MaterialTheme.shapes.small,
                                 )
                                 .padding(horizontal = 11.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1085,9 +1086,9 @@ private fun ReaderSideChatDrawer(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(0.88f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .background(colors.surfaceElevated)
-                                .border(1.dp, colors.accentBorder, RoundedCornerShape(14.dp))
+                                .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small)
                                 .padding(horizontal = 11.dp, vertical = 8.dp),
                         ) {
                             Text(
@@ -1111,7 +1112,7 @@ private fun ReaderSideChatDrawer(
                     onValueChange = { input = it },
                     placeholder = { Text("聊聊看到这里的感受…") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
@@ -1174,7 +1175,7 @@ private fun ReaderTocSheet(
                     val active = ch.index == currentChapterIndex
                     Surface(
                         onClick = { onSelectChapter(ch.index) },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = if (active) colors.accentSoft else colors.surfaceElevated,
                         border = BorderStroke(1.dp, if (active) colors.accentBorder else colors.hairlineRim),
                         modifier = Modifier.fillMaxWidth(),
@@ -1240,10 +1241,10 @@ private fun ReaderTypographySettingsSheet(
             ) {
                 Text("字号大小（${state.fontSizeSp.toInt()}sp）", style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onAdjustFontSize(-1.5f) }, shape = RoundedCornerShape(12.dp)) {
+                    OutlinedButton(onClick = { onAdjustFontSize(-1.5f) }, shape = MaterialTheme.shapes.small) {
                         Text("A-", maxLines = 1, softWrap = false)
                     }
-                    OutlinedButton(onClick = { onAdjustFontSize(1.5f) }, shape = RoundedCornerShape(12.dp)) {
+                    OutlinedButton(onClick = { onAdjustFontSize(1.5f) }, shape = MaterialTheme.shapes.small) {
                         Text("A+", maxLines = 1, softWrap = false)
                     }
                 }
@@ -1281,7 +1282,7 @@ private fun ReaderTypographySettingsSheet(
                         val selected = state.paperTheme == theme
                         Surface(
                             onClick = { onSelectPaperTheme(theme) },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = p.background,
                             border = BorderStroke(
                                 width = if (selected) 2.dp else 1.dp,

@@ -30,6 +30,7 @@ import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import com.companion.space.ui.theme.BotanicalRadius
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -108,7 +109,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(palette.bgColor)
-                .cornerRadius(24.dp)
+                .cornerRadius(BotanicalRadius.Stage)
                 .clickable(actionStartActivity(primaryIntent))
                 .padding(12.dp),
         ) {
@@ -157,7 +158,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                 Column(
                     modifier = GlanceModifier
                         .background(palette.pillBg)
-                        .cornerRadius(12.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionRunCallback<RefreshCompanionWidgetAction>())
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -180,7 +181,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                 Column(
                     modifier = GlanceModifier
                         .background(palette.accentBg)
-                        .cornerRadius(14.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionStartActivity(ctaIntent))
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -209,7 +210,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                     modifier = GlanceModifier
                         .defaultWeight()
                         .background(userSky.toSurfaceProvider(themeMode))
-                        .cornerRadius(14.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionStartActivity(primaryIntent))
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
@@ -245,7 +246,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                     modifier = GlanceModifier
                         .defaultWeight()
                         .background(companionSky.toSurfaceProvider(themeMode))
-                        .cornerRadius(14.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionStartActivity(primaryIntent))
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {

@@ -57,7 +57,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CallEnd
@@ -130,6 +129,7 @@ import com.companion.space.ui.components.CompanionAvatar
 import com.companion.space.ui.components.CompanionSegmentedBar
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.components.SegmentedTabItem
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import com.companion.space.ui.theme.CompanionPredictiveBackHandler
 import com.companion.space.ui.theme.predictiveBackGraphics
@@ -321,7 +321,7 @@ fun CallScreen(
                 // Auto-reconnect countdown banner
                 AnimatedVisibility(visible = state.audioState.reconnectingInSeconds != null) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = colors.coralAlertSoft,
                         border = BorderStroke(1.dp, colors.coralAlertBorder),
                         modifier = Modifier.fillMaxWidth(),
@@ -351,7 +351,7 @@ fun CallScreen(
                 // Graceful listen-only / text-whisper banner when microphone permission is denied
                 AnimatedVisibility(visible = !hasMicPermission) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = colors.warmLampSoft,
                         border = BorderStroke(1.dp, colors.warmLampBorder),
                         modifier = Modifier.fillMaxWidth(),
@@ -398,7 +398,7 @@ fun CallScreen(
                         !(state.audioState.lastErrorCode == "mic_permission_denied" && !hasMicPermission),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = colors.coralAlertSoft,
                         border = BorderStroke(1.dp, colors.coralAlertBorder),
                         modifier = Modifier.fillMaxWidth(),
@@ -453,7 +453,7 @@ fun CallScreen(
                     )
                     Surface(
                         onClick = viewModel::toggleCompanionTts,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = if (state.audioState.isCompanionTtsEnabled) colors.accentSoft else colors.warmLampSoft,
                         border = BorderStroke(
                             1.dp,
@@ -486,7 +486,7 @@ fun CallScreen(
                     }
                     Surface(
                         onClick = { showLanguageSheet = true },
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = colors.accentSoft,
                         border = BorderStroke(1.dp, colors.accentBorder),
                     ) {
@@ -581,7 +581,7 @@ fun CallScreen(
                 GlassCard(
                     onClick = { showTranscriptDrawer = true },
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 20.dp,
+                    cornerRadius = BotanicalRadius.GlassCard,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 ) {
                     Text(
@@ -650,7 +650,7 @@ fun CallScreen(
                 if (state.audioState.talkMode == CallTalkMode.PUSH_TO_TALK) {
                     val pressed = state.audioState.isPttPressed
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = MaterialTheme.shapes.medium,
                         color = if (pressed) colors.accentPrimary else colors.accentSoft,
                         border = BorderStroke(1.5.dp, colors.accentPrimary),
                         modifier = Modifier
@@ -689,7 +689,7 @@ fun CallScreen(
                                     modifier = Modifier
                                         .fillMaxWidth(0.6f)
                                         .height(4.dp)
-                                        .clip(RoundedCornerShape(999.dp)),
+                                        .clip(CircleShape),
                                     color = colors.accentOnPrimary,
                                     trackColor = colors.accentOnPrimary.copy(alpha = 0.25f),
                                 )
@@ -707,7 +707,7 @@ fun CallScreen(
                             onValueChange = { whisperInput = it },
                             placeholder = { Text("轻声文字提示（给${state.roleName}）…") },
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(
@@ -889,7 +889,7 @@ private fun CallTtsLanguageSheet(
                 }
                 Surface(
                     onClick = { onSelect(option) },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = if (isSelected) colors.accentSoft else colors.surfaceElevated,
                     border = BorderStroke(
                         width = if (isSelected) 1.5.dp else 1.dp,
@@ -918,7 +918,7 @@ private fun CallTtsLanguageSheet(
                                 )
                                 if (option == CallTtsLanguage.FOLLOW_PLUGIN) {
                                     Surface(
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = CircleShape,
                                         color = colors.warmLampSoft,
                                         border = BorderStroke(1.dp, colors.warmLampBorder),
                                     ) {
@@ -1039,12 +1039,12 @@ private fun CallTranscriptHistorySheet(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(MaterialTheme.shapes.medium)
                                         .background(if (entry.fromCompanion) colors.surfaceElevated else colors.accentSoft)
                                         .border(
                                             1.dp,
                                             if (entry.fromCompanion) colors.hairlineRim else colors.accentBorder,
-                                            RoundedCornerShape(16.dp),
+                                            MaterialTheme.shapes.medium,
                                         )
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                 ) {
@@ -1076,7 +1076,7 @@ private fun CallTranscriptHistorySheet(
                     onValueChange = { input = it },
                     placeholder = { Text("发一条文字给${roleName}…") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
@@ -1104,7 +1104,7 @@ private fun CallDspChip(
 ) {
     val colors = BotanicalTheme.colors
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = if (active) colors.accentSoft else colors.surfaceElevated,
         border = BorderStroke(
             1.dp,
@@ -1307,8 +1307,8 @@ private fun CallCameraSelfPreviewCard(
         Box(
             modifier = Modifier
                 .size(width = 122.dp, height = 172.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .border(1.5.dp, colors.accentPrimary, RoundedCornerShape(18.dp))
+                .clip(MaterialTheme.shapes.medium)
+                .border(1.5.dp, colors.accentPrimary, MaterialTheme.shapes.medium)
                 .pointerInput(boundCamera, zoomRatio) {
                     detectTransformGestures { _, _, zoomChange, _ ->
                         if (zoomChange != 1f) {
@@ -1326,7 +1326,7 @@ private fun CallCameraSelfPreviewCard(
 
             // Zoom ratio badge (1.0x)
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = Color(0x99000000),
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -1394,7 +1394,7 @@ private fun CallCameraSelfPreviewCard(
 
         AnimatedVisibility(visible = showExposureSlider && exposureRangeMax > exposureRangeMin) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 color = colors.frostedCardStrong,
                 border = BorderStroke(1.dp, colors.hairlineRim),
                 modifier = Modifier.width(156.dp),

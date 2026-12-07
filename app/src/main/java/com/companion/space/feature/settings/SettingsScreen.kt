@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
@@ -148,6 +147,7 @@ import com.companion.space.ui.components.CompanionSwitch
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.components.SegmentedTabItem
 import com.companion.space.ui.theme.BotanicalPalette
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import java.io.File
 
@@ -476,7 +476,7 @@ fun SettingsScreen(
         state.statusMessage?.let { msg ->
             item(key = "settings_feedback") {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = colors.accentSoft,
                     border = BorderStroke(1.dp, colors.accentBorder),
                 ) {
@@ -577,7 +577,7 @@ fun SettingsScreen(
                 ) {
                     Button(
                         onClick = onOpenPairing,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.accentPrimary,
                             contentColor = colors.accentOnPrimary,
@@ -602,7 +602,7 @@ fun SettingsScreen(
                             showDiagnosticsSheet = true
                             viewModel.runDiagnostics()
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, colors.accentBorder),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier
@@ -757,12 +757,12 @@ fun SettingsScreen(
                                 )
                             },
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedButton(
                             onClick = { viewModel.saveRoleAlias(aliasInput) },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             border = BorderStroke(1.dp, colors.accentBorder),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                             modifier = Modifier.height(50.dp),
@@ -826,9 +826,9 @@ fun SettingsScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(MaterialTheme.shapes.small)
                                         .background(colors.surfaceElevated)
-                                        .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp))
+                                        .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -914,7 +914,7 @@ fun SettingsScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(46.dp),
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = MaterialTheme.shapes.small,
                                         color = if (selected) colors.accentSoft else colors.surfaceElevated,
                                         border = BorderStroke(
                                             width = if (selected) 1.5.dp else 1.dp,
@@ -957,7 +957,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .settingAnchor(SettingAnchorKey.APP_DYNAMIC_AVATAR_THEME, focusCoordinator),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = if (dynamicSelected) colors.accentSoft else colors.surfaceElevated,
                     border = BorderStroke(
                         width = if (dynamicSelected) 1.5.dp else 1.dp,
@@ -1024,7 +1024,7 @@ fun SettingsScreen(
                         val selected = !dynamicSelected && state.settings.accentPalette == preset
                         Surface(
                             onClick = { viewModel.setAccentPalette(preset) },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = if (selected) colors.accentSoft else colors.surfaceElevated,
                             border = BorderStroke(
                                 width = if (selected) 1.5.dp else 1.dp,
@@ -1135,8 +1135,8 @@ fun SettingsScreen(
                     onClick = { showAppIconSheet = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .settingAnchor(SettingAnchorKey.APP_ICON_CUSTOMIZER, focusCoordinator, cornerRadius = 16.dp),
-                    shape = RoundedCornerShape(16.dp),
+                        .settingAnchor(SettingAnchorKey.APP_ICON_CUSTOMIZER, focusCoordinator, cornerRadius = BotanicalRadius.Panel),
+                    shape = MaterialTheme.shapes.medium,
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.dp, colors.hairlineRim),
                 ) {
@@ -1150,7 +1150,7 @@ fun SettingsScreen(
                         AppIconPresetArtwork(
                             preset = iconState.activePreset,
                             size = 44.dp,
-                            cornerRadius = 12.dp,
+                            cornerRadius = BotanicalRadius.SubCard,
                         )
                         Column(
                             modifier = Modifier.weight(1f),
@@ -1190,8 +1190,8 @@ fun SettingsScreen(
                     enabled = !iconState.isPinningCompanionAvatar,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .settingAnchor(SettingAnchorKey.APP_ICON_PIN_AVATAR, focusCoordinator, cornerRadius = 16.dp),
-                    shape = RoundedCornerShape(16.dp),
+                        .settingAnchor(SettingAnchorKey.APP_ICON_PIN_AVATAR, focusCoordinator, cornerRadius = BotanicalRadius.Panel),
+                    shape = MaterialTheme.shapes.medium,
                     color = colors.accentSoft,
                     border = BorderStroke(1.dp, colors.accentBorder),
                 ) {
@@ -1206,7 +1206,7 @@ fun SettingsScreen(
                             avatarUrl = effectiveAvatarUrl,
                             roleName = state.displayRoleName,
                             isPaired = isPairedSession || hasCompanionAvatar,
-                            shape = RoundedCornerShape(13.dp),
+                            shape = MaterialTheme.shapes.small,
                             borderWidth = 1.5.dp,
                             fallbackIconSize = 22.dp,
                             initialStyle = MaterialTheme.typography.titleMedium,
@@ -1238,7 +1238,7 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(MaterialTheme.shapes.extraSmall)
                                 .background(colors.accentPrimary),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1263,7 +1263,7 @@ fun SettingsScreen(
                 iconState.feedbackMessage?.let { iconFeedback ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = if (iconState.isFeedbackError) colors.coralAlertSoft else colors.accentSoft,
                         border = BorderStroke(
                             width = 1.dp,
@@ -1423,18 +1423,18 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 10.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(MaterialTheme.shapes.medium)
                             .background(colors.surfaceElevated)
-                            .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .background(colors.frostedCard)
-                                .border(1.dp, colors.hairlineRim, RoundedCornerShape(12.dp))
+                                .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1457,7 +1457,7 @@ fun SettingsScreen(
                             }
                             if (state.healthSummary.stepsSource != StepsSource.NONE) {
                                 Surface(
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = CircleShape,
                                     color = colors.accentSoft,
                                     border = BorderStroke(1.dp, colors.accentBorder),
                                 ) {
@@ -1571,7 +1571,7 @@ fun SettingsScreen(
                                 Button(
                                     onClick = viewModel::syncHealthNow,
                                     enabled = !state.isSyncingHealth,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = MaterialTheme.shapes.small,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = colors.accentPrimary,
                                         contentColor = colors.accentOnPrimary,
@@ -1741,9 +1741,9 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(MaterialTheme.shapes.medium)
                             .background(colors.surfaceElevated)
-                            .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -1917,7 +1917,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .settingAnchor(SettingAnchorKey.PRIV_DISCLOSURE, focusCoordinator),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.dp, colors.hairlineRim),
                 ) {
@@ -1965,9 +1965,9 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(MaterialTheme.shapes.small)
                         .background(colors.surfaceElevated)
-                        .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp)),
+                        .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small),
                 ) {
                     Row(
                         modifier = Modifier
@@ -2011,12 +2011,12 @@ fun SettingsScreen(
                         ) {
                             OutlinedButton(
                                 onClick = { showNotificationLabSheet = true },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(44.dp)
-                                    .settingAnchor(SettingAnchorKey.PRIV_NOTIF_LAB, focusCoordinator, cornerRadius = 12.dp),
+                                    .settingAnchor(SettingAnchorKey.PRIV_NOTIF_LAB, focusCoordinator, cornerRadius = BotanicalRadius.SubCard),
                             ) {
                                 Icon(
                                     Icons.Rounded.Science,
@@ -2038,12 +2038,12 @@ fun SettingsScreen(
                                     showDiagnosticsSheet = true
                                     viewModel.runDiagnostics()
                                 },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.hairlineRim),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(44.dp)
-                                    .settingAnchor(SettingAnchorKey.PRIV_FULL_DIAGNOSTICS, focusCoordinator, cornerRadius = 12.dp),
+                                    .settingAnchor(SettingAnchorKey.PRIV_FULL_DIAGNOSTICS, focusCoordinator, cornerRadius = BotanicalRadius.SubCard),
                             ) {
                                 Icon(
                                     Icons.Rounded.HealthAndSafety,
@@ -2068,9 +2068,9 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(MaterialTheme.shapes.medium)
                         .background(colors.surfaceElevated)
-                        .border(1.dp, colors.accentBorder, RoundedCornerShape(16.dp))
+                        .border(1.dp, colors.accentBorder, MaterialTheme.shapes.medium)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -2081,9 +2081,9 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .background(colors.accentSoft)
-                                .border(1.dp, colors.accentBorder, RoundedCornerShape(11.dp)),
+                                .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -2113,7 +2113,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { showCapsuleExportDialog = true },
                             enabled = !state.isCapsuleBusy,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.small,
                             border = BorderStroke(1.dp, colors.accentBorder),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier
@@ -2138,7 +2138,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { importCapsuleLauncher.launch(arrayOf("*/*")) },
                             enabled = !state.isCapsuleBusy,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.small,
                             border = BorderStroke(1.dp, colors.hairlineRim),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier
@@ -2168,7 +2168,7 @@ fun SettingsScreen(
                 // Safe appearance & cache reset (warm plain language!)
                 OutlinedButton(
                     onClick = { showSafeResetDialog = true },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     border = BorderStroke(1.dp, colors.hairlineRim),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2194,7 +2194,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .settingAnchor(SettingAnchorKey.PRIV_ABOUT_SPACE, focusCoordinator),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.dp, colors.hairlineRim),
                 ) {
@@ -2208,9 +2208,9 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .background(colors.accentSoft)
-                                .border(1.dp, colors.accentBorder, RoundedCornerShape(12.dp)),
+                                .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -2626,9 +2626,9 @@ private fun GentleSettingsCategoryCard(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(MaterialTheme.shapes.small)
                         .background(colors.accentSoft)
-                        .border(1.dp, colors.accentBorder, RoundedCornerShape(14.dp)),
+                        .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -2657,7 +2657,7 @@ private fun GentleSettingsCategoryCard(
                         )
                         if (badgeText.isNotBlank()) {
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = CircleShape,
                                 color = colors.accentSoft,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                             ) {
@@ -2724,7 +2724,7 @@ private fun LocalMediaEntryRow(
     Surface(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = MaterialTheme.shapes.small,
         color = colors.surfaceElevated,
         border = BorderStroke(1.dp, colors.hairlineRim),
     ) {
@@ -2791,7 +2791,7 @@ private fun PrivacyToggleRow(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = if (checked) colors.accentSoft else colors.surface,
                     border = BorderStroke(
                         width = 1.dp,
@@ -2877,7 +2877,7 @@ private fun DynamicPermissionActionButton(
     if (granted) {
         Surface(
             onClick = onClick,
-            shape = RoundedCornerShape(999.dp),
+            shape = CircleShape,
             color = grantedContainer,
             border = BorderStroke(1.dp, grantedBorder),
             modifier = modifier,
@@ -2909,7 +2909,7 @@ private fun DynamicPermissionActionButton(
     } else {
         FilledTonalButton(
             onClick = onClick,
-            shape = RoundedCornerShape(14.dp),
+            shape = MaterialTheme.shapes.small,
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = colors.accentSoft,
                 contentColor = colors.accentPrimary,

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Login
@@ -56,6 +55,7 @@ import com.companion.space.core.model.SavedPlace
 import com.companion.space.ui.components.CompanionSegmentedBar
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.components.SegmentedTabItem
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -483,7 +483,7 @@ fun DualCityFallbackCanvas(
             if (showRefreshLiveMapChip) {
                 Surface(
                     onClick = onRefreshLiveMap,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = colors.accentSoft,
                     border = BorderStroke(1.dp, colors.accentBorder),
                 ) {
@@ -510,7 +510,7 @@ fun DualCityFallbackCanvas(
             } else if (showOpenEarthPill) {
                 Surface(
                     onClick = onOpenLiveEarth,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = colors.accentSoft,
                     border = BorderStroke(1.dp, colors.accentBorder),
                 ) {
@@ -539,7 +539,7 @@ fun DualCityFallbackCanvas(
 
         if (latestHomeArrival != null) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = colors.warmLampSoft,
                 border = BorderStroke(1.dp, colors.warmLampBorder),
                 modifier = Modifier.fillMaxWidth(),
@@ -571,7 +571,7 @@ fun DualCityFallbackCanvas(
             )
         } else {
             GlassCard(
-                cornerRadius = 24.dp,
+                cornerRadius = BotanicalRadius.Stage,
                 contentPadding = PaddingValues(18.dp),
                 containerColor = colors.frostedCardStrong,
             ) {
@@ -614,9 +614,9 @@ fun DualCityFallbackCanvas(
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(CircleShape)
                                 .background(colors.accentSoft)
-                                .border(1.dp, colors.accentBorder, RoundedCornerShape(999.dp))
+                                .border(1.dp, colors.accentBorder, CircleShape)
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Text(
@@ -791,12 +791,12 @@ fun DualCityFallbackCanvas(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .background(if (selected) colors.accentSoft else colors.surfaceElevated)
                                 .border(
                                     1.dp,
                                     if (selected) colors.accentPrimary else colors.hairlineRim,
-                                    RoundedCornerShape(12.dp),
+                                    MaterialTheme.shapes.small,
                                 )
                                 .clickable { highlightedEventId = if (selected) null else ev.id }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -900,9 +900,9 @@ private fun DailyStatTile(
     val colors = BotanicalTheme.colors
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MaterialTheme.shapes.small)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
             .padding(horizontal = 10.dp, vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),

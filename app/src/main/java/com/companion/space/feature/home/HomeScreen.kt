@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
@@ -115,6 +114,7 @@ import com.companion.space.ui.components.PrivacyBadge
 import com.companion.space.ui.components.QuickLocationUploadButton
 import com.companion.space.ui.theme.BotanicalAtmosphereCanvas
 import com.companion.space.ui.theme.BotanicalMotion
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import com.companion.space.ui.theme.CompanionPredictiveBackHandler
 import com.companion.space.ui.theme.predictiveBackGraphics
@@ -610,7 +610,7 @@ private fun ConnectionAlertCard(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(colors.warmLamp.copy(alpha = if (colors.isDark) 0.22f else 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -640,7 +640,7 @@ private fun ConnectionAlertCard(
             }
             Button(
                 onClick = onOpenPairing,
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,
@@ -685,7 +685,7 @@ private fun LivingCharacterHeroCard(
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(0.dp),
-        cornerRadius = 24.dp,
+        cornerRadius = BotanicalRadius.Stage,
         containerColor = colors.frostedCardStrong,
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -787,7 +787,7 @@ private fun LivingCharacterHeroCard(
 
                         // Status / Mood pill
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = if (isPaired) colors.accentSoft else colors.surface,
                             border = BorderStroke(
                                 width = 1.dp,
@@ -852,9 +852,9 @@ private fun LivingCharacterHeroCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(MaterialTheme.shapes.medium)
                             .background(colors.surfaceElevated)
-                            .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
                         Text(
@@ -899,9 +899,9 @@ private fun LivingCharacterHeroCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(MaterialTheme.shapes.medium)
                             .background(colors.surfaceElevated)
-                            .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
                         Text(
@@ -988,7 +988,7 @@ private fun HandoffBannerCard(
             }
             Button(
                 onClick = onAccept,
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,
@@ -1039,7 +1039,7 @@ private fun MomentSnapCtaCard(
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(15.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(colors.warmLamp.copy(alpha = if (colors.isDark) 0.24f else 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1360,7 +1360,7 @@ private fun OfflineJournalCard(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(MaterialTheme.shapes.extraSmall)
                     .clickable(onClick = onOpenNotebook),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1395,7 +1395,7 @@ private fun OfflineJournalCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .clickable(onClick = onOpenNotebook),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1427,9 +1427,9 @@ private fun OfflineJournalCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .background(colors.surfaceElevated)
-                            .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp))
+                            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
                             .clickable { onOpenEntry(entry) }
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1478,7 +1478,7 @@ private fun OfflineJournalCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(MaterialTheme.shapes.extraSmall)
                         .clickable(onClick = onOpenNotebook)
                         .padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.End,
@@ -1540,7 +1540,7 @@ private fun AvatarZoomOverlay(
     ) {
         GlassCard(
             containerColor = colors.frostedCardStrong,
-            cornerRadius = 26.dp,
+            cornerRadius = BotanicalRadius.Stage,
             modifier = Modifier
                 .fillMaxWidth()
                 .predictiveBackGraphics(backTransform)
@@ -1560,7 +1560,7 @@ private fun AvatarZoomOverlay(
                         avatarUrl = avatarUrl,
                         roleName = roleName,
                         isPaired = isPaired,
-                        shape = RoundedCornerShape(22.dp),
+                        shape = MaterialTheme.shapes.large,
                         fallbackIconSize = 56.dp,
                         initialStyle = MaterialTheme.typography.displaySmall,
                         modifier = Modifier
@@ -1585,7 +1585,7 @@ private fun AvatarZoomOverlay(
                 }
                 OutlinedButton(
                     onClick = onDismiss,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                 ) {
                     Text("收起", maxLines = 1, softWrap = false)
                 }

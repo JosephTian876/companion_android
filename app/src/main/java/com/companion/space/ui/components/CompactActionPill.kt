@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,6 +22,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 
 /**
@@ -33,7 +33,7 @@ import com.companion.space.ui.theme.BotanicalTheme
 object CardHeaderRhythmSpec {
     val PillHorizontalPadding: Dp = 10.dp
     val PillVerticalPadding: Dp = 5.dp
-    val PillCornerRadius: Dp = 999.dp
+    val PillShape = BotanicalRadius.PillShape
     val PillIconSize: Dp = 14.dp
     val CircleIconButtonSize: Dp = 32.dp
     val CircleIconGlyphSize: Dp = 18.dp
@@ -57,7 +57,7 @@ fun CompactActionPill(
     contentColor: Color? = null,
 ) {
     val colors = BotanicalTheme.colors
-    val shape = RoundedCornerShape(CardHeaderRhythmSpec.PillCornerRadius)
+    val shape = CardHeaderRhythmSpec.PillShape
     val resolvedBg = containerColor ?: colors.accentSoft
     val resolvedBorder = borderColor ?: colors.accentBorder
     val resolvedContent = (contentColor ?: colors.accentPrimary).let {

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddLocationAlt
@@ -58,6 +57,7 @@ import com.companion.space.ui.components.CompanionSegmentedBar
 import com.companion.space.ui.components.SegmentedTabItem
 import com.companion.space.ui.theme.BotanicalTheme
 import java.util.Locale
+import androidx.compose.foundation.shape.CircleShape
 
 @Composable
 fun PlacesSheet(
@@ -156,12 +156,12 @@ fun PlacesSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(MaterialTheme.shapes.medium)
                                 .background(if (isBeingEdited) colors.accentSoft else colors.surfaceElevated)
                                 .border(
                                     width = if (isBeingEdited) 1.5.dp else 1.dp,
                                     color = if (isBeingEdited) colors.accentPrimary else colors.hairlineRim,
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = MaterialTheme.shapes.medium,
                                 )
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -209,7 +209,7 @@ fun PlacesSheet(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Surface(
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = CircleShape,
                                             color = if (isInside) colors.accentSoft else colors.surface,
                                             border = BorderStroke(
                                                 1.dp,
@@ -303,7 +303,7 @@ fun PlacesSheet(
                 if (editingPlaceId != null) {
                     OutlinedButton(
                         onClick = ::resetFormToNew,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = MaterialTheme.shapes.extraSmall,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     ) {
                         Text("取消编辑", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
@@ -330,7 +330,7 @@ fun PlacesSheet(
                 },
                 label = { Text("地点名称（如：家里 / 工作室 / 咖啡馆）") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -339,7 +339,7 @@ fun PlacesSheet(
                 onValueChange = { parentName = it },
                 label = { Text("所属片区 / 建筑（可选，如：大学城 / 科技园）") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -355,7 +355,7 @@ fun PlacesSheet(
                     },
                     label = { Text("纬度") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
@@ -366,7 +366,7 @@ fun PlacesSheet(
                     },
                     label = { Text("经度") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -390,7 +390,7 @@ fun PlacesSheet(
                 onValueChange = { aliasesText = it },
                 label = { Text("别名（逗号分隔，最多 8 个，可选）") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -434,7 +434,7 @@ fun PlacesSheet(
                     )
                     resetFormToNew()
                 },
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,

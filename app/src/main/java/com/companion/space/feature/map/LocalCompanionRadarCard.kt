@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material3.Icon
@@ -312,9 +311,9 @@ fun LocalCompanionRadarCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(228.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(MaterialTheme.shapes.medium)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.hairlineRim, RoundedCornerShape(18.dp)),
+                .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium),
             contentAlignment = Alignment.Center,
         ) {
             Canvas(modifier = Modifier.matchParentSize()) {
@@ -474,7 +473,7 @@ fun LocalCompanionRadarCard(
                     .padding(end = 14.dp),
             )
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = colors.surface.copy(alpha = 0.85f),
                 border = BorderStroke(0.8.dp, colors.hairlineRim),
                 modifier = Modifier
@@ -512,9 +511,9 @@ fun LocalCompanionRadarCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .background(colors.surfaceElevated)
-                            .border(1.dp, colors.hairlineRim, RoundedCornerShape(12.dp))
+                            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -540,7 +539,7 @@ fun LocalCompanionRadarCard(
                             )
                         }
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = if (blip.isInside) colors.accentSoft else colors.surface,
                             border = BorderStroke(1.dp, if (blip.isInside) colors.accentBorder else colors.hairlineRim),
                         ) {

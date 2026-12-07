@@ -50,7 +50,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
@@ -409,9 +408,9 @@ fun FullScreenQrScannerOverlay(
                 if (maxZoomRatio >= 1.9f) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(CircleShape)
                             .background(ScannerGlassDark)
-                            .border(1.dp, ScannerGlassBorder, RoundedCornerShape(999.dp))
+                            .border(1.dp, ScannerGlassBorder, CircleShape)
                             .padding(horizontal = 4.dp, vertical = 3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -451,9 +450,9 @@ fun FullScreenQrScannerOverlay(
                 Box(
                     modifier = Modifier
                         .size(72.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(MaterialTheme.shapes.large)
                         .background(ScannerEmeraldDeep.copy(alpha = 0.35f))
-                        .border(1.dp, ScannerEmerald.copy(alpha = 0.45f), RoundedCornerShape(22.dp)),
+                        .border(1.dp, ScannerEmerald.copy(alpha = 0.45f), MaterialTheme.shapes.large),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -480,7 +479,7 @@ fun FullScreenQrScannerOverlay(
                 Spacer(modifier = Modifier.height(24.dp))
                 Button(
                     onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ScannerEmerald,
                         contentColor = Color(0xFF0A2016),
@@ -503,7 +502,7 @@ fun FullScreenQrScannerOverlay(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                     modifier = Modifier
@@ -566,7 +565,7 @@ fun FullScreenQrScannerOverlay(
                 .padding(top = 68.dp, start = 20.dp, end = 20.dp),
         ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = Color(0xF23B1917),
                 border = BorderStroke(1.dp, Color(0x99F08B80)),
             ) {
@@ -627,7 +626,7 @@ fun FullScreenQrScannerOverlay(
                                 scanGate.onRetryRequested()
                                 onTrustCleartextHost()
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.small,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = ScannerEmerald,
                                 contentColor = Color(0xFF0A2016),
@@ -655,9 +654,9 @@ fun FullScreenQrScannerOverlay(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 20.dp)
-                    .clip(RoundedCornerShape(26.dp))
+                    .clip(MaterialTheme.shapes.extraLarge)
                     .background(ScannerGlassDark)
-                    .border(1.dp, ScannerGlassBorder, RoundedCornerShape(26.dp))
+                    .border(1.dp, ScannerGlassBorder, MaterialTheme.shapes.extraLarge)
                     .padding(horizontal = 12.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
@@ -708,7 +707,7 @@ fun FullScreenQrScannerOverlay(
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = MaterialTheme.shapes.large,
                     color = Color(0xF012241E),
                     border = BorderStroke(1.dp, ScannerEmerald.copy(alpha = 0.45f)),
                 ) {
@@ -779,7 +778,7 @@ fun FullScreenQrScannerOverlay(
                 PairingThreeStepGuideContent()
                 Button(
                     onClick = { showGuideSheet = false },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.accentOnPrimary,
@@ -972,7 +971,7 @@ private fun ZoomPillOption(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(CircleShape)
             .background(if (selected) ScannerEmerald else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -998,7 +997,7 @@ private fun ScannerDockAction(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.medium)
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

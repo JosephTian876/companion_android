@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
@@ -29,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import com.companion.space.ui.theme.botanicalSpecularTopRim
 
@@ -36,10 +36,10 @@ import com.companion.space.ui.theme.botanicalSpecularTopRim
  * Shared design tokens for [CompanionBottomSheet].
  */
 object CompanionBottomSheetDefaults {
-    val TopCornerRadius = 28.dp
+    val TopCornerRadius = BotanicalRadius.Stage
     val DragHandleWidth = 40.dp
     val DragHandleHeight = 4.5.dp
-    val SheetShape = RoundedCornerShape(topStart = TopCornerRadius, topEnd = TopCornerRadius)
+    val SheetShape = BotanicalRadius.TopSheetShape
 }
 
 /**
@@ -70,7 +70,7 @@ fun CompanionBottomSheetDragHandle(
 /**
  * Unified flagship Botanical modal bottom sheet for Companion Space.
  *
- * Guarantees consistent 28dp warm top corners, botanical accent drag handle, soft mist scrim,
+ * Guarantees consistent 24dp warm top corners, botanical accent drag handle, soft mist scrim,
  * opaque legible sheet fill, top specular highlight rim, and zero-double-inset handling of
  * `imePadding()`, `navigationBarsPadding()`, and horizontal `displayCutout` safe insets so
  * soft keyboards and side camera cutouts never obscure text inputs or action buttons.

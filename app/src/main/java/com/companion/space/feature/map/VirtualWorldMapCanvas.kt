@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -306,9 +305,9 @@ fun VirtualWorldMapCanvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(238.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(MaterialTheme.shapes.medium)
                 .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
-                .border(1.dp, colors.hairlineRim, RoundedCornerShape(18.dp))
+                .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                 .onSizeChanged { viewportSize = it },
         ) {
             val scale = transform.scale
@@ -502,7 +501,7 @@ fun VirtualWorldMapCanvas(
                         val ly = (ny + with(density) { labelYOffset.toPx() }).roundToInt().coerceIn(4, (viewportSize.height - 26).coerceAtLeast(4))
 
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = MaterialTheme.shapes.extraSmall,
                             color = if (isCur) colors.warmLampSoft.copy(alpha = 0.94f) else colors.frostedCardStrong.copy(alpha = 0.88f),
                             border = BorderStroke(0.8.dp, if (isCur) colors.warmLampBorder else colors.hairlineRim),
                             modifier = Modifier.offset { IntOffset(lx, ly) },
@@ -572,7 +571,7 @@ fun VirtualWorldMapCanvas(
                         onClick = {
                             transform = VirtualWorldTransform()
                         },
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = Color(0xC9101C18),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                     ) {
@@ -589,7 +588,7 @@ fun VirtualWorldMapCanvas(
                 if (showOpenLiveMapPill) {
                     Surface(
                         onClick = onOpenLiveMap,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = Color(0xD410221C),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                     ) {
@@ -621,7 +620,7 @@ fun VirtualWorldMapCanvas(
         AnimatedVisibility(visible = selectedNode != null) {
             selectedNode?.let { node ->
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.dp, colors.accentBorder),
                     modifier = Modifier.fillMaxWidth(),
@@ -654,7 +653,7 @@ fun VirtualWorldMapCanvas(
                         if (node.indoorSpaceId.isNotBlank()) {
                             Button(
                                 onClick = onOpenIndoorStage,
-                                shape = RoundedCornerShape(999.dp),
+                                shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.accentPrimary,
                                     contentColor = colors.accentOnPrimary,

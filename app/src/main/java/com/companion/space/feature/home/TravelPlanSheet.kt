@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
@@ -72,6 +71,7 @@ import com.companion.space.ui.theme.BotanicalTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.foundation.shape.CircleShape
 
 /**
  * Pure formatting helpers for travel & flight companion badges and status copy.
@@ -244,9 +244,9 @@ fun TravelPlanSheet(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .background(colors.accentSoft)
-                            .border(1.dp, colors.accentBorder, RoundedCornerShape(13.dp)),
+                            .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -283,9 +283,9 @@ fun TravelPlanSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(MaterialTheme.shapes.medium)
                     .background(colors.surfaceElevated)
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -337,9 +337,9 @@ fun TravelPlanSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(MaterialTheme.shapes.medium)
                         .background(colors.accentSoft)
-                        .border(1.dp, colors.accentBorder, RoundedCornerShape(16.dp))
+                        .border(1.dp, colors.accentBorder, MaterialTheme.shapes.medium)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -411,7 +411,7 @@ fun TravelPlanSheet(
                         ) {
                             if (existingPlan.source.isNotBlank() && existingPlan.source != "manual") {
                                 Surface(
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = CircleShape,
                                     color = colors.frostedCard,
                                     border = BorderStroke(1.dp, colors.accentBorder),
                                 ) {
@@ -440,9 +440,9 @@ fun TravelPlanSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(MaterialTheme.shapes.medium)
                         .background(colors.surfaceElevated)
-                        .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                        .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -463,16 +463,16 @@ fun TravelPlanSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(MaterialTheme.shapes.medium)
                     .background(colors.surfaceElevated)
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(MaterialTheme.shapes.extraSmall)
                         .clickable { manualEditorExpanded = !manualEditorExpanded }
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -514,12 +514,12 @@ fun TravelPlanSheet(
                         val isSelected = selectedMode == choice.wire
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(CircleShape)
                                 .background(if (isSelected) colors.accentPrimary else colors.surfaceElevated)
                                 .border(
                                     width = 1.dp,
                                     color = if (isSelected) colors.accentPrimary else colors.hairlineRim,
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = CircleShape,
                                 )
                                 .clickable {
                                     selectedMode = choice.wire
@@ -557,7 +557,7 @@ fun TravelPlanSheet(
                     },
                     label = { Text("目的地 / 城市（如：海港城 / 国际机场 / 工作室）") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -570,7 +570,7 @@ fun TravelPlanSheet(
                         onValueChange = { originCity = it },
                         label = { Text("出发地（可选）") },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         modifier = Modifier.weight(1f),
                     )
                     if (selectedMode == "flight" || selectedMode == "rail") {
@@ -582,7 +582,7 @@ fun TravelPlanSheet(
                             },
                             label = { Text(if (selectedMode == "flight") "航班号（如 CA1234）" else "车次（如 G102）") },
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -666,7 +666,7 @@ fun TravelPlanSheet(
                             ),
                         )
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.accentOnPrimary,

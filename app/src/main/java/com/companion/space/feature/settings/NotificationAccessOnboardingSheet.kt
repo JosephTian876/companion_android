@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -57,6 +56,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.companion.space.core.activity.NowPlayingListenerService
 import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.theme.BotanicalTheme
+import androidx.compose.foundation.shape.CircleShape
 
 /**
  * Pure intent builders for Android 13–16 sideloaded Restricted Settings onboarding.
@@ -153,7 +153,7 @@ fun NotificationAccessOnboardingSheet(
 
             // Live Auto-Detect Status Banner
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = colors.accentSoft,
                 border = BorderStroke(1.dp, if (isGranted) colors.success else colors.accentBorder),
                 modifier = Modifier.fillMaxWidth(),
@@ -256,9 +256,9 @@ private fun OnboardingStepCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.medium)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -267,7 +267,7 @@ private fun OnboardingStepCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = colors.accentSoft,
                 border = BorderStroke(1.dp, colors.accentBorder),
             ) {
@@ -292,7 +292,7 @@ private fun OnboardingStepCard(
         if (isPrimary) {
             Button(
                 onClick = onAction,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,
@@ -307,7 +307,7 @@ private fun OnboardingStepCard(
         } else {
             OutlinedButton(
                 onClick = onAction,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 border = BorderStroke(1.dp, colors.accentBorder),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier.fillMaxWidth(),

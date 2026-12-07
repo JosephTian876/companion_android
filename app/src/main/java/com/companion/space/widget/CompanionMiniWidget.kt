@@ -30,6 +30,7 @@ import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import com.companion.space.ui.theme.BotanicalRadius
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -77,7 +78,7 @@ class CompanionMiniWidget : GlanceAppWidget() {
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(palette.bgColor)
-                .cornerRadius(22.dp)
+                .cornerRadius(BotanicalRadius.Stage)
                 .clickable(actionStartActivity(openHomeIntent))
                 .padding(if (isExpanded) 14.dp else 12.dp),
             verticalAlignment = Alignment.Top,
@@ -109,7 +110,7 @@ class CompanionMiniWidget : GlanceAppWidget() {
                 Row(
                     modifier = GlanceModifier
                         .background(palette.pillBg)
-                        .cornerRadius(10.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionRunCallback<RefreshCompanionWidgetAction>())
                         .padding(horizontal = 7.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -131,7 +132,7 @@ class CompanionMiniWidget : GlanceAppWidget() {
             Row(
                 modifier = GlanceModifier
                     .background(palette.pillBg)
-                    .cornerRadius(10.dp)
+                    .cornerRadius(BotanicalRadius.SubCard)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

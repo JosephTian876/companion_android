@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -92,6 +91,7 @@ import com.companion.space.core.search.SettingSearchRegistry
 import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.CompanionSwitch
 import com.companion.space.ui.theme.BotanicalMotion
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import com.companion.space.ui.theme.CompanionPredictiveBackHandler
 import com.companion.space.ui.theme.botanicalFrostedGlassBackdrop
@@ -120,7 +120,7 @@ fun SettingsSearchPillBar(
             onHaptic?.invoke(HapticEmotion.TAB_TICK)
             onClick()
         },
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = colors.frostedCard,
         border = BorderStroke(1.dp, colors.hairlineRim),
         shadowElevation = if (colors.isDark) 2.dp else 1.dp,
@@ -128,7 +128,7 @@ fun SettingsSearchPillBar(
             .fillMaxWidth()
             .height(48.dp)
             .botanicalSpecularTopRim(
-                cornerRadius = 24.dp,
+                cornerRadius = BotanicalRadius.Stage,
                 rimColor = colors.specularRimTop,
                 isDark = colors.isDark,
                 frostedDepth = frostedDepth,
@@ -138,7 +138,7 @@ fun SettingsSearchPillBar(
             modifier = Modifier
                 .fillMaxSize()
                 .botanicalGlassSheen(
-                    cornerRadius = 24.dp,
+                    cornerRadius = BotanicalRadius.Stage,
                     frostedDepth = maxOf(frostedDepth, 0.2f),
                     isDark = colors.isDark,
                     specularTint = colors.specularRimTop,
@@ -295,7 +295,7 @@ fun SettingsSearchOverlay(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = colors.frostedCardStrong,
                         border = BorderStroke(1.2.dp, colors.accentBorder),
                         shadowElevation = if (colors.isDark) 3.dp else 1.5.dp,
@@ -303,7 +303,7 @@ fun SettingsSearchOverlay(
                             .weight(1f)
                             .height(48.dp)
                             .botanicalSpecularTopRim(
-                                cornerRadius = 24.dp,
+                                cornerRadius = BotanicalRadius.Stage,
                                 rimColor = colors.specularRimTop,
                                 isDark = colors.isDark,
                                 frostedDepth = frostedDepth,
@@ -389,7 +389,7 @@ fun SettingsSearchOverlay(
                 AnimatedVisibility(visible = !state.inlineFeedback.isNullOrBlank()) {
                     state.inlineFeedback?.let { msg ->
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = colors.accentSoft,
                             border = BorderStroke(1.dp, colors.accentBorder),
                             modifier = Modifier.fillMaxWidth(),
@@ -629,7 +629,7 @@ private fun SearchEmptyDiscoveryContent(
                     SettingSearchRegistry.QUICK_SCENARIO_CHIPS.forEach { chip ->
                         Surface(
                             onClick = { onPickScenarioChip(chip) },
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = colors.frostedCard,
                             border = BorderStroke(1.dp, colors.hairlineRim),
                         ) {
@@ -673,7 +673,7 @@ private fun SearchEmptyDiscoveryContent(
                         }
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(CircleShape)
                                 .clickable(onClick = onClearRecents)
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -700,7 +700,7 @@ private fun SearchEmptyDiscoveryContent(
                         recentQueries.forEach { recent ->
                             Surface(
                                 onClick = { onPickRecent(recent) },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = CircleShape,
                                 color = colors.surfaceElevated,
                                 border = BorderStroke(1.dp, colors.hairlineRim),
                             ) {
@@ -721,7 +721,7 @@ private fun SearchEmptyDiscoveryContent(
 
         item(key = "offline_privacy_promise") {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = colors.frostedCard,
                 border = BorderStroke(1.dp, colors.hairlineRim),
                 modifier = Modifier.fillMaxWidth(),
@@ -786,7 +786,7 @@ private fun SearchBucketFilterRow(
             val isSelected = selected == bucket
             Surface(
                 onClick = { onSelect(bucket) },
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = if (isSelected) colors.accentPrimary else colors.frostedCard,
                 border = BorderStroke(
                     1.dp,
@@ -827,7 +827,7 @@ private fun StaticSearchHitRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         color = colors.frostedCard,
         border = BorderStroke(1.dp, colors.hairlineRim),
         modifier = Modifier.fillMaxWidth(),
@@ -843,9 +843,9 @@ private fun StaticSearchHitRow(
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(colors.accentSoft)
-                    .border(1.dp, colors.accentBorder, RoundedCornerShape(12.dp)),
+                    .border(1.dp, colors.accentBorder, MaterialTheme.shapes.small),
                 contentAlignment = Alignment.Center,
             ) {
                 if (!entry.emoji.isNullOrBlank()) {
@@ -945,7 +945,7 @@ private fun OfflineRecordHitRow(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         color = colors.frostedCard,
         border = BorderStroke(1.dp, colors.hairlineRim),
         modifier = Modifier.fillMaxWidth(),
@@ -960,9 +960,9 @@ private fun OfflineRecordHitRow(
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(colors.warmLampSoft)
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(12.dp)),
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1028,7 +1028,7 @@ private fun SearchMiniBadge(
     textColor: Color,
 ) {
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = containerColor,
         border = BorderStroke(1.dp, borderColor),
     ) {
@@ -1092,7 +1092,7 @@ private fun SearchNoResultState(
             suggestions.forEach { term ->
                 Surface(
                     onClick = { onTryQuery(term) },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = colors.frostedCard,
                     border = BorderStroke(1.dp, colors.accentBorder),
                 ) {

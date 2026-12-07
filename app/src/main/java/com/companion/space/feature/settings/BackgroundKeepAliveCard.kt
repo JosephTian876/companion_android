@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -60,6 +59,7 @@ import com.companion.space.core.search.SettingsFocusCoordinator
 import com.companion.space.core.search.settingAnchor
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.theme.BotanicalTheme
+import androidx.compose.foundation.shape.CircleShape
 
 /**
  * Universal Android background keep-alive & permission checklist strings
@@ -191,7 +191,7 @@ fun BackgroundKeepAliveCard(
                     color = colors.textPrimary,
                 )
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = colors.accentSoft,
                     border = BorderStroke(1.dp, colors.accentBorder),
                 ) {
@@ -296,9 +296,9 @@ fun BackgroundKeepAliveCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .settingAnchor(SettingAnchorKey.PRIV_KEEP_ALIVE_OEM_GUIDE, focusCoordinator)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(colors.surfaceElevated)
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp)),
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small),
             ) {
                 Row(
                     modifier = Modifier
@@ -344,9 +344,9 @@ fun BackgroundKeepAliveCard(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(MaterialTheme.shapes.extraSmall)
                                     .background(colors.frostedCard)
-                                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(10.dp))
+                                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.extraSmall)
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
@@ -382,9 +382,9 @@ private fun KeepAliveCheckRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MaterialTheme.shapes.small)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.hairlineRim, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -413,7 +413,7 @@ private fun KeepAliveCheckRow(
         if (!passed) {
             OutlinedButton(
                 onClick = onAction,
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 border = BorderStroke(1.dp, colors.accentBorder),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 modifier = Modifier.height(36.dp),

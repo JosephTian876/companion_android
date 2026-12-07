@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -85,6 +84,7 @@ import com.companion.space.core.network.AppUpdateCheckResult
 import com.companion.space.core.network.AppUpdateChecker
 import com.companion.space.core.search.AboutFocusTarget
 import com.companion.space.ui.components.GlassCard
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -263,16 +263,16 @@ fun AboutScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(MaterialTheme.shapes.extraLarge)
                                 .background(colors.accentSoft)
-                                .border(1.dp, colors.accentBorder, RoundedCornerShape(24.dp))
+                                .border(1.dp, colors.accentBorder, MaterialTheme.shapes.extraLarge)
                                 .padding(6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             AppIconPresetArtwork(
                                 preset = state.activeIconPreset,
                                 size = 68.dp,
-                                cornerRadius = 18.dp,
+                                cornerRadius = BotanicalRadius.Panel,
                             )
                         }
 
@@ -284,7 +284,7 @@ fun AboutScreen(
                         )
 
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = colors.accentSoft,
                             border = BorderStroke(1.dp, colors.accentBorder),
                         ) {
@@ -346,7 +346,7 @@ fun AboutScreen(
                             )
                         }
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = colors.surfaceElevated,
                             border = BorderStroke(1.dp, colors.hairlineRim),
                         ) {
@@ -362,7 +362,7 @@ fun AboutScreen(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = colors.surfaceElevated,
                         border = BorderStroke(1.dp, colors.hairlineRim),
                         modifier = Modifier.fillMaxWidth(),
@@ -383,7 +383,7 @@ fun AboutScreen(
                     ) {
                         Button(
                             onClick = { openExternalLink(AboutMetadata.GITHUB_REPO_URL) },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.accentPrimary,
                                 contentColor = colors.accentOnPrimary,
@@ -420,7 +420,7 @@ fun AboutScreen(
                                 copyFeedback = AboutCopy.COPY_SUCCESS
                                 isCopyFeedbackError = false
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             border = BorderStroke(1.dp, colors.accentBorder),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier
@@ -445,7 +445,7 @@ fun AboutScreen(
                     copyFeedback?.let { notice ->
                         Spacer(modifier = Modifier.height(10.dp))
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = if (isCopyFeedbackError) colors.coralAlertSoft else colors.accentSoft,
                             border = BorderStroke(
                                 width = 1.dp,
@@ -503,7 +503,7 @@ fun AboutScreen(
                             )
                         }
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = colors.accentSoft,
                             border = BorderStroke(1.dp, colors.accentBorder),
                         ) {
@@ -559,7 +559,7 @@ fun AboutScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = colors.surfaceElevated,
                         border = BorderStroke(1.dp, colors.hairlineRim),
                         modifier = Modifier.fillMaxWidth(),
@@ -611,7 +611,7 @@ fun AboutScreen(
                             )
                         }
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = colors.warmLampSoft,
                             border = BorderStroke(1.dp, colors.warmLampBorder),
                         ) {
@@ -630,7 +630,7 @@ fun AboutScreen(
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = colors.surfaceElevated,
                             border = BorderStroke(1.dp, colors.hairlineRim),
                             modifier = Modifier.fillMaxWidth(),
@@ -653,7 +653,7 @@ fun AboutScreen(
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = colors.surfaceElevated,
                             border = BorderStroke(1.dp, colors.hairlineRim),
                             modifier = Modifier.fillMaxWidth(),
@@ -715,7 +715,7 @@ fun AboutScreen(
                     ) {
                         AboutMetadata.OPEN_SOURCE_LIBRARIES.forEach { libName ->
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 color = colors.surfaceElevated,
                                 border = BorderStroke(1.dp, colors.hairlineRim),
                             ) {
@@ -770,7 +770,7 @@ private fun UpdateCheckCard(
                 )
             }
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = colors.surfaceElevated,
                 border = BorderStroke(1.dp, colors.hairlineRim),
             ) {
@@ -798,7 +798,7 @@ private fun UpdateCheckCard(
 
             is UpdateCheckUiState.Checking -> {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.dp, colors.hairlineRim),
                     modifier = Modifier.fillMaxWidth(),
@@ -828,7 +828,7 @@ private fun UpdateCheckCard(
                 when (val result = updateState.result) {
                     is AppUpdateCheckResult.UpdateAvailable -> {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = MaterialTheme.shapes.medium,
                             color = colors.warmLampSoft,
                             border = BorderStroke(1.dp, colors.warmLampBorder),
                             modifier = Modifier.fillMaxWidth(),
@@ -864,7 +864,7 @@ private fun UpdateCheckCard(
 
                                 Button(
                                     onClick = { onOpenUrl(result.downloadUrl) },
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = MaterialTheme.shapes.small,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = colors.accentPrimary,
                                         contentColor = colors.accentOnPrimary,
@@ -906,7 +906,7 @@ private fun UpdateCheckCard(
 
                     is AppUpdateCheckResult.UpToDate -> {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = emeraldContainer,
                             border = BorderStroke(1.dp, emeraldBorder),
                             modifier = Modifier.fillMaxWidth(),
@@ -942,7 +942,7 @@ private fun UpdateCheckCard(
 
                     is AppUpdateCheckResult.NoPublishedRelease -> {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.small,
                             color = emeraldContainer,
                             border = BorderStroke(1.dp, emeraldBorder),
                             modifier = Modifier.fillMaxWidth(),
@@ -971,7 +971,7 @@ private fun UpdateCheckCard(
 
                     is AppUpdateCheckResult.NetworkError -> {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = MaterialTheme.shapes.medium,
                             color = colors.coralAlertSoft,
                             border = BorderStroke(1.dp, colors.coralAlertBorder),
                             modifier = Modifier.fillMaxWidth(),
@@ -1002,7 +1002,7 @@ private fun UpdateCheckCard(
                                 }
                                 OutlinedButton(
                                     onClick = { onOpenUrl(result.releasesPageUrl) },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = MaterialTheme.shapes.small,
                                     border = BorderStroke(1.dp, colors.coralAlertBorder),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                     modifier = Modifier
@@ -1040,7 +1040,7 @@ private fun UpdateCheckCard(
             OutlinedButton(
                 onClick = onCheckUpdates,
                 enabled = !isChecking,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 border = BorderStroke(1.dp, colors.hairlineRim),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1063,7 +1063,7 @@ private fun UpdateCheckCard(
             Button(
                 onClick = onCheckUpdates,
                 enabled = !isChecking,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,

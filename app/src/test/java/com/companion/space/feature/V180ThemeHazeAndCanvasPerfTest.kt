@@ -17,6 +17,7 @@ import com.companion.space.ui.theme.AtmosphereWeatherKind
 import com.companion.space.ui.theme.AvatarDynamicThemeEngine
 import com.companion.space.ui.theme.BotanicalGlassPolicy
 import com.companion.space.ui.theme.BotanicalPalette
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.classifyAtmosphereWeather
 import com.companion.space.ui.theme.classifyAtmosphereWeatherCode
 import com.companion.space.ui.theme.classifyAtmosphereWeatherCondition
@@ -352,7 +353,7 @@ class V180ThemeHazeAndCanvasPerfTest {
 
     @Test
     fun performanceAndComponentHygieneGuards_verifyZeroShaderInDraw_zeroBitmapFactoryInAvatar_andSheetTokens() {
-        assertEquals(28.dp, CompanionBottomSheetDefaults.TopCornerRadius)
+        assertEquals(BotanicalRadius.Stage, CompanionBottomSheetDefaults.TopCornerRadius)
         assertTrue(CompanionBottomSheetDefaults.DragHandleWidth >= 36.dp)
 
         val mainJavaDir = resolveMainJavaDir()

@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
@@ -78,9 +77,11 @@ import com.companion.space.ui.components.CompanionSegmentedBar
 import com.companion.space.ui.components.CompanionSwitch
 import com.companion.space.ui.components.SegmentedTabItem
 import com.companion.space.ui.components.CompanionBottomSheet
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.shape.CircleShape
 
 /**
  * Modular Jetpack Compose UI for:
@@ -145,9 +146,9 @@ fun LifeSignalsSettingsSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 10.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(MaterialTheme.shapes.medium)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -161,7 +162,7 @@ fun LifeSignalsSettingsSection(
                 if (hasNotificationListenerPermission) {
                     OutlinedButton(
                         onClick = onOpenNotificationOnboarding,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, colors.accentBorder),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f),
@@ -184,7 +185,7 @@ fun LifeSignalsSettingsSection(
                 } else {
                     Button(
                         onClick = onOpenNotificationOnboarding,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.accentPrimary,
                             contentColor = colors.accentOnPrimary,
@@ -206,7 +207,7 @@ fun LifeSignalsSettingsSection(
                 if (showInlineLabButton) {
                     OutlinedButton(
                         onClick = onOpenNotificationLab,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, colors.accentBorder),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f),
@@ -252,7 +253,7 @@ fun LifeSignalsSettingsSection(
                             val selected = settings.lifeSignalDetailLevel == level
                             Surface(
                                 onClick = { onSetDetailLevel(level) },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.small,
                                 color = if (selected) colors.accentPrimary else colors.frostedCard,
                                 border = BorderStroke(
                                     1.dp,
@@ -302,7 +303,7 @@ fun LifeSignalsSettingsSection(
                                 onSetPersistTransient(false)
                                 onSetTransientTtlHours(hours)
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = MaterialTheme.shapes.extraSmall,
                             color = if (selected) colors.accentSoft else colors.frostedCard,
                             border = BorderStroke(
                                 1.dp,
@@ -390,7 +391,7 @@ fun LifeSignalsSettingsSection(
             AnimatedVisibility(visible = expandSensitivePack) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = colors.warmLampSoft,
                         border = BorderStroke(1.dp, colors.hairlineRim),
                         modifier = Modifier.fillMaxWidth(),
@@ -450,7 +451,7 @@ fun LifeSignalsSettingsSection(
                 }
                 OutlinedButton(
                     onClick = { showCustomAppPicker = true },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     border = BorderStroke(1.dp, colors.accentBorder),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -485,9 +486,9 @@ fun LifeSignalsSettingsSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 10.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(MaterialTheme.shapes.medium)
                 .background(colors.surfaceElevated)
-                .border(1.dp, colors.hairlineRim, RoundedCornerShape(16.dp))
+                .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -523,9 +524,9 @@ fun LifeSignalsSettingsSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .settingAnchor(SettingAnchorKey.LIFE_WIFI_ANCHORS, focusCoordinator)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(colors.frostedCard)
-                    .border(1.dp, colors.hairlineRim, RoundedCornerShape(12.dp))
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -556,7 +557,7 @@ fun LifeSignalsSettingsSection(
                 ) {
                     OutlinedButton(
                         onClick = onBindWifiHome,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, colors.accentBorder),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f),
@@ -573,7 +574,7 @@ fun LifeSignalsSettingsSection(
                     }
                     OutlinedButton(
                         onClick = onBindWifiWork,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, colors.accentBorder),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f),
@@ -615,7 +616,7 @@ fun LifeSignalsSettingsSection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(MaterialTheme.shapes.small)
                         .background(colors.accentSoft)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -711,7 +712,7 @@ private fun CollapsibleGroupHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(MaterialTheme.shapes.small)
             .clickable(onClick = onToggle)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -744,7 +745,7 @@ private fun SignalStatusPill(
 ) {
     val colors = BotanicalTheme.colors
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = if (highlight) colors.accentSoft else colors.frostedCard,
         border = BorderStroke(1.dp, if (highlight) colors.accentBorder else colors.hairlineRim),
     ) {
@@ -766,7 +767,7 @@ private fun BoundWifiChip(
 ) {
     val colors = BotanicalTheme.colors
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = colors.surfaceElevated,
         border = BorderStroke(1.dp, colors.hairlineRim),
     ) {
@@ -796,7 +797,7 @@ private fun SelectedCustomAppPill(
     val colors = BotanicalTheme.colors
     val resolvedLabel by rememberInstalledAppLabel(packageName = packageName)
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = colors.frostedCard,
         border = BorderStroke(1.dp, colors.accentBorder),
     ) {
@@ -930,7 +931,7 @@ private fun CustomInstalledAppPickerSheet(
                     null
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -944,7 +945,7 @@ private fun CustomInstalledAppPickerSheet(
                     onValueChange = { manualPkg = it },
                     label = { Text("手动添加包名 (如 com.example.app)") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.weight(1f),
                 )
                 Button(
@@ -955,7 +956,7 @@ private fun CustomInstalledAppPickerSheet(
                             manualPkg = ""
                         }
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
                         contentColor = colors.accentOnPrimary,
@@ -985,7 +986,7 @@ private fun CustomInstalledAppPickerSheet(
                 )
                 Surface(
                     onClick = { pinSelectedFirst = !pinSelectedFirst },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     color = if (pinSelectedFirst) colors.accentSoft else colors.frostedCard,
                     border = BorderStroke(
                         1.dp,
@@ -1024,12 +1025,12 @@ private fun CustomInstalledAppPickerSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .background(colors.surfaceElevated)
                             .border(
                                 1.dp,
                                 if (isSelected) colors.accentBorder else colors.hairlineRim,
-                                RoundedCornerShape(12.dp),
+                                MaterialTheme.shapes.small,
                             )
                             .clickable {
                                 if (isSelected) onRemovePackage(app.packageName) else onAddPackage(app.packageName)
@@ -1041,7 +1042,7 @@ private fun CustomInstalledAppPickerSheet(
                             packageName = app.packageName,
                             label = app.label,
                             size = 40.dp,
-                            cornerRadius = 10.dp,
+                            cornerRadius = BotanicalRadius.Control,
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {

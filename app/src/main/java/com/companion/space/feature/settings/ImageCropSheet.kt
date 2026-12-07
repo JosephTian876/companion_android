@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -178,7 +177,7 @@ fun ImageCropSheet(
             }
 
             // Interactive preview frame (circular for avatar, 9:14 portrait for wallpaper)
-            val previewShape = if (target.isCircular) CircleShape else RoundedCornerShape(20.dp)
+            val previewShape = if (target.isCircular) CircleShape else MaterialTheme.shapes.large
             Box(
                 modifier = if (target.isCircular) {
                     Modifier.size(220.dp)
@@ -250,7 +249,7 @@ fun ImageCropSheet(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.small,
                     border = BorderStroke(1.dp, colors.accentBorder),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier
@@ -268,7 +267,7 @@ fun ImageCropSheet(
                             runCatching { File(currentPath).delete() }
                             onCleared()
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, colors.coralAlertBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.coralAlert),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -306,7 +305,7 @@ fun ImageCropSheet(
                     }
                 },
                 enabled = loadedBitmap != null && !isSaving,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,

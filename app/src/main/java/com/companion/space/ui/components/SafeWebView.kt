@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WifiOff
@@ -673,7 +672,7 @@ private fun SafeWebViewSkeleton(message: String) {
             modifier = Modifier
                 .fillMaxWidth(0.75f)
                 .height(14.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(MaterialTheme.shapes.extraSmall)
                 .background(colors.surfaceElevated),
         )
         Spacer(modifier = Modifier.height(10.dp))
@@ -681,7 +680,7 @@ private fun SafeWebViewSkeleton(message: String) {
             modifier = Modifier
                 .fillMaxWidth(0.55f)
                 .height(14.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(MaterialTheme.shapes.extraSmall)
                 .background(colors.surfaceElevated),
         )
     }

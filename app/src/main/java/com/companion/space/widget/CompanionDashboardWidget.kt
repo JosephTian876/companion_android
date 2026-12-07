@@ -30,6 +30,7 @@ import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import com.companion.space.ui.theme.BotanicalRadius
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -108,7 +109,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(palette.bgColor)
-                .cornerRadius(26.dp)
+                .cornerRadius(BotanicalRadius.Stage)
                 .clickable(actionStartActivity(openHomeIntent))
                 .padding(if (isCompact) 12.dp else 16.dp),
         ) {
@@ -150,7 +151,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                 Column(
                     modifier = GlanceModifier
                         .background(palette.pillBg)
-                        .cornerRadius(12.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionRunCallback<RefreshCompanionWidgetAction>())
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
@@ -170,7 +171,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                 Column(
                     modifier = GlanceModifier
                         .background(palette.pillBg)
-                        .cornerRadius(12.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -192,7 +193,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .background(palette.cardColor)
-                    .cornerRadius(16.dp)
+                    .cornerRadius(BotanicalRadius.Panel)
                     .padding(if (isCompact) 10.dp else 12.dp),
             ) {
                 Text(
@@ -225,7 +226,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                         modifier = GlanceModifier
                             .defaultWeight()
                             .background(palette.cardColor)
-                            .cornerRadius(16.dp)
+                            .cornerRadius(BotanicalRadius.Panel)
                             .padding(10.dp),
                     ) {
                         val leftTitle = when {
@@ -263,7 +264,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                         modifier = GlanceModifier
                             .defaultWeight()
                             .background(palette.cardColor)
-                            .cornerRadius(16.dp)
+                            .cornerRadius(BotanicalRadius.Panel)
                             .padding(10.dp),
                     ) {
                         Text(
@@ -299,7 +300,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                     modifier = GlanceModifier
                         .defaultWeight()
                         .background(palette.accentBg)
-                        .cornerRadius(14.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionStartActivity(openMomentIntent))
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -321,7 +322,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                     modifier = GlanceModifier
                         .defaultWeight()
                         .background(palette.pillBg)
-                        .cornerRadius(14.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionStartActivity(openCallIntent))
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -343,7 +344,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                     modifier = GlanceModifier
                         .defaultWeight()
                         .background(palette.pillBg)
-                        .cornerRadius(14.dp)
+                        .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionStartActivity(openThirdIntent))
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

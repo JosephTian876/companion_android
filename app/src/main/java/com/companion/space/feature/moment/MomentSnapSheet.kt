@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
@@ -281,8 +280,8 @@ fun MomentSnapSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(210.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .border(1.dp, colors.hairlineRim, RoundedCornerShape(20.dp)),
+                            .clip(MaterialTheme.shapes.large)
+                            .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.large),
                     ) {
                         AsyncImage(
                             model = state.selectedPhotoUri,
@@ -323,7 +322,7 @@ fun MomentSnapSheet(
                                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                             }
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, colors.accentBorder),
                         modifier = Modifier
                             .weight(1f)
@@ -339,7 +338,7 @@ fun MomentSnapSheet(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = MaterialTheme.shapes.small,
                         border = BorderStroke(1.dp, colors.accentBorder),
                         modifier = Modifier
                             .weight(1f)
@@ -355,9 +354,9 @@ fun MomentSnapSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(MaterialTheme.shapes.large)
                         .background(colors.surfaceElevated)
-                        .border(1.dp, colors.hairlineRim, RoundedCornerShape(20.dp))
+                        .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.large)
                         .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -439,9 +438,9 @@ fun MomentSnapSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(MaterialTheme.shapes.medium)
                     .background(colors.surfaceElevated)
-                    .border(BorderStroke(1.dp, colors.hairlineRim), RoundedCornerShape(18.dp))
+                    .border(BorderStroke(1.dp, colors.hairlineRim), MaterialTheme.shapes.medium)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -585,7 +584,7 @@ fun MomentSnapSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp),
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.medium,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,

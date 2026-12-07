@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -47,6 +46,7 @@ import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.theme.BotanicalMotion
 import com.companion.space.ui.theme.BotanicalTheme
+import androidx.compose.foundation.shape.CircleShape
 
 enum class RhythmItemKind {
     LIFE_CARD,
@@ -435,7 +435,7 @@ fun TodayRhythmCard(
                             color = colors.textPrimary,
                         )
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color = colors.accentSoft,
                             border = BorderStroke(1.dp, colors.accentBorder),
                         ) {
@@ -469,9 +469,9 @@ fun TodayRhythmCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(15.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .background(capsuleBg)
-                                .border(1.dp, capsuleBorder, RoundedCornerShape(15.dp))
+                                .border(1.dp, capsuleBorder, MaterialTheme.shapes.small)
                                 .then(
                                     if (item.kind == RhythmItemKind.ACTIVE_TRAVEL) {
                                         Modifier.clickable(onClick = onOpenTravelSheet)

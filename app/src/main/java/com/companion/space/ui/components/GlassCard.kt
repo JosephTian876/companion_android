@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import com.companion.space.ui.theme.botanicalFrostedGlassBackdrop
 import com.companion.space.ui.theme.botanicalGlassSheen
@@ -28,7 +30,7 @@ import com.companion.space.ui.theme.botanicalSpecularTopRim
 fun GlassCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    cornerRadius: Dp = 22.dp,
+    cornerRadius: Dp = BotanicalRadius.GlassCard,
     contentPadding: PaddingValues = PaddingValues(18.dp),
     containerColor: Color = BotanicalTheme.colors.frostedCard,
     borderColor: Color = BotanicalTheme.colors.hairlineRim,
@@ -38,7 +40,14 @@ fun GlassCard(
 ) {
     val colors = BotanicalTheme.colors
     val frostedDepth = BotanicalTheme.frostedDepth
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = when (cornerRadius) {
+        BotanicalRadius.Control -> MaterialTheme.shapes.extraSmall
+        BotanicalRadius.SubCard -> MaterialTheme.shapes.small
+        BotanicalRadius.Panel -> MaterialTheme.shapes.medium
+        BotanicalRadius.GlassCard -> MaterialTheme.shapes.large
+        BotanicalRadius.Stage -> MaterialTheme.shapes.extraLarge
+        else -> RoundedCornerShape(cornerRadius)
+    }
     val border = BorderStroke(1.dp, borderColor)
     val elevation = if (colors.isDark) 3.dp else 1.5.dp
 
