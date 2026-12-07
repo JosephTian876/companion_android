@@ -8,6 +8,7 @@ import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -57,6 +58,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.companion.space.core.network.SafeWebViewProxyHelper
 import com.companion.space.core.network.SafeWebViewResourceInterceptor
 import com.companion.space.ui.theme.BotanicalTheme
@@ -103,6 +107,55 @@ internal object SafeWebViewOriginGuard {
     }
 }
 
+private const val SAFE_WEBVIEW_DESTROYED_TAG = "companion_safe_webview_destroyed"
+
+/**
+ * Idempotent, leak-proof teardown for any [WebView] instance hosted inside [SafeWebView].
+ * Guarantees JS interfaces are removed, timers/loading halted, view detached, and `destroy()`
+ * called exactly once on Rematch, retry, render-process crash, or screen exit.
+ */
+internal fun teardownSafeWebView(
+    webView: WebView,
+    jsBridgeName: String?,
+) {
+    if (webView.tag === SAFE_WEBVIEW_DESTROYED_TAG) return
+    webView.tag = SAFE_WEBVIEW_DESTROYED_TAG
+    runCatching {
+        if (!jsBridgeName.isNullOrBlank()) {
+            webView.removeJavascriptInterface(jsBridgeName)
+        }
+        webView.setDownloadListener(null)
+        webView.webChromeClient = null
+        webView.webViewClient = WebViewClient()
+        webView.stopLoading()
+        webView.onPause()
+        webView.loadUrl("about:blank")
+        webView.clearHistory()
+        webView.removeAllViews()
+        (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+        webView.destroy()
+    }
+}
+
+internal fun isLikelyImageDownload(url: String, mimeType: String?): Boolean {
+    val cleanMime = mimeType?.trim()?.lowercase().orEmpty()
+    if (cleanMime.startsWith("image/")) return true
+    val cleanUrl = url.trim().lowercase()
+    if (cleanUrl.startsWith("data:image/")) return true
+    val pathOnly = cleanUrl.substringBefore('?').substringBefore('#')
+    if (pathOnly.contains("/map/api/scene/art/") ||
+        pathOnly.contains("/api/scene/art/") ||
+        pathOnly.contains("/postcard")
+    ) {
+        return true
+    }
+    return pathOnly.endsWith(".png") ||
+        pathOnly.endsWith(".jpg") ||
+        pathOnly.endsWith(".jpeg") ||
+        pathOnly.endsWith(".webp") ||
+        pathOnly.endsWith(".gif")
+}
+
 /**
  * Reusable Compose WebView wrapper that:
  * 1. Validates every URL asynchronously on Dispatchers.IO BEFORE loading.
@@ -124,9 +177,13 @@ fun SafeWebView(
     jsBridge: Pair<String, Any>? = null,
     onPageFinishedScript: String? = null,
     onWebViewReady: ((WebView) -> Unit)? = null,
+    onSameOriginImageDownload: ((url: String, filename: String?) -> Unit)? = null,
+    webViewFactory: ((android.content.Context) -> WebView)? = null,
+    onWebViewReleased: ((WebView) -> Unit)? = null,
 ) {
     val colors = BotanicalTheme.colors
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val normalizedInputUrl = remember(url) { SafeWebViewProxyHelper.normalizeMapProxyUrl(url) }
     val logicalInputUrl = remember(normalizedInputUrl) { SafeWebViewProxyHelper.stripUrlFragment(normalizedInputUrl) }
@@ -144,6 +201,9 @@ fun SafeWebView(
     val latestOnFatalAssetFailure by rememberUpdatedState(onFatalAssetLoadFailure)
     val latestInterceptor by rememberUpdatedState(resourceInterceptor)
     val latestPageFinishedScript by rememberUpdatedState(onPageFinishedScript)
+    val latestOnImageDownload by rememberUpdatedState(onSameOriginImageDownload)
+    val latestJsBridgeName by rememberUpdatedState(jsBridge?.first)
+    val latestOnWebViewReleased by rememberUpdatedState(onWebViewReleased)
 
     // Pending WebView permission & file chooser callbacks
     var pendingPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
@@ -211,17 +271,30 @@ fun SafeWebView(
         )
     }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            val wv = webViewRef ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> runCatching { wv.onPause() }
+                Lifecycle.Event.ON_RESUME -> runCatching { wv.onResume() }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             runCatching { pendingPermissionRequest?.deny() }
             pendingPermissionRequest = null
             runCatching { pendingFilePathCallback?.onReceiveValue(null) }
             pendingFilePathCallback = null
-            webViewRef?.apply {
-                stopLoading()
-                loadUrl("about:blank")
-                removeAllViews()
-                destroy()
+            webViewRef?.let { wv ->
+                teardownSafeWebView(wv, latestJsBridgeName)
+                latestOnWebViewReleased?.invoke(wv)
             }
             webViewRef = null
         }
@@ -249,7 +322,8 @@ fun SafeWebView(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        WebView(ctx).apply {
+                        val created = webViewFactory?.invoke(ctx) ?: WebView(ctx)
+                        created.apply {
                             setBackgroundColor(android.graphics.Color.TRANSPARENT)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
@@ -477,12 +551,12 @@ fun SafeWebView(
                                     detail: RenderProcessGoneDetail?,
                                 ): Boolean {
                                     isPageLoading = false
-                                    runCatching {
-                                        (view?.parent as? android.view.ViewGroup)?.removeView(view)
-                                        view?.destroy()
-                                    }
-                                    if (webViewRef === view) {
-                                        webViewRef = null
+                                    if (view != null) {
+                                        teardownSafeWebView(view, latestJsBridgeName)
+                                        if (webViewRef === view) {
+                                            webViewRef = null
+                                        }
+                                        latestOnWebViewReleased?.invoke(view)
                                     }
                                     pageErrorMessage = if (detail?.didCrash() == true) {
                                         "页面渲染进程意外中断，点击下方按钮即可恢复"
@@ -490,6 +564,22 @@ fun SafeWebView(
                                         "系统为节省内存暂停了页面渲染，点击下方按钮即可恢复"
                                     }
                                     return true
+                                }
+                            }
+
+                            setDownloadListener { downloadUrl, _, contentDisposition, mimetype, _ ->
+                                val handler = latestOnImageDownload ?: return@setDownloadListener
+                                val rawDl = downloadUrl?.trim().orEmpty()
+                                if (rawDl.isBlank() || !isLikelyImageDownload(rawDl, mimetype)) {
+                                    return@setDownloadListener
+                                }
+                                val allowed = rawDl.startsWith("data:image/", ignoreCase = true) ||
+                                    SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, rawDl)
+                                if (allowed) {
+                                    val guessed = runCatching {
+                                        URLUtil.guessFileName(rawDl, contentDisposition, mimetype)
+                                    }.getOrNull()
+                                    handler(rawDl, guessed)
                                 }
                             }
 
@@ -503,6 +593,13 @@ fun SafeWebView(
                             tag = current.validatedUrl
                             loadUrl(current.validatedUrl)
                         }
+                    },
+                    onRelease = { releasedWebView ->
+                        teardownSafeWebView(releasedWebView, latestJsBridgeName)
+                        if (webViewRef === releasedWebView) {
+                            webViewRef = null
+                        }
+                        latestOnWebViewReleased?.invoke(releasedWebView)
                     },
                     update = { webView ->
                         val taggedLastUrl = (webView.tag as? String) ?: lastLoadedUrl

@@ -1,14 +1,17 @@
 package com.companion.space.feature.settings
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.companion.space.core.backup.TimeCapsuleBackupManager
 import com.companion.space.core.model.AccentPalettePreset
 import com.companion.space.core.model.AuthState
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.CoordSystemMode
 import com.companion.space.core.model.DiagnosticCheckItem
 import com.companion.space.core.model.GatewayResult
+import com.companion.space.core.model.GatewayStatusData
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.HapticIntensity
@@ -26,6 +29,7 @@ import com.companion.space.core.model.SystemPermissionSnapshot
 import com.companion.space.core.model.ThemeMode
 import com.companion.space.core.model.TravelReactionMode
 import com.companion.space.core.network.CompanionAvatarSyncer
+import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.preferences.ServerCapabilities
 import com.companion.space.core.signals.LifeSignalPipeline
 import com.companion.space.core.signals.LocalNotificationLabBuffer
@@ -41,6 +45,7 @@ import com.companion.space.ui.theme.AvatarDynamicThemeEngine
 import com.companion.space.widget.WidgetStateStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +53,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 
@@ -64,9 +70,13 @@ data class SettingsUiState(
     val isRunningDiagnostics: Boolean = false,
     val isSyncingHealth: Boolean = false,
     val systemContext: SystemContextSnapshot = SystemContextSnapshot(),
+    val gatewayStatus: GatewayStatusData? = null,
     val serverCapabilities: ServerCapabilities = ServerCapabilities(),
     val mapDisplayPreference: MapDisplayPreference = MapDisplayPreference.AUTO,
     val serverMapAvailable: Boolean = false,
+    val gameFeatureMode: GameFeatureMode = GameFeatureMode.AUTO,
+    val serverGamesAvailable: Boolean = false,
+    val isCapsuleBusy: Boolean = false,
     val statusMessage: String? = null,
 ) {
     val displayRoleName: String
@@ -76,6 +86,9 @@ data class SettingsUiState(
 
     val effectiveMapEnabled: Boolean
         get() = mapDisplayPreference.resolveEffectiveMapEnabled(serverMapAvailable)
+
+    val effectiveGamesEnabled: Boolean
+        get() = gameFeatureMode.resolveEffectiveEnabled(serverGamesAvailable)
 
     val unifiedOutingGreetingMode: UnifiedOutingGreetingMode
         get() = UnifiedOutingGreetingMode.resolveFrom(
@@ -93,8 +106,11 @@ private data class SettingsLocalState(
     val isRunningDiagnostics: Boolean = false,
     val isSyncingHealth: Boolean = false,
     val systemContext: SystemContextSnapshot = SystemContextSnapshot(),
+    val gatewayStatus: GatewayStatusData? = null,
     val serverCapabilities: ServerCapabilities = ServerCapabilities(),
     val serverMapAvailable: Boolean = false,
+    val serverGamesAvailable: Boolean = false,
+    val isCapsuleBusy: Boolean = false,
     val statusMessage: String? = null,
 )
 
@@ -111,6 +127,7 @@ class SettingsViewModel private constructor(
     private val systemPermissionChecker: SystemPermissionChecker,
     private val lifeSignalPipeline: LifeSignalPipeline?,
     private val systemContextSignalManager: SystemContextSignalManager?,
+    private val timeCapsuleBackupManager: TimeCapsuleBackupManager?,
     private val appContext: Context?,
     @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) : ViewModel() {
@@ -129,6 +146,7 @@ class SettingsViewModel private constructor(
         systemPermissionChecker: SystemPermissionChecker,
         lifeSignalPipeline: LifeSignalPipeline,
         systemContextSignalManager: SystemContextSignalManager,
+        timeCapsuleBackupManager: TimeCapsuleBackupManager,
     ) : this(
         privacySettingsRepository = privacySettingsRepository,
         authRepository = authRepository,
@@ -141,6 +159,7 @@ class SettingsViewModel private constructor(
         systemPermissionChecker = systemPermissionChecker,
         lifeSignalPipeline = lifeSignalPipeline,
         systemContextSignalManager = systemContextSignalManager,
+        timeCapsuleBackupManager = timeCapsuleBackupManager,
         appContext = appContext,
         marker = Unit,
     )
@@ -167,6 +186,7 @@ class SettingsViewModel private constructor(
         systemPermissionChecker = systemPermissionChecker,
         lifeSignalPipeline = null,
         systemContextSignalManager = null,
+        timeCapsuleBackupManager = null,
         appContext = null,
         marker = Unit,
     )
@@ -192,6 +212,7 @@ class SettingsViewModel private constructor(
         systemPermissionChecker = NoOpSystemPermissionChecker,
         lifeSignalPipeline = null,
         systemContextSignalManager = null,
+        timeCapsuleBackupManager = null,
         appContext = null,
         marker = Unit,
     )
@@ -201,9 +222,12 @@ class SettingsViewModel private constructor(
             isPromotedLiveUpdatesSupported = runCatching {
                 liveUpdatesController.isPromotedNotificationSupported()
             }.getOrDefault(false),
+            gatewayStatus = companionRepository.gatewayStatus.value,
             serverCapabilities = companionRepository.serverCapabilities.value,
             serverMapAvailable = companionRepository.serverMapAvailable.value ||
                 (companionRepository.gatewayStatus.value?.let { it.map.available || it.capabilities.map } ?: false),
+            serverGamesAvailable = companionRepository.serverGamesAvailable.value ||
+                (companionRepository.gatewayStatus.value?.games?.let { (it.ready || it.available) && it.games.any { g -> g.enabled } } ?: false),
         ),
     )
 
@@ -227,9 +251,13 @@ class SettingsViewModel private constructor(
             isRunningDiagnostics = extra.isRunningDiagnostics,
             isSyncingHealth = extra.isSyncingHealth,
             systemContext = extra.systemContext,
+            gatewayStatus = extra.gatewayStatus,
             serverCapabilities = extra.serverCapabilities,
             mapDisplayPreference = MapDisplayPreference.fromCoreMapFeatureMode(settings.mapFeatureMode),
             serverMapAvailable = extra.serverMapAvailable,
+            gameFeatureMode = settings.gameFeatureMode,
+            serverGamesAvailable = extra.serverGamesAvailable,
+            isCapsuleBusy = extra.isCapsuleBusy,
             statusMessage = extra.statusMessage,
         )
     }.stateIn(
@@ -244,20 +272,30 @@ class SettingsViewModel private constructor(
             combine(
                 companionRepository.serverCapabilities,
                 companionRepository.serverMapAvailable,
+                companionRepository.serverGamesAvailable,
                 companionRepository.gatewayStatus,
                 privacySettingsRepository.settings,
-            ) { caps, gateServerAvail, status, settings ->
+            ) { caps, gateServerAvail, gateGamesAvail, status, settings ->
                 val resolvedServerAvail = if (caps.statusProbed) {
                     gateServerAvail
                 } else {
                     gateServerAvail || (status?.let { it.map.available || it.capabilities.map } ?: false)
                 }
-                Triple(caps, resolvedServerAvail, settings.mapFeatureMode)
-            }.collect { (caps, serverHasMap, mode) ->
+                val resolvedGamesAvail = if (caps.statusProbed) {
+                    gateGamesAvail
+                } else {
+                    gateGamesAvail || (status?.games?.let { (it.ready || it.available) && it.games.any { g -> g.enabled } } ?: false)
+                }
+                Triple(caps to status, resolvedServerAvail to resolvedGamesAvail, settings.mapFeatureMode)
+            }.collect { (capsAndStatus, availPair, mode) ->
+                val (caps, status) = capsAndStatus
+                val (serverHasMap, serverHasGames) = availPair
                 local.update {
                     it.copy(
+                        gatewayStatus = status,
                         serverCapabilities = caps,
                         serverMapAvailable = serverHasMap,
+                        serverGamesAvailable = serverHasGames,
                     )
                 }
                 val effectiveMap = mode.resolveEffectiveEnabled(serverHasMap)
@@ -433,6 +471,18 @@ class SettingsViewModel private constructor(
                 )
             }
             syncMapModeToWidgetsAndTiles(effectiveMap)
+        }
+    }
+
+    fun setGameFeatureMode(mode: GameFeatureMode) {
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        viewModelScope.launch {
+            privacySettingsRepository.setGameFeatureMode(mode)
+            local.update {
+                it.copy(
+                    statusMessage = "已切换游戏显示为「${mode.title}」",
+                )
+            }
         }
     }
 
@@ -1033,6 +1083,82 @@ class SettingsViewModel private constructor(
         viewModelScope.launch {
             privacySettingsRepository.update { it.copy(liveUpdatesEnabled = enabled) }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
+        }
+    }
+
+    fun exportTimeCapsule(targetUri: Uri, passphrase: String) {
+        val manager = timeCapsuleBackupManager
+        val ctx = appContext
+        if (manager == null || ctx == null) {
+            local.update { it.copy(statusMessage = "备份模块尚未就绪，请稍后再试") }
+            return
+        }
+        viewModelScope.launch {
+            local.update { it.copy(isCapsuleBusy = true) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val out = ctx.contentResolver.openOutputStream(targetUri)
+                        ?: throw IllegalStateException("无法打开目标文件，请重新选择保存位置")
+                    out.use { stream ->
+                        manager.exportToStream(stream, passphrase).getOrThrow()
+                    }
+                }
+            }
+            result.onSuccess { summary ->
+                hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+                local.update {
+                    it.copy(
+                        isCapsuleBusy = false,
+                        statusMessage = summary.toExportSuccessMessage(),
+                    )
+                }
+            }.onFailure { err ->
+                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
+                local.update {
+                    it.copy(
+                        isCapsuleBusy = false,
+                        statusMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: "导出加密备份失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
+    fun importTimeCapsule(sourceUri: Uri, passphrase: String) {
+        val manager = timeCapsuleBackupManager
+        val ctx = appContext
+        if (manager == null || ctx == null) {
+            local.update { it.copy(statusMessage = "恢复模块尚未就绪，请稍后再试") }
+            return
+        }
+        viewModelScope.launch {
+            local.update { it.copy(isCapsuleBusy = true) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val input = ctx.contentResolver.openInputStream(sourceUri)
+                        ?: throw IllegalStateException("无法读取该备份文件，请重新选择")
+                    input.use { stream ->
+                        manager.importFromStream(stream, passphrase).getOrThrow()
+                    }
+                }
+            }
+            result.onSuccess { summary ->
+                hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+                local.update {
+                    it.copy(
+                        isCapsuleBusy = false,
+                        statusMessage = summary.toRestoreSuccessMessage(),
+                    )
+                }
+            }.onFailure { err ->
+                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
+                local.update {
+                    it.copy(
+                        isCapsuleBusy = false,
+                        statusMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: "恢复备份失败，请核对口令后重试",
+                    )
+                }
+            }
         }
     }
 

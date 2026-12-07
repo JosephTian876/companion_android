@@ -124,6 +124,7 @@ class CompanionEventsSocket private constructor(
     private val networkCallbackRegistered = AtomicBoolean(false)
     private val retryCount = AtomicInteger(0)
     private val networkWakeCount = AtomicInteger(0)
+    private val consecutiveAuthFailures = AtomicInteger(0)
 
     @Volatile
     private var lastScheduledDelayMs: Long = 0L
@@ -136,6 +137,8 @@ class CompanionEventsSocket private constructor(
     private var currentBaseUrl: String = ""
     @Volatile
     private var tokenProvider: (suspend () -> String?)? = null
+    @Volatile
+    private var unauthorizedRecoverProvider: (suspend () -> String?)? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -153,6 +156,7 @@ class CompanionEventsSocket private constructor(
 
     fun start(
         baseUrl: String,
+        onUnauthorizedRecover: (suspend () -> String?)? = null,
         sessionTokenProvider: suspend () -> String?,
     ) {
         val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
@@ -165,6 +169,8 @@ class CompanionEventsSocket private constructor(
 
         currentBaseUrl = cleanBase
         tokenProvider = sessionTokenProvider
+        unauthorizedRecoverProvider = onUnauthorizedRecover
+        consecutiveAuthFailures.set(0)
         registerNetworkCallback()
 
         if (running.compareAndSet(false, true)) {
@@ -241,11 +247,12 @@ class CompanionEventsSocket private constructor(
         scheduleReconnect()
     }
 
-    private fun connectAsync() {
+    private fun connectAsync(explicitTokenOverride: String? = null) {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             if (!running.get() || disabledForV1.get()) return@launch
-            val token = runCatching { tokenProvider?.invoke() }.getOrNull()
+            val token = explicitTokenOverride?.takeIf { it.isNotBlank() }
+                ?: runCatching { tokenProvider?.invoke() }.getOrNull()
             if (token.isNullOrBlank()) {
                 scheduleReconnect()
                 return@launch
@@ -270,6 +277,7 @@ class CompanionEventsSocket private constructor(
     private val socketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             retryCount.set(0)
+            consecutiveAuthFailures.set(0)
             _isConnected.value = true
             // Immediately request fresh live presence from gateway upon WS open so UI never stalls
             runCatching { webSocket.send("""{"type":"request_presence"}""") }
@@ -305,8 +313,22 @@ class CompanionEventsSocket private constructor(
                 running.set(false)
                 return
             }
-            // Stop retrying on explicit unauthorized until AuthRepository refreshes session.
+            // On HTTP 401/403 (e.g. AstrBot restarted and cleared in-memory sessions),
+            // attempt one automatic silent repairSession() recovery before stopping!
             if (code == 401 || code == 403) {
+                val recover = unauthorizedRecoverProvider
+                if (recover != null && running.get() && consecutiveAuthFailures.incrementAndGet() <= 1) {
+                    reconnectJob?.cancel()
+                    reconnectJob = scope.launch {
+                        val repairedToken = runCatching { recover.invoke() }.getOrNull()
+                        if (!repairedToken.isNullOrBlank() && running.get() && !disabledForV1.get()) {
+                            connectAsync(explicitTokenOverride = repairedToken)
+                        } else {
+                            running.set(false)
+                        }
+                    }
+                    return
+                }
                 running.set(false)
                 return
             }

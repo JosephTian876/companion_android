@@ -17,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,6 +28,7 @@ import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.network.CompanionAvatarSyncer
+import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.HealthTelemetryRepository
 import com.companion.space.data.repository.LocationRepository
@@ -49,6 +51,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.io.File
 import javax.inject.Inject
 
@@ -68,6 +71,8 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var healthTelemetryRepository: HealthTelemetryRepository
     @Inject lateinit var deviceContextSyncManager: DeviceContextSyncManager
     @Inject lateinit var hapticEngine: HapticFeedbackEngine
+    @Inject lateinit var okHttpClient: OkHttpClient
+    @Inject lateinit var authRepository: AuthRepository
 
     private var pendingAction by mutableStateOf<IncomingAppAction?>(null)
     private lateinit var retainedMapWebViewHost: RetainedMapWebViewHost
@@ -78,6 +83,8 @@ class MainActivity : ComponentActivity() {
         retainedMapWebViewHost = RetainedMapWebViewHost(
             activityContext = this,
             hapticEngine = hapticEngine,
+            okHttpClient = okHttpClient,
+            sessionTokenProvider = { authRepository.getActiveSessionToken() },
         )
         pendingAction = parseIntentToAppAction(intent)
 
@@ -136,9 +143,16 @@ class MainActivity : ComponentActivity() {
             }
 
             // OKLCH avatar dynamic seed extraction & live synchronization to desktop Glance widgets
-            val syncedAvatarFallback = remember(presence.avatarUrl, settings.customAvatarPath) {
-                val synced = File(filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
-                if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
+            // Disk probe strictly off main thread (StrictMode-clean!)
+            val syncedAvatarFallback by produceState(
+                initialValue = "",
+                key1 = presence.avatarUrl,
+                key2 = settings.customAvatarPath,
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    val synced = File(filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
+                    if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
+                }
             }
             val effectiveAvatarSource = settings.customAvatarPath.trim()
                 .ifBlank { presence.avatarUrl.trim() }

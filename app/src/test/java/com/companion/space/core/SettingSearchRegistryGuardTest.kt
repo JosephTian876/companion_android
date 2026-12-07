@@ -1,5 +1,6 @@
 package com.companion.space.core
 
+import com.companion.space.core.model.GameDescriptor
 import com.companion.space.core.search.CompanionPinyinTable
 import com.companion.space.core.search.InlineToggleBinding
 import com.companion.space.core.search.InlineToggleTier
@@ -31,8 +32,8 @@ class SettingSearchRegistryGuardTest {
     fun guard1_uniquenessAndFullCoverageOfAnchorsGamesAndDataStoreKeys() {
         val entries = SettingSearchRegistry.entries
 
-        // Exact 117 static entries (70 settings + 14 cross-page + 14 global quick + 19 games)
-        assertEquals("Expected exact 117 SSOT static search entries", 117, entries.size)
+        // Exact 99 static entries (71 settings + 14 cross-page + 14 global quick; 0 hardcoded games!)
+        assertEquals("Expected exact 99 SSOT static search entries", 99, entries.size)
 
         // Global ID uniqueness
         val idSet = entries.map { it.id }.toSet()
@@ -46,14 +47,19 @@ class SettingSearchRegistryGuardTest {
             missingAnchors.isEmpty(),
         )
 
-        // 100% BuiltInGamesCatalog dynamic coverage
+        // Adaptive GameFeatureGate: static registry MUST NOT hardcode 19 dead game entries!
         assertEquals(19, BuiltInGamesCatalog.all.size)
         BuiltInGamesCatalog.all.forEach { game ->
-            assertTrue(
-                "Missing built-in game in search registry: game_${game.type}",
+            assertFalse(
+                "Static search registry must not hardcode game_${game.type} when games are adaptive",
                 "game_${game.type}" in idSet,
             )
         }
+        // Dynamic game entry builder covers any server-advertised game catalog cleanly
+        val dynamicBuiltIns = SettingSearchRegistry.buildDynamicGameEntries(
+            BuiltInGamesCatalog.all.map { GameDescriptor(gameType = "native_v2:${it.type}", label = it.title, enabled = true) },
+        )
+        assertEquals(19, dynamicBuiltIns.size)
 
         // DataStore audit map points exclusively to valid SSOT IDs
         SettingSearchRegistry.REGISTRY_COVERED_DATASTORE_KEYS.forEach { (prefKey, entryId) ->
@@ -267,6 +273,7 @@ class SettingSearchRegistryGuardTest {
         val strictlyForbiddenInlineIds = listOf(
             "conn_sign_out",
             "conn_map_feature_mode",
+            "conn_game_feature_mode",
             "loc_revoke_server",
             "priv_safe_reset",
             "life_cat_sensitive_im",
@@ -315,10 +322,10 @@ class SettingSearchRegistryGuardTest {
             "sj" to setOf("nav_write_note", "nav_moments_notebook"),
             "zj" to setOf("nav_desktop_widgets"),
             "wx" to setOf("life_cat_sensitive_im"),
-            "五子棋" to setOf("game_gomoku"),
-            "wzq" to setOf("game_gomoku"),
-            "海龟汤" to setOf("game_turtle_soup"),
-            "你画我猜" to setOf("game_draw_guess"),
+            "五子棋" to setOf("game_native_v2:gomoku"),
+            "wzq" to setOf("game_native_v2:gomoku"),
+            "海龟汤" to setOf("game_native_v2:turtle_soup"),
+            "你画我猜" to setOf("game_native_v2:draw_guess"),
             "wiif" to setOf("life_wifi_anchors"),
             "头像色" to setOf("app_dynamic_avatar_theme"),
             "白名单" to setOf("life_custom_app_whitelist"),
@@ -326,9 +333,32 @@ class SettingSearchRegistryGuardTest {
             "降音" to setOf("watch_auto_duck_audio"),
         )
 
+        val dynamicSampleGames = BuiltInGamesCatalog.all.map {
+            GameDescriptor(gameType = "native_v2:${it.type}", label = it.title, enabled = true)
+        }
+
+        // Verify ZERO game search noise when effectiveGamesEnabled == false
+        val hiddenGameHits = SettingSearchRegistry.searchStatic(
+            rawQuery = "五子棋",
+            effectiveMapEnabled = false,
+            effectiveGamesEnabled = false,
+            dynamicGames = dynamicSampleGames,
+            limit = 10,
+        )
+        assertTrue(
+            "Expected 0 game hits when GameFeatureGate is disabled, got ${hiddenGameHits.map { it.document.id }}",
+            hiddenGameHits.none { it.document.id.startsWith("game_") || it.document.id == "nav_games_hub" },
+        )
+
         val failures = mutableListOf<String>()
         goldenCases.forEach { (query, expectedAnyOf) ->
-            val top3 = SettingSearchRegistry.searchStatic(query, effectiveMapEnabled = false, limit = 3)
+            val top3 = SettingSearchRegistry.searchStatic(
+                rawQuery = query,
+                effectiveMapEnabled = false,
+                limit = 3,
+                effectiveGamesEnabled = true,
+                dynamicGames = dynamicSampleGames,
+            )
                 .map { it.document.id }
             val matched = top3.any { it in expectedAnyOf }
             if (!matched) {

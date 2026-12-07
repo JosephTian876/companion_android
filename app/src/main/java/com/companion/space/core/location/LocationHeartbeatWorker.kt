@@ -26,8 +26,13 @@ class LocationHeartbeatWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         val settings = privacySettingsStore.currentSettings()
-        if (!settings.locationSharingEnabled || settings.isLocationStealthActive()) {
+        if (!settings.allowsBackgroundLocationWork()) {
             return Result.success()
+        }
+
+        // Safely recover Foreground Service after 1-hour stealth expires (degrades gracefully on API 34+ FGS blocks).
+        if (!LocationShareService.isServiceRunning) {
+            LocationShareService.startServiceSafely(applicationContext)
         }
 
         val heartbeat = locationRepository.sendHeartbeat()

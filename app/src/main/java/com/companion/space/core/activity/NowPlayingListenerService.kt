@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -56,7 +57,7 @@ class NowPlayingListenerService : NotificationListenerService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val callbackLock = Any()
     private val trackedControllers = mutableListOf<Pair<MediaController, MediaController.Callback>>()
-    private var activeSessionsListenerRegistered = false
+    private val activeSessionsListenerRegistered = AtomicBoolean(false)
 
     @Volatile
     private var optInEnabled: Boolean = false
@@ -104,6 +105,7 @@ class NowPlayingListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         unregisterActiveSessionsListener()
         unregisterControllerCallbacks()
         serviceScope.cancel()
@@ -171,23 +173,24 @@ class NowPlayingListenerService : NotificationListenerService() {
     }
 
     private fun registerActiveSessionsListener() {
-        if (activeSessionsListenerRegistered) return
+        if (activeSessionsListenerRegistered.get()) return
         val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
         mainHandler.post {
-            if (!optInEnabled || activeSessionsListenerRegistered) return@post
+            if (!optInEnabled || !activeSessionsListenerRegistered.compareAndSet(false, true)) return@post
             val registered = runCatching {
                 msm.addOnActiveSessionsChangedListener(activeSessionsChangedListener, componentName, mainHandler)
                 true
             }.getOrDefault(false)
-            activeSessionsListenerRegistered = registered
+            if (!registered) {
+                activeSessionsListenerRegistered.set(false)
+            }
         }
     }
 
     private fun unregisterActiveSessionsListener() {
-        if (!activeSessionsListenerRegistered) return
+        if (!activeSessionsListenerRegistered.compareAndSet(true, false)) return
         val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
         runCatching { msm.removeOnActiveSessionsChangedListener(activeSessionsChangedListener) }
-        activeSessionsListenerRegistered = false
     }
 
     private fun attachControllerCallbacks(controllers: List<MediaController>) {
@@ -199,15 +202,15 @@ class NowPlayingListenerService : NotificationListenerService() {
             controllers.take(6).forEach { controller ->
                 val cb = object : MediaController.Callback() {
                     override fun onMetadataChanged(metadata: MediaMetadata?) {
-                        if (optInEnabled) refreshFromActiveMediaSessions()
+                        if (optInEnabled) serviceScope.launch { refreshFromActiveMediaSessions() }
                     }
 
                     override fun onPlaybackStateChanged(state: PlaybackState?) {
-                        if (optInEnabled) refreshFromActiveMediaSessions()
+                        if (optInEnabled) serviceScope.launch { refreshFromActiveMediaSessions() }
                     }
 
                     override fun onSessionDestroyed() {
-                        if (optInEnabled) refreshFromActiveMediaSessions()
+                        if (optInEnabled) serviceScope.launch { refreshFromActiveMediaSessions() }
                     }
                 }
                 val ok = runCatching {

@@ -222,6 +222,9 @@ object SafeWebViewProxyHelper {
 class SafeWebViewResourceInterceptor(
     private val okHttpClient: OkHttpClient,
     private val bearerTokenProvider: () -> String?,
+    private val cookieHeaderProvider: ((String) -> String?)? = null,
+    private val onSetCookieHeader: ((String, String) -> Unit)? = null,
+    private val onUnauthorized: ((isForMainFrame: Boolean) -> Unit)? = null,
 ) {
     fun fetchSameOriginGet(
         trustedOrigin: WebOrigin?,
@@ -235,6 +238,14 @@ class SafeWebViewResourceInterceptor(
         if (!SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, requestUrl)) return null
         // Skip WebSocket upgrades, SSE streams, and byte-range (PMTiles 206) requests so
         // Chromium handles native streaming & partial-content caching without memory buffering.
+        val pathLower = runCatching { URI(requestUrl).rawPath.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        if (pathLower.endsWith("/ws") ||
+            pathLower.endsWith("/events") ||
+            pathLower.endsWith("/sse") ||
+            pathLower.endsWith("/stream")
+        ) {
+            return null
+        }
         if (requestHeaders.entries.any { (k, v) ->
                 (k.equals("Upgrade", ignoreCase = true) && v.equals("websocket", ignoreCase = true)) ||
                     (k.equals("Accept", ignoreCase = true) && v.contains("text/event-stream", ignoreCase = true)) ||
@@ -254,6 +265,17 @@ class SafeWebViewResourceInterceptor(
         val token = bearerTokenProvider()?.trim()?.takeIf { it.isNotEmpty() }
         if (token != null) {
             reqBuilder.header("Authorization", "Bearer $token")
+            reqBuilder.header("X-Companion-Mobile-Token", token)
+        }
+        val cookieFromReq = requestHeaders.entries
+            .firstOrNull { it.key.equals("Cookie", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+        val cookieHeader = cookieFromReq ?: runCatching { cookieHeaderProvider?.invoke(normalizedUrl) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        if (cookieHeader != null) {
+            reqBuilder.header("Cookie", cookieHeader)
         }
         val accept = requestHeaders.entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value
             ?.takeIf { it.isNotBlank() } ?: "*/*"
@@ -266,6 +288,17 @@ class SafeWebViewResourceInterceptor(
             okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
                 val statusCode = response.code
                 val reason = response.message.ifBlank { if (statusCode in 200..299) "OK" else "Error" }
+                val setCookies = response.headers("Set-Cookie")
+                if (setCookies.isNotEmpty() && onSetCookieHeader != null) {
+                    setCookies.forEach { sc ->
+                        if (sc.isNotBlank()) {
+                            runCatching { onSetCookieHeader?.invoke(normalizedUrl, sc) }
+                        }
+                    }
+                }
+                if (statusCode == 401) {
+                    runCatching { onUnauthorized?.invoke(isForMainFrame) }
+                }
                 val resolvedMime = SafeWebViewProxyHelper.resolveMimeAndEncoding(
                     url = normalizedUrl,
                     contentTypeHeader = response.header("Content-Type"),

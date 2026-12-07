@@ -46,12 +46,18 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 val settings = privacySettingsStore.currentSettings()
-                val hwStepsReady = hardwareStepCounterEngine.canTrackHardwareSteps()
-                if (hwStepsReady) {
+                val hwStepsAllowed = settings.allowsHardwareStepTracking &&
+                    hardwareStepCounterEngine.canTrackHardwareSteps()
+                if (hwStepsAllowed) {
                     hardwareStepCounterEngine.scheduleNextMidnightRollover()
+                } else {
+                    hardwareStepCounterEngine.stopContinuousBatchTracking()
+                    hardwareStepCounterEngine.cancelMidnightRollover()
                 }
-                if (settings.healthConnectEnabled || hwStepsReady) {
+                if (settings.healthConnectEnabled) {
                     HealthTelemetryWorker.schedulePeriodicSync(context)
+                } else {
+                    HealthTelemetryWorker.cancelPeriodicSync(context)
                 }
                 if (settings.gentleRoutineEnabled) {
                     GentleRoutineWorker.schedulePeriodicCheck(context)
@@ -59,7 +65,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 if (shouldRequestNotificationRebind(settings)) {
                     NowPlayingListenerService.requestRebindSafely(context)
                 }
-                if (!settings.locationSharingEnabled || settings.isLocationStealthActive()) {
+                if (!settings.allowsBackgroundLocationWork()) {
                     return@launch
                 }
 

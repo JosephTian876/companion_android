@@ -21,18 +21,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -48,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,7 +172,106 @@ fun GamesScreen(
             )
         }
 
-        // 3. Clean Pill Category Filter Row (全部 · 棋类 · 互动 · 休闲)
+        // 2b. Compact Pinyin Instant Search Capsule (auto-appears for 13+ game catalogs like 62+ game plugins!)
+        if (state.games.size > 12 || state.searchQuery.isNotBlank()) {
+            item(key = "games_search_pill") {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.frostedCard,
+                    border = BorderStroke(1.dp, colors.hairlineRim),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (state.searchQuery.isBlank()) {
+                                Text(
+                                    text = "搜 ${state.games.size} 款游戏（支持拼音首字母如 lrs / wzq）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = state.searchQuery,
+                                onValueChange = viewModel::onSearchQueryChanged,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                                cursorBrush = SolidColor(colors.accentPrimary),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (state.searchQuery.isNotBlank()) {
+                            IconButton(
+                                onClick = viewModel::clearSearchQuery,
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "清除搜索",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2c. Recently Played Quick-Launch Strip (backed by Room GameStatsDao.lastPlayedAtMs)
+        if (state.recentlyPlayedGames.isNotEmpty() && state.searchQuery.isBlank()) {
+            item(key = "games_recently_played") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "最近常玩",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textSecondary,
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.recentlyPlayedGames, key = { "recent_${it.gameType}" }) { recent ->
+                            Surface(
+                                onClick = { viewModel.launchGame(recent) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.frostedCard,
+                                border = BorderStroke(1.dp, colors.accentBorder),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(text = recent.emoji, fontSize = 15.sp)
+                                    Text(
+                                        text = recent.title,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Clean Pill Category Filter Row (全部 · 棋类 · 策略 · 推理 · 派对)
         item(key = "games_category_filters") {
             GameCategoryFilterRow(
                 selected = state.selectedCategory,
@@ -332,6 +437,43 @@ fun GamesScreen(
         }
 
         // 6. Refined Game Cards with Bespoke Emblem Badges + Category Tags + Never-Truncated Scores
+        if (state.filteredGames.isEmpty()) {
+            item(key = "games_empty_state") {
+                GlassCard(
+                    containerColor = colors.frostedCard,
+                    borderColor = colors.hairlineRim,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = if (state.searchQuery.isNotBlank()) {
+                                "没有找到匹配「${state.searchQuery}」的小游戏"
+                            } else if (state.games.isEmpty()) {
+                                "电脑端暂未开启小游戏服务"
+                            } else {
+                                "当前分类下暂无可用游戏"
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = if (state.searchQuery.isNotBlank()) {
+                                "试试换个关键词或拼音首字母，或点右侧清除搜索"
+                            } else {
+                                "在电脑端开启内置互动游戏或安装游戏扩展后，这里会自动同步全部可玩游戏"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
         items(state.filteredGames, key = { it.gameType }) { game ->
             val isLaunching = state.launchingGameType == game.gameType
             val userWins = game.stats?.userWins ?: 0

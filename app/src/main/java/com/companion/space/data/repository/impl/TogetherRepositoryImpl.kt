@@ -189,6 +189,32 @@ class TogetherRepositoryImpl(
         return validateRoomResultUrl(baseUrl, result)
     }
 
+    override suspend fun rematchGameRoom(roomId: String, gameType: String): GatewayResult<RoomCreateResult> {
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
+        val cleanRoomId = roomId.trim()
+        if (cleanRoomId.isBlank()) {
+            return createGameRoom(gameType)
+        }
+        val reqKey = "rematch_${cleanRoomId}_${normalizeGameRequestKey(gameType)}"
+        val requestId = requestStore.getOrCreate(reqKey, "rematch")
+        val result = withAutoAuthRetry { token ->
+            apiClient.rematchGameRoom(
+                baseUrl = baseUrl,
+                sessionToken = token,
+                roomId = cleanRoomId,
+                requestId = requestId,
+                gameType = gameType,
+            )
+        }
+        if (result is GatewayResult.Error && result.httpCode in setOf(404, 405, 501)) {
+            requestStore.clear(reqKey)
+            return createGameRoom(gameType)
+        }
+        handleRequestIdLifecycle(reqKey, result)
+        return validateRoomResultUrl(baseUrl, result)
+    }
+
     override fun clearPendingGameRequestId(gameType: String) {
         if (gameType.isBlank()) return
         requestStore.clear(normalizeGameRequestKey(gameType))
@@ -253,9 +279,16 @@ class TogetherRepositoryImpl(
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
         val cleanId = invitationId.trim()
         if (cleanId.isBlank()) return GatewayResult.Error("房间邀请编号无效")
+        val reqKey = "join_$cleanId"
+        val requestId = requestStore.getOrCreate(reqKey, "join")
         val res = withAutoAuthRetry { token ->
-            apiClient.joinRoom(baseUrl, token, RoomJoinRequest(invitationId = cleanId))
+            apiClient.joinRoom(
+                baseUrl = baseUrl,
+                sessionToken = token,
+                request = RoomJoinRequest(invitationId = cleanId, requestId = requestId),
+            )
         }
+        handleRequestIdLifecycle(reqKey, res)
         return validateRoomResultUrl(baseUrl, res)
     }
 
@@ -341,13 +374,11 @@ class TogetherRepositoryImpl(
         when (result) {
             is GatewayResult.Success -> requestStore.clear(reqKey)
             is GatewayResult.Error -> {
+                // V2 7.x hard idempotency contract: ALWAYS preserve original request_id whenever
+                // `uncertain == true` (regardless of HTTP status: 409/504/408/200/network drop)!
                 val isConflict = result.errorCode.contains("request_conflict", ignoreCase = true)
                 val shouldKeepForIdempotentRetry =
-                    !isConflict && (
-                        result.httpCode == 0 ||
-                            result.httpCode in 500..599 ||
-                            (result.httpCode == 409 && result.uncertain)
-                        )
+                    result.uncertain || (!isConflict && (result.httpCode == 0 || result.httpCode in 500..599))
                 if (!shouldKeepForIdempotentRetry) {
                     requestStore.clear(reqKey)
                 }
@@ -360,7 +391,7 @@ class TogetherRepositoryImpl(
         result: GatewayResult<RoomCreateResult>,
     ): GatewayResult<RoomCreateResult> {
         if (result !is GatewayResult.Success) return result
-        val rawUrl = result.data.url.trim()
+        val rawUrl = result.data.resolvedUrl.trim()
         if (rawUrl.isBlank()) return result
 
         val rewritten = rewriteLoopbackRoomUrl(baseUrl, rawUrl)
@@ -393,8 +424,9 @@ class TogetherRepositoryImpl(
         private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0")
 
         internal fun normalizeGameRequestKey(gameType: String): String {
-            val canonical = gameType.trim().substringAfter(':').ifBlank { gameType.trim() }.lowercase()
-            return "$GAME_REQUEST_KEY_PREFIX$canonical"
+            // Preserve engine prefix (e.g. `native_v2:gomoku` vs `ext:gomoku`) so dual-engine rooms never collide.
+            val clean = gameType.trim().lowercase()
+            return "$GAME_REQUEST_KEY_PREFIX$clean"
         }
 
         /**

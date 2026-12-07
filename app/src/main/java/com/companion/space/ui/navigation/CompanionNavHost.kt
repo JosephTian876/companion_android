@@ -98,16 +98,19 @@ fun CompanionNavHost(
     togetherRepository: TogetherRepository? = null,
     companionDisplayName: String = "伙伴",
     effectiveMapEnabledOverride: Boolean? = null,
+    effectiveGamesEnabledOverride: Boolean? = null,
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val gateMapEnabled by companionRepository.effectiveMapEnabled.collectAsStateWithLifecycle()
+    val gateGamesEnabled by companionRepository.effectiveGamesEnabled.collectAsStateWithLifecycle()
     val retainedMapHost = LocalRetainedMapWebViewHost.current
     val glassBackdrop = LocalBotanicalGlassBackdrop.current
 
     val effectiveMapEnabled = effectiveMapEnabledOverride ?: gateMapEnabled
+    val effectiveGamesEnabled = effectiveGamesEnabledOverride ?: gateGamesEnabled
 
     var showMomentSnapSheet by remember { mutableStateOf(false) }
     var showGlobalSearchOverlay by remember { mutableStateOf(false) }
@@ -147,14 +150,15 @@ fun CompanionNavHost(
         }
     }
 
-    // Safely release residual Map WebView & guard hidden routes whenever map mode flips OFF
-    LaunchedEffect(effectiveMapEnabled, currentRoute) {
+    // Safely release residual Map WebView & guard hidden routes whenever map or games mode flips OFF
+    LaunchedEffect(effectiveMapEnabled, effectiveGamesEnabled, currentRoute) {
         if (!effectiveMapEnabled) {
             runCatching { retainedMapHost?.destroy() }
         }
         val redirectRoute = CompanionNavTab.resolveGuardRedirectRoute(
             currentRoute = currentRoute,
             effectiveMapEnabled = effectiveMapEnabled,
+            effectiveGamesEnabled = effectiveGamesEnabled,
         )
         if (redirectRoute != null) {
             navigateToTabRoute(redirectRoute)
@@ -256,7 +260,7 @@ fun CompanionNavHost(
                     settingsFocusCoordinator.requestFocus(SettingAnchorKey.CONN_MAP_FEATURE_MODE)
                     return
                 }
-                if (destination.openTogetherGamesSegment && !effectiveMapEnabled) {
+                if (destination.openTogetherGamesSegment && !effectiveMapEnabled && effectiveGamesEnabled) {
                     signalSeq++
                     togetherSegmentSignal = signalSeq to TogetherHubSegment.PLAY_GAMES
                 }
@@ -282,6 +286,11 @@ fun CompanionNavHost(
             }
 
             is SearchDestination.GameLaunch -> {
+                if (!effectiveGamesEnabled) {
+                    navigateToTab(MainTab.SETTINGS)
+                    settingsFocusCoordinator.requestFocus(SettingAnchorKey.CONN_GAME_FEATURE_MODE)
+                    return
+                }
                 signalSeq++
                 focusGameIdSignal = signalSeq to destination.gameId
                 if (!effectiveMapEnabled) {
@@ -310,12 +319,24 @@ fun CompanionNavHost(
         val sharedScope = this
 
         Box(modifier = Modifier.fillMaxSize()) {
+            val enableNavBackdropSource = showBottomIsland && currentRoute != MainTab.MAP.route
+            LaunchedEffect(glassBackdrop, enableNavBackdropSource) {
+                if (!enableNavBackdropSource) {
+                    glassBackdrop?.invalidateRecordedContent()
+                }
+            }
             NavHost(
                 navController = navController,
                 startDestination = MainTab.HOME.route,
                 modifier = Modifier
                     .fillMaxSize()
-                    .let { m -> if (glassBackdrop != null) m.botanicalGlassSource(glassBackdrop) else m },
+                    .let { m ->
+                        if (glassBackdrop != null) {
+                            m.botanicalGlassSource(glassBackdrop, enabled = enableNavBackdropSource)
+                        } else {
+                            m
+                        }
+                    },
                 enterTransition = {
                     fadeIn(animationSpec = BotanicalMotion.effectsDefault()) +
                         scaleIn(
@@ -377,7 +398,7 @@ fun CompanionNavHost(
                         onOpenWatch = { mediaUrl -> navigateSingleTop(AppDestination.watch(mediaUrl = mediaUrl)) },
                         onOpenRead = { bookId -> navigateSingleTop(AppDestination.read(bookId)) },
                         onOpenWorkRoom = { url -> navigateSingleTop(AppDestination.workRoom(url)) },
-                        showMergedGamesSegment = !effectiveMapEnabled,
+                        showMergedGamesSegment = !effectiveMapEnabled && effectiveGamesEnabled,
                         onOpenGameRoom = { type, title, url ->
                             navigateSingleTop(AppDestination.gameRoom(type, title, url))
                         },
@@ -402,13 +423,19 @@ fun CompanionNavHost(
 
                 // Preserved route alias for legacy shortcuts and full 5-Tab mode
                 composable(MainTab.GAMES.route) {
-                    GamesScreen(
-                        onOpenGameRoom = { type, title, url ->
-                            navigateSingleTop(AppDestination.gameRoom(type, title, url))
-                        },
-                        focusGameIdSignal = focusGameIdSignal,
-                        onConsumeFocusGameId = { focusGameIdSignal = null },
-                    )
+                    if (effectiveGamesEnabled) {
+                        GamesScreen(
+                            onOpenGameRoom = { type, title, url ->
+                                navigateSingleTop(AppDestination.gameRoom(type, title, url))
+                            },
+                            focusGameIdSignal = focusGameIdSignal,
+                            onConsumeFocusGameId = { focusGameIdSignal = null },
+                        )
+                    } else {
+                        LaunchedEffect(Unit) {
+                            navigateToTab(MainTab.TOGETHER)
+                        }
+                    }
                 }
 
                 composable(MainTab.MAP.route) {
@@ -541,12 +568,19 @@ fun CompanionNavHost(
                     val type = Uri.decode(entry.arguments?.getString("type").orEmpty())
                     val title = Uri.decode(entry.arguments?.getString("title").orEmpty())
                     val url = Uri.decode(entry.arguments?.getString("url").orEmpty())
-                    val gameFallbackRoute = if (effectiveMapEnabled) MainTab.GAMES.route else MainTab.TOGETHER.route
+                    val gameFallbackRoute = if (effectiveMapEnabled && effectiveGamesEnabled) {
+                        MainTab.GAMES.route
+                    } else {
+                        MainTab.TOGETHER.route
+                    }
                     GameRoomScreen(
                         gameType = type,
                         gameTitle = title,
                         roomUrl = url,
                         onExitRoom = { popRoomOrReturnTo(AppDestination.GAME_ROOM_PATTERN, gameFallbackRoute) },
+                        onOpenNoteEditor = { noteId ->
+                            navigateSingleTop(AppDestination.noteEditor(noteId))
+                        },
                     )
                 }
             }
@@ -554,9 +588,11 @@ fun CompanionNavHost(
             if (showBottomIsland) {
                 GoldenNavIsland(
                     effectiveMapEnabled = effectiveMapEnabled,
+                    effectiveGamesEnabled = effectiveGamesEnabled,
                     currentRoute = currentRoute,
                     onSelectRoute = ::navigateToTabRoute,
                     onHaptic = hapticEngine::perform,
+                    enableBackdropBlur = enableNavBackdropSource,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
@@ -571,6 +607,7 @@ fun CompanionNavHost(
             SettingsSearchOverlay(
                 visible = showGlobalSearchOverlay,
                 effectiveMapEnabled = effectiveMapEnabled,
+                effectiveGamesEnabled = effectiveGamesEnabled,
                 onDismiss = { showGlobalSearchOverlay = false },
                 onNavigateDestination = ::handleSearchDestination,
             )

@@ -211,6 +211,8 @@ fun FullScreenQrScannerOverlay(
     }
 
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var isCameraDisposed by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var torchEnabled by remember { mutableStateOf(false) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
@@ -240,8 +242,11 @@ fun FullScreenQrScannerOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
+            isCameraDisposed = true
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
-            runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
+            runCatching { cameraProviderRef?.unbindAll() }
+            cameraProviderRef = null
+            cameraRef = null
             analysisExecutor.shutdown()
         }
     }
@@ -289,6 +294,11 @@ fun FullScreenQrScannerOverlay(
                         {
                             runCatching {
                                 val cameraProvider = providerFuture.get()
+                                if (isCameraDisposed) {
+                                    cameraProvider.unbindAll()
+                                    return@runCatching
+                                }
+                                cameraProviderRef = cameraProvider
                                 val resolutionSelector = ResolutionSelector.Builder()
                                     .setResolutionStrategy(
                                         ResolutionStrategy(

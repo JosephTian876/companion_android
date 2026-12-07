@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.AirplanemodeActive
 import androidx.compose.material.icons.rounded.Close
@@ -145,12 +146,15 @@ object TravelCardCopy {
 
     fun iconForMode(modeWire: String): ImageVector = when (TravelMode.fromWire(modeWire)) {
         TravelMode.WALK -> Icons.AutoMirrored.Rounded.DirectionsWalk
+        TravelMode.BIKE -> Icons.AutoMirrored.Rounded.DirectionsBike
         TravelMode.TRANSIT -> Icons.Rounded.DirectionsTransit
-        TravelMode.CAR, TravelMode.BIKE -> Icons.Rounded.DirectionsCar
+        TravelMode.CAR -> Icons.Rounded.DirectionsCar
         TravelMode.RAIL -> Icons.Rounded.Train
         TravelMode.FLIGHT -> Icons.Rounded.FlightTakeoff
         TravelMode.UNKNOWN -> Icons.Rounded.FlightTakeoff
     }
+
+    fun availableModeWires(): List<String> = TRAVEL_MODE_CHOICES.map { it.wire }
 }
 
 private data class TravelModeChoice(
@@ -162,6 +166,7 @@ private data class TravelModeChoice(
 
 private val TRAVEL_MODE_CHOICES = listOf(
     TravelModeChoice("walk", "步行", Icons.AutoMirrored.Rounded.DirectionsWalk, 30),
+    TravelModeChoice("bike", "骑行", Icons.AutoMirrored.Rounded.DirectionsBike, 25),
     TravelModeChoice("transit", "公交地铁", Icons.Rounded.DirectionsTransit, 45),
     TravelModeChoice("car", "驾车打车", Icons.Rounded.DirectionsCar, 40),
     TravelModeChoice("rail", "高铁火车", Icons.Rounded.Train, 120),
@@ -646,7 +651,7 @@ fun TravelPlanSheet(
                         onSavePlan(
                             TripPlan(
                                 planId = existingPlan?.planId.orEmpty(),
-                                title = "",
+                                title = existingPlan?.title.orEmpty(),
                                 mode = selectedMode,
                                 flightNo = if (selectedMode == "flight" || selectedMode == "rail") cleanFlight else "",
                                 originCity = originCity.trim(),
@@ -654,6 +659,10 @@ fun TravelPlanSheet(
                                 departureAt = depAt,
                                 etaAt = etaAt,
                                 status = if (departureOffsetMin == 0) "in_transit" else "planned",
+                                carriageSeat = existingPlan?.carriageSeat.orEmpty(),
+                                gatePlatform = existingPlan?.gatePlatform.orEmpty(),
+                                delayMinutes = existingPlan?.delayMinutes,
+                                source = "manual",
                             ),
                         )
                     },

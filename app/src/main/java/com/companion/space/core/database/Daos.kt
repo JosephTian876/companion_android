@@ -65,6 +65,9 @@ interface DiaryEntryDao {
     @Query("SELECT * FROM diary_entries ORDER BY is_pinned DESC, updated_at_ms DESC, created_at_ms DESC")
     fun observeAll(): Flow<List<DiaryEntryEntity>>
 
+    @Query("SELECT * FROM diary_entries ORDER BY created_at_ms ASC")
+    suspend fun getAll(): List<DiaryEntryEntity>
+
     @Query("SELECT * FROM diary_entries WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): DiaryEntryEntity?
 
@@ -139,6 +142,9 @@ interface GameStatsDao {
     @Query("SELECT * FROM game_stats ORDER BY last_played_at_ms DESC")
     fun observeAll(): Flow<List<GameStatsEntity>>
 
+    @Query("SELECT * FROM game_stats ORDER BY last_played_at_ms DESC")
+    suspend fun getAll(): List<GameStatsEntity>
+
     @Query("SELECT * FROM game_stats WHERE game_type = :gameType LIMIT 1")
     suspend fun getByType(gameType: String): GameStatsEntity?
 
@@ -162,6 +168,9 @@ interface WatchResumeDao {
 interface LocalBookDao {
     @Query("SELECT * FROM local_books ORDER BY updated_at_ms DESC")
     fun observeAll(): Flow<List<LocalBookEntity>>
+
+    @Query("SELECT * FROM local_books ORDER BY updated_at_ms DESC")
+    suspend fun getAll(): List<LocalBookEntity>
 
     @Query("SELECT * FROM local_books WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): LocalBookEntity?
@@ -188,6 +197,9 @@ interface LocalBookDao {
 interface MomentHistoryDao {
     @Query("SELECT * FROM moment_history ORDER BY created_at_ms DESC LIMIT :limit")
     fun observeRecent(limit: Int = 50): Flow<List<MomentHistoryEntity>>
+
+    @Query("SELECT * FROM moment_history ORDER BY created_at_ms ASC")
+    suspend fun getAll(): List<MomentHistoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: MomentHistoryEntity): Long

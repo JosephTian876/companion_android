@@ -30,6 +30,7 @@ import com.companion.space.ui.theme.AvatarDynamicThemeEngine
 import com.companion.space.widget.WidgetStateStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -55,6 +56,7 @@ data class GlobalSearchUiState(
     val settings: PrivacySettings = PrivacySettings(),
     val permissions: SystemPermissionSnapshot = SystemPermissionSnapshot(),
     val effectiveMapEnabled: Boolean = false,
+    val effectiveGamesEnabled: Boolean = false,
     val isLoadingRecords: Boolean = false,
     val totalOfflineRecordsCount: Int = 0,
     val staticHits: List<SearchHit<SearchCatalogEntry>> = emptyList(),
@@ -83,6 +85,7 @@ private data class GlobalSearchLocalState(
     val recentQueries: List<String> = emptyList(),
     val permissions: SystemPermissionSnapshot = SystemPermissionSnapshot(),
     val effectiveMapEnabledOverride: Boolean? = null,
+    val effectiveGamesEnabledOverride: Boolean? = null,
     val isLoadingRecords: Boolean = false,
     val totalOfflineRecordsCount: Int = 0,
     val staticHits: List<SearchHit<SearchCatalogEntry>> = emptyList(),
@@ -106,6 +109,7 @@ class GlobalSearchViewModel private constructor(
     private val lifeSignalPipeline: LifeSignalPipeline?,
     private val systemContextSignalManager: SystemContextSignalManager?,
     private val appContext: Context?,
+    private val computeDispatcher: CoroutineDispatcher,
     @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) : ViewModel() {
 
@@ -132,6 +136,7 @@ class GlobalSearchViewModel private constructor(
         lifeSignalPipeline = lifeSignalPipeline,
         systemContextSignalManager = systemContextSignalManager,
         appContext = appContext,
+        computeDispatcher = Dispatchers.Default,
         marker = Unit,
     )
 
@@ -141,9 +146,11 @@ class GlobalSearchViewModel private constructor(
     val uiState: StateFlow<GlobalSearchUiState> = combine(
         privacySettingsRepository.settings,
         companionRepository.effectiveMapEnabled,
+        companionRepository.effectiveGamesEnabled,
         local,
-    ) { settings, gateMapEnabled, extra ->
+    ) { settings, gateMapEnabled, gateGamesEnabled, extra ->
         val effectiveMap = extra.effectiveMapEnabledOverride ?: gateMapEnabled
+        val effectiveGames = extra.effectiveGamesEnabledOverride ?: gateGamesEnabled
         GlobalSearchUiState(
             query = extra.query,
             selectedBucket = extra.selectedBucket,
@@ -151,6 +158,7 @@ class GlobalSearchViewModel private constructor(
             settings = settings,
             permissions = extra.permissions,
             effectiveMapEnabled = effectiveMap,
+            effectiveGamesEnabled = effectiveGames,
             isLoadingRecords = extra.isLoadingRecords,
             totalOfflineRecordsCount = extra.totalOfflineRecordsCount,
             staticHits = extra.staticHits,
@@ -167,10 +175,14 @@ class GlobalSearchViewModel private constructor(
         initialValue = GlobalSearchUiState(),
     )
 
-    fun onOverlayOpened(effectiveMapEnabledOverride: Boolean? = null) {
+    fun onOverlayOpened(
+        effectiveMapEnabledOverride: Boolean? = null,
+        effectiveGamesEnabledOverride: Boolean? = null,
+    ) {
         local.update {
             it.copy(
                 effectiveMapEnabledOverride = effectiveMapEnabledOverride,
+                effectiveGamesEnabledOverride = effectiveGamesEnabledOverride,
                 inlineFeedback = null,
                 pendingPermissionPrompt = null,
                 isLoadingRecords = true,
@@ -180,7 +192,7 @@ class GlobalSearchViewModel private constructor(
         viewModelScope.launch {
             val snapshot = runCatching { offlineRecordsSearchRepository.loadSnapshot() }
                 .getOrDefault(OfflineRecordsSnapshot())
-            val engine = withContext(Dispatchers.Default) {
+            val engine = withContext(computeDispatcher) {
                 offlineRecordsSearchRepository.buildEngine(snapshot)
             }
             cachedRecordsEngine = engine
@@ -532,11 +544,17 @@ class GlobalSearchViewModel private constructor(
         }
 
         val effectiveMap = cur.effectiveMapEnabledOverride ?: companionRepository.effectiveMapEnabled.value
+        val effectiveGames = cur.effectiveGamesEnabledOverride ?: companionRepository.effectiveGamesEnabled.value
+        val liveCatalog = companionRepository.availableGameCatalog.value.ifEmpty {
+            companionRepository.gatewayStatus.value?.games?.games.orEmpty()
+        }
         val allStatic = SettingSearchRegistry.searchStatic(
             rawQuery = q,
             effectiveMapEnabled = effectiveMap,
             bucket = SearchResultBucket.ALL,
             limit = 40,
+            effectiveGamesEnabled = effectiveGames,
+            dynamicGames = liveCatalog,
         )
         val settingsCount = allStatic.count { it.document.payload.bucket == SearchResultBucket.SETTINGS }
         val featuresCount = allStatic.count { it.document.payload.bucket == SearchResultBucket.FEATURES_AND_GAMES }
@@ -589,6 +607,7 @@ class GlobalSearchViewModel private constructor(
             lifeSignalPipeline = null,
             systemContextSignalManager = null,
             appContext = null,
+            computeDispatcher = Dispatchers.Unconfined,
             marker = Unit,
         )
     }

@@ -147,6 +147,7 @@ interface CallSessionController {
     suspend fun setCompanionTtsEnabled(enabled: Boolean) {}
     suspend fun setCallTtsLanguage(language: CallTtsLanguage) {}
     fun clearErrorNotice() {}
+    fun retryMicrophoneCapture() {}
     suspend fun setCameraActive(active: Boolean) {}
     fun updateLatestCameraFrame(jpegBytes: ByteArray?) {}
     suspend fun sendVideoFrame(jpegBytes: ByteArray)

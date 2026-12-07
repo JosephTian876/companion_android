@@ -249,6 +249,9 @@ class DeviceContextSyncManager @Inject constructor(
             ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
 
         val settings = privacySettingsStore.currentSettings()
+        if (!settings.deviceStatusSharingEnabled) {
+            return GatewayResult.Success(false)
+        }
         val battery = DeviceBatteryReceiver.readCurrentBattery(context)
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val screenOn = runCatching { pm?.isInteractive }.getOrNull() ?: appInForeground
@@ -525,8 +528,8 @@ class DeviceContextSyncManager @Inject constructor(
 
             val allowedNowPlaying = if (settings.nowPlayingEnabled) nowPlaying else null
             val allowedRoutine = if (settings.gentleRoutineEnabled) routineSignal?.takeIf { it.isNotBlank() } else null
-            val effectiveMusicPlaying = (settings.nowPlayingEnabled && allowedNowPlaying?.isPlaying == true) ||
-                (settings.foregroundActivityEnabled && (audioMusicActive || classified?.isMusicApp == true))
+            val effectiveMusicPlaying = settings.nowPlayingEnabled &&
+                (allowedNowPlaying?.isPlaying == true || audioMusicActive || classified?.isMusicApp == true)
 
             // If nothing meaningful is available to report right now, skip uploading noise
             if (classified == null && allowedNowPlaying == null && allowedRoutine == null && !effectiveMusicPlaying) {

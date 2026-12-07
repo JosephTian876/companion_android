@@ -930,11 +930,11 @@ class V160LocationAccuracyAndStepsTest {
             dsScope.cancel()
         }
 
-        // (d) Hardware pedometer runs independently of healthConnectEnabled when ACTIVITY_RECOGNITION granted,
-        // AND HealthFusionEngine resets cleanly downward on day rollover / updated HC aggregate!
-        val independentHw = HealthFusionEngine.fuse(
+        // (d) Strict privacy opt-in: when healthConnectEnabled == false, hardware pedometer MUST NOT
+        // silently emit steps even when ACTIVITY_RECOGNITION is granted; only explicit opt-in enables it!
+        val disabledHw = HealthFusionEngine.fuse(
             HealthFusionInput(
-                settings = PrivacySettings(healthConnectEnabled = false),
+                settings = PrivacySettings(healthConnectEnabled = false, healthStepsEnabled = false),
                 todayDateIso = day2,
                 isHealthConnectAvailable = false,
                 hasAnyHealthConnectPermission = false,
@@ -944,9 +944,25 @@ class V160LocationAccuracyAndStepsTest {
                 hardwareSteps = 3_150,
             ),
         )
-        assertEquals(HealthSyncState.READY, independentHw.syncState)
-        assertEquals(3_150, independentHw.todaySteps)
-        assertEquals(StepsSource.HARDWARE_SENSOR, independentHw.stepsSource)
+        assertEquals(HealthSyncState.DISABLED, disabledHw.syncState)
+        assertNull(disabledHw.todaySteps)
+        assertEquals(StepsSource.NONE, disabledHw.stepsSource)
+
+        val optInHw = HealthFusionEngine.fuse(
+            HealthFusionInput(
+                settings = PrivacySettings(healthConnectEnabled = true, healthStepsEnabled = true),
+                todayDateIso = day2,
+                isHealthConnectAvailable = false,
+                hasAnyHealthConnectPermission = false,
+                hasHealthStepsPermission = false,
+                hasStepCounterSensor = true,
+                hasActivityRecognitionPermission = true,
+                hardwareSteps = 3_150,
+            ),
+        )
+        assertEquals(HealthSyncState.READY, optInHw.syncState)
+        assertEquals(3_150, optInHw.todaySteps)
+        assertEquals(StepsSource.HARDWARE_SENSOR, optInHw.stepsSource)
 
         val yesterdaySnap = HealthSummarySnapshot(
             todaySteps = 9_800,

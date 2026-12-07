@@ -178,6 +178,17 @@ class MapStageViewModel @Inject constructor(
     val webResourceInterceptor: SafeWebViewResourceInterceptor = SafeWebViewResourceInterceptor(
         okHttpClient = okHttpClient,
         bearerTokenProvider = { cachedBearerToken },
+        cookieHeaderProvider = { url ->
+            runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()
+        },
+        onSetCookieHeader = { url, setCookie ->
+            runCatching {
+                val cm = android.webkit.CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setCookie(url, setCookie)
+                cm.flush()
+            }
+        },
     )
 
     private val internal = MutableStateFlow(MapInternalState())
@@ -285,6 +296,40 @@ class MapStageViewModel @Inject constructor(
         refreshSystemPermissions()
         refreshPresenceAndMap()
         observeRealtimeMapUpdates()
+        observeAuthAndEndpointChanges()
+    }
+
+    /**
+     * F-08 roaming & session-rotation observer: whenever `authState.baseUrl` switches between
+     * LAN Wi-Fi and 5G/Tailscale VPN (or reconnects after 401/offline), automatically updates
+     * [cachedBearerToken] and refreshes `authenticatedMapUrl` so the retained WebView switches
+     * seamlessly to the new healthy endpoint with freshly primed cookies.
+     */
+    private fun observeAuthAndEndpointChanges() {
+        viewModelScope.launch {
+            var lastObservedBaseUrl = ""
+            var lastObservedState: ConnectionState? = null
+            authRepository.authState.collect { auth ->
+                val cleanBase = auth.baseUrl.trim().trimEnd('/')
+                val endpointSwitched = cleanBase.isNotBlank() &&
+                    lastObservedBaseUrl.isNotBlank() &&
+                    !cleanBase.equals(lastObservedBaseUrl, ignoreCase = true)
+                val reconnectedToGateway = cleanBase.isNotBlank() &&
+                    auth.connectionState in setOf(ConnectionState.CONNECTED_V2, ConnectionState.CONNECTED_V1) &&
+                    lastObservedState in setOf(
+                        ConnectionState.RECONNECTING,
+                        ConnectionState.AUTH_EXPIRED,
+                        ConnectionState.OFFLINE,
+                    )
+                if (cleanBase.isNotBlank()) {
+                    lastObservedBaseUrl = cleanBase
+                }
+                lastObservedState = auth.connectionState
+                if (endpointSwitched || reconnectedToGateway) {
+                    refreshMapUrl(lastDarkTheme)
+                }
+            }
+        }
     }
 
     private fun observeRealtimeMapUpdates() {
@@ -498,6 +543,10 @@ class MapStageViewModel @Inject constructor(
     @Volatile
     private var lastDarkTheme: Boolean = false
 
+    fun updateLastDarkTheme(isDarkTheme: Boolean) {
+        lastDarkTheme = isDarkTheme
+    }
+
     fun refreshMapUrl(isDarkTheme: Boolean = lastDarkTheme) {
         lastDarkTheme = isDarkTheme
         viewModelScope.launch {
@@ -507,8 +556,33 @@ class MapStageViewModel @Inject constructor(
         }
     }
 
-    suspend fun primeMapSessionCookies(): List<Pair<String, String>> =
-        companionRepository.primeMapSessionCookies()
+    suspend fun primeMapSessionCookies(): List<Pair<String, String>> {
+        val cookies = companionRepository.primeMapSessionCookies()
+        cachedBearerToken = runCatching { authRepository.getActiveSessionToken() }.getOrNull()
+        return cookies
+    }
+
+    /**
+     * F-08 / 1h Cookie expiry & 401 self-heal invoked by [RetainedMapWebViewHost] and JS bridge:
+     * repairs the gateway session if needed, updates [cachedBearerToken], re-primes `mc_map_sid`
+     * cookies, and returns `(freshMapUrl, freshCookies)`.
+     */
+    suspend fun recoverMapAuthOn401(): Pair<String?, List<Pair<String, String>>> {
+        runCatching { authRepository.refreshOrRecoverSession() }
+        val freshToken = runCatching { authRepository.getActiveSessionToken() }.getOrNull()
+        if (!freshToken.isNullOrBlank()) {
+            cachedBearerToken = freshToken
+        }
+        val freshCookies = runCatching { companionRepository.primeMapSessionCookies() }
+            .getOrDefault(emptyList())
+        val freshUrl = runCatching {
+            companionRepository.buildAuthenticatedMapUrl(isDarkTheme = lastDarkTheme)
+        }.getOrNull()
+        if (!freshUrl.isNullOrBlank()) {
+            internal.update { it.copy(authenticatedMapUrl = freshUrl) }
+        }
+        return freshUrl to freshCookies
+    }
 
     fun handleBridgeSubViewRequest(target: CompanionAndroidBridgeHelper.NativeSubViewTarget) {
         hapticEngine.perform(HapticEmotion.TAB_TICK)

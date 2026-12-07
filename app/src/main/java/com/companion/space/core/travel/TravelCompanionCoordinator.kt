@@ -245,7 +245,7 @@ class TravelCompanionCoordinator private constructor(
                     barometerAvailable = barometerSensorMonitor.isAvailable,
                 )
                 publishSnapshot(step.snapshot, settings?.liveUpdatesEnabled ?: true)
-                if (settings?.locationSharingEnabled == true && !settings.isLocationStealthActive()) {
+                if (settings?.allowsBackgroundLocationWork() == true) {
                     step.emittedEvents.forEach { event ->
                         dispatchOrQueueTravelEvent(event)
                     }
@@ -289,7 +289,7 @@ class TravelCompanionCoordinator private constructor(
             )
         ) {
             val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull()
-            if (settings?.locationSharingEnabled == true && !settings.isLocationStealthActive()) {
+            if (settings?.allowsBackgroundLocationWork() == true) {
                 runCatching { reconnectFixCallback?.invoke() }
             }
         }

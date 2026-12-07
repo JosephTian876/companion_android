@@ -322,7 +322,7 @@ class SystemContextSignalManager @Inject constructor(
                 context,
                 systemSignalReceiver,
                 filter,
-                ContextCompat.RECEIVER_EXPORTED,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
         }.onFailure {
             systemReceiverRegistered.set(false)

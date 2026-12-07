@@ -228,7 +228,7 @@ class GatewayApiClient(
             authToken = null,
             bodyJson = json.encodeToString(request),
         )
-        if (raw is RawResponse.Http && raw.code in setOf(404, 405) && !fallbackPairingToken.isNullOrBlank()) {
+        if (raw is RawResponse.Http && raw.code in setOf(401, 404, 405) && !fallbackPairingToken.isNullOrBlank()) {
             return pair(
                 baseUrl = baseUrl,
                 pairingToken = fallbackPairingToken,
@@ -958,6 +958,36 @@ class GatewayApiClient(
             method = "POST",
             authToken = sessionToken,
             bodyJson = json.encodeToString(request),
+            clientOverride = longRequestClient,
+        )
+        return raw.decodeEnvelopeData(RoomCreateResult.serializer())
+    }
+
+    /**
+     * Calls V2 7.x native rematch endpoint `POST /game/room/{room_id}/rematch` for zero-block rematches.
+     * Callers gracefully fall back to [createGameRoom] when older gateways return HTTP 404/405.
+     */
+    suspend fun rematchGameRoom(
+        baseUrl: String,
+        sessionToken: String,
+        roomId: String,
+        requestId: String,
+        gameType: String = "",
+    ): GatewayResult<RoomCreateResult> {
+        val cleanRoomId = roomId.trim()
+        if (cleanRoomId.isBlank()) {
+            return GatewayResult.Error("房间编号无效", httpCode = 404)
+        }
+        val bodyObj = buildJsonObject {
+            if (requestId.isNotBlank()) put("request_id", requestId)
+            if (gameType.isNotBlank()) put("game_type", gameType)
+        }
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/game/room/$cleanRoomId/rematch",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = bodyObj.toString(),
             clientOverride = longRequestClient,
         )
         return raw.decodeEnvelopeData(RoomCreateResult.serializer())

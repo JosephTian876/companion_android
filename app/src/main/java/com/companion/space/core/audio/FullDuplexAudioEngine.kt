@@ -245,6 +245,23 @@ class FullDuplexAudioEngine @Inject constructor(
         _state.update { it.copy(isMuted = muted, isUserSpeaking = if (muted) false else it.isUserSpeaking) }
     }
 
+    override fun retryMicrophoneCapture() {
+        if (!activeCallSession) return
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasMic) return
+        _state.update { cur ->
+            if (cur.lastErrorCode == "mic_permission_denied") {
+                cur.copy(lastErrorMessage = null, lastErrorCode = null, isMuted = false)
+            } else {
+                cur.copy(isMuted = false)
+            }
+        }
+        if (recordJob?.isActive != true) {
+            startMicrophoneCaptureOnIo()
+        }
+    }
+
     override fun setSpeaker(enabled: Boolean) {
         _state.update { it.copy(isSpeakerOn = enabled) }
         applyAudioRouting(speakerOn = enabled)

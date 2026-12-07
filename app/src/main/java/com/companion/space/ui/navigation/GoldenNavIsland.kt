@@ -83,6 +83,13 @@ enum class CompanionNavTab(
             SETTINGS,
         )
 
+        val MAP_NO_GAMES_FOUR_TABS: List<CompanionNavTab> = listOf(
+            HOME,
+            TOGETHER,
+            MAP,
+            SETTINGS,
+        )
+
         val FULL_MAP_FIVE_TABS: List<CompanionNavTab> = listOf(
             HOME,
             TOGETHER,
@@ -91,15 +98,22 @@ enum class CompanionNavTab(
             SETTINGS,
         )
 
-        fun visibleTabs(effectiveMapEnabled: Boolean): List<CompanionNavTab> =
-            if (effectiveMapEnabled) FULL_MAP_FIVE_TABS else GOLDEN_FOUR_TABS
+        fun visibleTabs(
+            effectiveMapEnabled: Boolean,
+            effectiveGamesEnabled: Boolean = true,
+        ): List<CompanionNavTab> = when {
+            effectiveMapEnabled && effectiveGamesEnabled -> FULL_MAP_FIVE_TABS
+            effectiveMapEnabled -> MAP_NO_GAMES_FOUR_TABS
+            else -> GOLDEN_FOUR_TABS
+        }
 
         fun resolveSelectedTab(
             currentRoute: String?,
             effectiveMapEnabled: Boolean,
+            effectiveGamesEnabled: Boolean = true,
         ): CompanionNavTab {
-            val visible = visibleTabs(effectiveMapEnabled)
-            if (currentRoute == MainTab.GAMES.route && !effectiveMapEnabled) {
+            val visible = visibleTabs(effectiveMapEnabled, effectiveGamesEnabled)
+            if (currentRoute == MainTab.GAMES.route && (!effectiveMapEnabled || !effectiveGamesEnabled)) {
                 return TOGETHER
             }
             return visible.firstOrNull { it.route == currentRoute } ?: HOME
@@ -107,13 +121,15 @@ enum class CompanionNavTab(
 
         /**
          * Returns a safe fallback route when the user is on a route hidden by the current mode
-         * (e.g., sitting on `tab_map` when map mode switches OFF).
+         * (e.g., sitting on `tab_map` when map mode switches OFF, or `tab_games` when games switch OFF).
          */
         fun resolveGuardRedirectRoute(
             currentRoute: String?,
             effectiveMapEnabled: Boolean,
+            effectiveGamesEnabled: Boolean = true,
         ): String? = when {
             !effectiveMapEnabled && currentRoute == MainTab.MAP.route -> MainTab.HOME.route
+            !effectiveGamesEnabled && currentRoute == MainTab.GAMES.route -> MainTab.TOGETHER.route
             effectiveMapEnabled && currentRoute == AppDestination.MOMENTS_TAB -> MainTab.HOME.route
             else -> null
         }
@@ -122,9 +138,10 @@ enum class CompanionNavTab(
 
 /**
  * Adaptive floating navigation bar uniting the hardware GPU frosted-glass [FloatingNavIsland]
- * with the dynamic 4-Tab / Full-Map 5-Tab routing contract:
+ * with the dynamic 4-Tab / Map-4-Tab / Full-5-Tab routing contract:
  * - Pure Companion Mode (`!effectiveMapEnabled`): Golden 4-Tab (`陪伴 · 一起 · 时光 · 设置`)
- * - Full Map Mode (`effectiveMapEnabled`): Full 5-Tab (`陪伴 · 一起 · 游戏 · 位置 · 设置`)
+ * - Map Only Mode (`effectiveMapEnabled && !effectiveGamesEnabled`): 4-Tab (`陪伴 · 一起 · 位置 · 设置`)
+ * - Full Map + Games Mode (`effectiveMapEnabled && effectiveGamesEnabled`): Full 5-Tab (`陪伴 · 一起 · 游戏 · 位置 · 设置`)
  */
 @Composable
 fun GoldenNavIsland(
@@ -133,10 +150,13 @@ fun GoldenNavIsland(
     onSelectRoute: (String) -> Unit,
     onHaptic: (HapticEmotion) -> Unit,
     modifier: Modifier = Modifier,
+    effectiveGamesEnabled: Boolean = true,
+    enableBackdropBlur: Boolean = true,
 ) {
     val resolvedTab = CompanionNavTab.resolveSelectedTab(
         currentRoute = currentRoute,
         effectiveMapEnabled = effectiveMapEnabled,
+        effectiveGamesEnabled = effectiveGamesEnabled,
     )
     val mainTab = resolvedTab.legacyMainTab ?: MainTab.HOME
     FloatingNavIsland(
@@ -144,7 +164,10 @@ fun GoldenNavIsland(
         onSelectTab = { tab -> onSelectRoute(tab.route) },
         onHaptic = onHaptic,
         modifier = modifier,
-        tabs = MainTab.tabsForMapMode(effectiveMapEnabled),
-        enableBackdropBlur = true,
+        tabs = MainTab.tabsForMapMode(
+            mapEnabled = effectiveMapEnabled,
+            gamesEnabled = effectiveGamesEnabled,
+        ),
+        enableBackdropBlur = enableBackdropBlur,
     )
 }

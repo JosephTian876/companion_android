@@ -77,6 +77,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -105,6 +108,7 @@ fun WatchTogetherScreen(
     val colors = BotanicalTheme.colors
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var commentsExpanded by remember { mutableStateOf(true) }
     var commentInput by remember { mutableStateOf("") }
@@ -228,6 +232,21 @@ fun WatchTogetherScreen(
                     event = null,
                 )
             }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer, activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                val inPip = activity?.isInPictureInPictureMode == true
+                if (!inPip && exoPlayer.isPlaying) {
+                    exoPlayer.pause()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 

@@ -1,5 +1,6 @@
 package com.companion.space.feature.games
 
+import com.companion.space.core.model.DiaryEntry
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -36,15 +37,28 @@ class GameMatchResultDeduplicator {
 object GameRoomBridge {
 
     const val JS_BRIDGE_NAME = "CompanionBridge"
+    const val OBSERVER_THROTTLE_MS = 250
 
     /**
-     * Appends `theme=light|dark&embed=1&partner=<encodedPartner>` cleanly to any game room URL
-     * without duplicating existing parameters or corrupting fragments.
+     * Device performance adaptive tier: recommends `lite_ui_mode` on low-RAM devices,
+     * OS battery saver mode, or low battery (<= 20%).
+     */
+    fun resolveRecommendedLiteUiMode(
+        isLowRamDevice: Boolean,
+        isPowerSaveMode: Boolean,
+        batteryPercent: Int? = null,
+    ): Boolean = isLowRamDevice || isPowerSaveMode || (batteryPercent != null && batteryPercent in 1..20)
+
+    /**
+     * Appends `theme=light|dark&embed=1&partner=<encodedPartner>` (and optional `lite=1`) cleanly
+     * to any game room URL while strictly preserving `?visitor_token=...` and all other query params
+     * without duplicating parameters or corrupting fragments.
      */
     fun buildThemedGameRoomUrl(
         rawUrl: String,
         isDark: Boolean,
         partnerName: String,
+        liteUiMode: Boolean = false,
     ): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return trimmed
@@ -63,6 +77,11 @@ object GameRoomBridge {
         existingParams["embed"] = "1"
         val cleanPartner = partnerName.trim().ifBlank { "伙伴" }
         existingParams["partner"] = URLEncoder.encode(cleanPartner, StandardCharsets.UTF_8.name())
+        if (liteUiMode) {
+            existingParams["lite"] = "1"
+        } else {
+            existingParams.remove("lite")
+        }
 
         val queryJoined = existingParams.entries.joinToString("&") { (k, v) ->
             if (v.isEmpty()) k else "$k=$v"
@@ -169,13 +188,17 @@ object GameRoomBridge {
     }
 
     /**
-     * Minimal chrome-trim stylesheet applied when upstream `astrbot_plugin_game_companion` v0.5.1
-     * (`--gc-bg` / `v5.css` / `v4.css`) is active: preserves 100% of its native
-     * "星夜琉璃 / 晴岚玉瓷" theme while trimming redundant topbar chrome inside Android's header.
+     * Minimal chrome-trim stylesheet applied when external game-companion (`--gc-bg` / `v5.css` /
+     * `v4.css` / `games_v*.js` / `.mobile-tabs`) is active: preserves 100% of its native theme AND
+     * mobile `.mobile-tabs` (Game / Chat switcher) while trimming only the redundant brand header.
      */
     internal fun buildV051EmbedTrimCss(): String = """
-        .gc-topbar, .game-topbar, header.topbar, header.room-header, .embed-hide, .brand-header {
+        .gc-topbar:not(.mobile-tabs), .game-topbar:not(.mobile-tabs), header.topbar, header.room-header, .embed-hide, .brand-header {
           display: none !important;
+        }
+        .mobile-tabs {
+          display: flex !important;
+          visibility: visible !important;
         }
         .gc-shell, .game-shell, main.gc-main {
           padding-top: 6px !important;
@@ -201,6 +224,83 @@ object GameRoomBridge {
             }
             if (draws > 0) append(" · 平 $draws")
         }
+    }
+
+    /**
+     * Rewrites ONLY the `scheme://authority` (host[:port]) prefix of [activeRoomUrl] to match
+     * [newGatewayBaseUrl] when the phone roams between LAN Wi-Fi and 5G/Tailscale VPN.
+     * Strictly preserves the room path (`/room/{token}` or `/native/{token}`), query string
+     * (`?visitor_token=...`), and fragment intact so the active match resumes seamlessly.
+     * Returns `null` if either URL is invalid or if the origin is already identical.
+     */
+    fun rewriteRoomUrlForNewOrigin(
+        activeRoomUrl: String,
+        newGatewayBaseUrl: String,
+    ): String? {
+        val activeTrim = activeRoomUrl.trim()
+        val gatewayTrim = newGatewayBaseUrl.trim()
+        if (activeTrim.isEmpty() || gatewayTrim.isEmpty()) return null
+        val activeUri = runCatching { URI(activeTrim) }.getOrNull() ?: return null
+        val gatewayUri = runCatching { URI(gatewayTrim) }.getOrNull() ?: return null
+        val activeScheme = activeUri.scheme?.lowercase() ?: return null
+        val gatewayScheme = gatewayUri.scheme?.lowercase() ?: return null
+        if (activeScheme !in setOf("http", "https") || gatewayScheme !in setOf("http", "https")) return null
+        val activeAuth = activeUri.rawAuthority?.takeIf { it.isNotBlank() } ?: return null
+        val gatewayAuth = gatewayUri.rawAuthority?.takeIf { it.isNotBlank() } ?: return null
+        if ("$activeScheme://$activeAuth".equals("$gatewayScheme://$gatewayAuth", ignoreCase = true)) {
+            return null
+        }
+        val path = activeUri.rawPath.orEmpty()
+        if (path.isBlank()) return null
+        val rebuilt = StringBuilder()
+        rebuilt.append(gatewayScheme).append("://").append(gatewayAuth).append(path)
+        activeUri.rawQuery?.takeIf { it.isNotEmpty() }?.let { rebuilt.append('?').append(it) }
+        activeUri.rawFragment?.takeIf { it.isNotEmpty() }?.let { rebuilt.append('#').append(it) }
+        return rebuilt.toString()
+    }
+
+    /**
+     * Builds a warm local-only [DiaryEntry] draft from a completed game match so the user can
+     * archive memorable game moments into 「时光手记」 in one tap (0 network calls).
+     */
+    fun buildMatchMemoryDraft(
+        gameType: String,
+        gameTitle: String,
+        outcome: String,
+        partnerName: String,
+        summary: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ): DiaryEntry {
+        val cleanTitle = gameTitle.trim().ifBlank {
+            gameType.substringAfter(':').ifBlank { "互动小游戏" }
+        }
+        val cleanPartner = partnerName.trim().ifBlank { "伙伴" }
+        val (emoji, outcomeLine, moodNote) = when (outcome.trim().lowercase()) {
+            "win" -> Triple("🏆", "本局结果：我赢了这一局", "和${cleanPartner}切磋了一局「$cleanTitle」，手感在线，开心记下来！")
+            "loss" -> Triple("🌿", "本局结果：${cleanPartner}赢了这一局", "这局「$cleanTitle」惜败给${cleanPartner}了，下一次一定赢回来～")
+            else -> Triple("🤝", "本局结果：棋逢对手，本局平局", "和${cleanPartner}在「$cleanTitle」里打得有来有回，默契满满。")
+        }
+        val cleanSummary = summary.trim()
+        val body = buildString {
+            append(moodNote)
+            append("\n\n")
+            append("游戏：$cleanTitle\n")
+            append(outcomeLine)
+            if (cleanSummary.isNotBlank()) {
+                append("\n战报摘要：$cleanSummary")
+            }
+        }
+        return DiaryEntry(
+            id = 0L,
+            title = "和${cleanPartner}玩了「$cleanTitle」",
+            content = body,
+            moodEmoji = emoji,
+            authorRole = cleanPartner,
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs,
+            tagsCsv = "游戏回忆,$cleanTitle",
+            isDraft = true,
+        )
     }
 
     /**
@@ -524,10 +624,22 @@ object GameRoomBridge {
     }
 
     /**
-     * Builds the non-destructive Botanical theme + persona replacement + automatic match-result
-     * observer JS injected on trusted same-origin game rooms.
+     * Builds the non-destructive Botanical theme + persona replacement + throttled reflow-free
+     * automatic match-result observer JS injected on trusted same-origin game rooms.
+     *
+     * Key guarantees:
+     * - Recognizes external game rooms via `--gc-bg`, `v5.css`, `v4.css`, `games_v*.js`,
+     *   `.mobile-tabs`, and `data-gc-version` while preserving `.mobile-tabs` intact.
+     * - Syncs `lite_ui_mode` (`data-lite-ui` + `localStorage['game-companion:lite-ui']`).
+     * - Throttles `MutationObserver` callbacks to <= 4/sec (`250ms` cadence), inspects only
+     *   `mutation.addedNodes`, NEVER reads layout-thrashing `document.body.innerText`, and
+     *   immediately calls `obs.disconnect()` once a match result is reported.
      */
-    fun buildGameRoomPolishScript(isDark: Boolean, partnerName: String): String {
+    fun buildGameRoomPolishScript(
+        isDark: Boolean,
+        partnerName: String,
+        liteUiMode: Boolean = false,
+    ): String {
         val escapedPartner = partnerName
             .trim()
             .ifBlank { "伙伴" }
@@ -546,13 +658,18 @@ object GameRoomBridge {
             .replace("'", "\\'")
             .replace("\n", " ")
 
+        val liteFlagStr = if (liteUiMode) "1" else "0"
+
         return """
         (function() {
           try {
             var partner = '$escapedPartner';
             var isDark = ${if (isDark) "true" else "false"};
+            var liteUi = '$liteFlagStr';
             document.documentElement.setAttribute('data-companion-theme', isDark ? 'dark' : 'light');
             document.documentElement.setAttribute('data-embed', '1');
+            document.documentElement.setAttribute('data-lite-ui', liteUi);
+            try { window.localStorage.setItem('game-companion:lite-ui', liteUi); } catch (_) {}
             var styleId = 'companion-native-game-theme';
             var v051TrimId = 'companion-v051-embed-trim';
             var hasGcBg = false;
@@ -560,15 +677,16 @@ object GameRoomBridge {
               var cs = window.getComputedStyle && window.getComputedStyle(document.documentElement);
               hasGcBg = !!(cs && (cs.getPropertyValue('--gc-bg') || '').trim());
             } catch (_) {}
-            var hasV5OrV4Link = !!document.querySelector('link[href*="v5.css"], link[href*="v4.css"]');
-            var isV051Theme = hasGcBg || hasV5OrV4Link;
+            var hasV5OrV4Link = !!document.querySelector('link[href*="v5.css"], link[href*="v4.css"], script[src*="games_v"]');
+            var hasModernGameMarkers = !!document.querySelector('.mobile-tabs')
+              || document.documentElement.hasAttribute('data-gc-version');
+            var isV051Theme = hasGcBg || hasV5OrV4Link || hasModernGameMarkers;
             var isServerNative = isV051Theme
               || (document.documentElement.dataset && document.documentElement.dataset.companionThemeNative === '1')
               || document.documentElement.hasAttribute('data-native-theme-ready');
             var existingStyle = document.getElementById(styleId);
             var existingTrim = document.getElementById(v051TrimId);
             if (isV051Theme) {
-              // Upstream v0.5.1 native theme ("星夜琉璃 / 晴岚玉瓷"): sync theme token, NEVER clobber with legacy CSS!
               document.documentElement.dataset.theme = isDark ? '' : 'light';
               try { window.localStorage.setItem('game-companion:theme', isDark ? 'dark' : 'light'); } catch (_) {}
               if (existingStyle) existingStyle.remove();
@@ -592,23 +710,32 @@ object GameRoomBridge {
             }
 
             var genericAiWord = new RegExp('\\b' + 'b' + 'ot\\b', 'gi');
+            function replaceTextNode(node) {
+              if (!node || !partner) return;
+              var val = node.nodeValue;
+              if (!val) return;
+              var next = val;
+              if (partner !== '陪伴者' && next.indexOf('陪伴者') !== -1) {
+                next = next.split('陪伴者').join(partner);
+              }
+              if (genericAiWord.test(next)) {
+                next = next.replace(genericAiWord, partner);
+              }
+              if (next !== val) {
+                node.nodeValue = next;
+              }
+            }
             function replacePartnerLabels(root) {
               if (!root || !partner) return;
+              if (root.nodeType === 3) {
+                replaceTextNode(root);
+                return;
+              }
+              if (root.nodeType !== 1 && root.nodeType !== 11) return;
               var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
               var node;
               while ((node = walker.nextNode())) {
-                var val = node.nodeValue;
-                if (!val) continue;
-                var next = val;
-                if (partner !== '陪伴者' && next.indexOf('陪伴者') !== -1) {
-                  next = next.split('陪伴者').join(partner);
-                }
-                if (genericAiWord.test(next)) {
-                  next = next.replace(genericAiWord, partner);
-                }
-                if (next !== val) {
-                  node.nodeValue = next;
-                }
+                replaceTextNode(node);
               }
             }
             replacePartnerLabels(document.body);
@@ -616,10 +743,30 @@ object GameRoomBridge {
             if (!window.__companionGameBridgeInstalled) {
               window.__companionGameBridgeInstalled = true;
               var reported = false;
+              var obs = null;
+              var throttleTimer = null;
+              var lastFlushAt = 0;
+              var THROTTLE_MS = $OBSERVER_THROTTLE_MS;
+              var pendingNodes = [];
+              var RESULT_SELECTORS = '.result-banner, .game-result, .match-result, .gc-result, .winner-banner, [data-game-result], [role="dialog"], .modal-body';
+
+              function stopObserver() {
+                if (throttleTimer) {
+                  clearTimeout(throttleTimer);
+                  throttleTimer = null;
+                }
+                pendingNodes.length = 0;
+                if (obs) {
+                  try { obs.disconnect(); } catch (_) {}
+                  obs = null;
+                }
+              }
+
               function notifyFinished(winner, summary) {
                 if (reported) return;
                 if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.onGameFinished === 'function') {
                   reported = true;
+                  stopObserver();
                   window.$JS_BRIDGE_NAME.onGameFinished(String(winner || ''), String(summary || ''));
                 }
               }
@@ -631,10 +778,8 @@ object GameRoomBridge {
                 }
               });
 
-              function scanForFinishedText() {
-                if (reported || !document.body) return;
-                var txt = (document.body.innerText || '');
-                if (!txt) return;
+              function inspectTextForOutcome(txt) {
+                if (!txt || reported) return;
                 if (txt.indexOf('你赢了') !== -1 || txt.indexOf('你获胜') !== -1 || txt.indexOf('恭喜获胜') !== -1
                     || txt.indexOf('玩家获胜') !== -1 || txt.indexOf('合作猜中了') !== -1
                     || txt.indexOf('你解答成功了') !== -1 || txt.indexOf('破译成功') !== -1
@@ -658,14 +803,68 @@ object GameRoomBridge {
                 }
               }
 
-              var obs = new MutationObserver(function() {
-                replacePartnerLabels(document.body);
-                scanForFinishedText();
+              function scanResultContainers(nodesBatch) {
+                if (reported || !document.body) return;
+                var containers = document.querySelectorAll(RESULT_SELECTORS);
+                for (var i = 0; i < containers.length; i++) {
+                  inspectTextForOutcome(containers[i].textContent || '');
+                  if (reported) return;
+                }
+                if (nodesBatch && nodesBatch.length > 0) {
+                  for (var j = 0; j < nodesBatch.length; j++) {
+                    var n = nodesBatch[j];
+                    if (n && n.textContent) {
+                      inspectTextForOutcome(n.textContent);
+                      if (reported) return;
+                    }
+                  }
+                }
+              }
+
+              function flushMutations() {
+                throttleTimer = null;
+                lastFlushAt = Date.now();
+                if (reported) {
+                  stopObserver();
+                  return;
+                }
+                var batch = pendingNodes.splice(0, pendingNodes.length);
+                for (var i = 0; i < batch.length; i++) {
+                  replacePartnerLabels(batch[i]);
+                }
+                scanResultContainers(batch);
+              }
+
+              function scheduleFlush() {
+                if (reported || throttleTimer) return;
+                var elapsed = Date.now() - lastFlushAt;
+                var wait = elapsed >= THROTTLE_MS ? 0 : (THROTTLE_MS - elapsed);
+                throttleTimer = setTimeout(flushMutations, wait);
+              }
+
+              obs = new MutationObserver(function(mutations) {
+                if (reported) {
+                  stopObserver();
+                  return;
+                }
+                for (var i = 0; i < mutations.length; i++) {
+                  var added = mutations[i].addedNodes;
+                  if (added && added.length) {
+                    for (var j = 0; j < added.length; j++) {
+                      if (pendingNodes.length < 64) {
+                        pendingNodes.push(added[j]);
+                      }
+                    }
+                  }
+                }
+                if (pendingNodes.length > 0) {
+                  scheduleFlush();
+                }
               });
               if (document.body) {
-                obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+                obs.observe(document.body, { childList: true, subtree: true });
               }
-              scanForFinishedText();
+              scanResultContainers(null);
             }
           } catch (e) {}
         })();

@@ -94,6 +94,11 @@ class BotanicalGlassBackdropState internal constructor(
     internal var sourcePositionInRoot: Offset by mutableStateOf(Offset.Zero)
     internal var hasRecordedContent: Boolean by mutableStateOf(false)
     internal var isRecording: Boolean = false
+
+    /** Clears recorded content flag so glass surfaces never sample stale frames when source is disabled. */
+    fun invalidateRecordedContent() {
+        hasRecordedContent = false
+    }
 }
 
 val LocalBotanicalGlassBackdrop = compositionLocalOf<BotanicalGlassBackdropState?> { null }

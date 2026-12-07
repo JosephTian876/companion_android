@@ -207,6 +207,7 @@ fun SettingsSearchOverlay(
     onDismiss: () -> Unit,
     onNavigateDestination: (SearchDestination) -> Unit,
     modifier: Modifier = Modifier,
+    effectiveGamesEnabled: Boolean = false,
     viewModel: GlobalSearchViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -232,9 +233,12 @@ fun SettingsSearchOverlay(
         onBack = ::dismissCleanly,
     )
 
-    LaunchedEffect(visible, effectiveMapEnabled) {
+    LaunchedEffect(visible, effectiveMapEnabled, effectiveGamesEnabled) {
         if (visible) {
-            viewModel.onOverlayOpened(effectiveMapEnabledOverride = effectiveMapEnabled)
+            viewModel.onOverlayOpened(
+                effectiveMapEnabledOverride = effectiveMapEnabled,
+                effectiveGamesEnabledOverride = effectiveGamesEnabled,
+            )
             delay(80L)
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
