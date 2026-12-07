@@ -416,6 +416,7 @@ class AuthRepositoryImpl internal constructor(
                     fallbackDeviceId = deviceId,
                     deviceName = deviceName,
                     v1FallbackPairingToken = tokens.pairingToken,
+                    isSessionRecovery = true,
                 )
             }
         }
@@ -528,6 +529,57 @@ class AuthRepositoryImpl internal constructor(
     companion object {
         const val LAN_HEAD_START_DELAY_MS = 150L
         const val FAILOVER_COALESCE_WINDOW_MS = 1_500L
+
+        const val RECOVERY_AUTH_REVOKED_MESSAGE =
+            "配对凭证已失效或已被电脑端撤销，请重新扫码配对"
+        const val RECOVERY_VERSION_MISMATCH_MESSAGE =
+            "配对凭证已失效或电脑端网关版本不匹配，请重新扫码配对"
+
+        /**
+         * Pure state-machine resolver ensuring transient [ConnectionState.RECONNECTING] or
+         * [ConnectionState.CONNECTING] states NEVER hang indefinitely on `403`/`404`/`405`/`410`
+         * (e.g. pairing revoked or server downgraded without `/auth/refresh`) or `5xx` responses.
+         */
+        internal fun resolveAuthErrorTransition(
+            currentState: ConnectionState,
+            error: GatewayResult.Error,
+            isSessionRecovery: Boolean,
+        ): Pair<ConnectionState, String> {
+            val code = error.httpCode
+            return when {
+                code in setOf(401, 403) -> {
+                    val msg = if (isSessionRecovery) {
+                        RECOVERY_AUTH_REVOKED_MESSAGE
+                    } else {
+                        error.message.ifBlank { RECOVERY_AUTH_REVOKED_MESSAGE }
+                    }
+                    ConnectionState.AUTH_EXPIRED to msg
+                }
+
+                code in setOf(404, 405, 410) && isSessionRecovery -> {
+                    ConnectionState.AUTH_EXPIRED to RECOVERY_VERSION_MISMATCH_MESSAGE
+                }
+
+                code == 0 -> {
+                    ConnectionState.OFFLINE to error.message.ifBlank { "暂时无法连接电脑端，等待网络恢复" }
+                }
+
+                currentState == ConnectionState.RECONNECTING -> {
+                    ConnectionState.OFFLINE to error.message.ifBlank { "电脑端暂时不可用，请稍后重试" }
+                }
+
+                currentState == ConnectionState.CONNECTING -> {
+                    val fallbackConn = when {
+                        code in setOf(404, 405, 410) -> ConnectionState.AUTH_EXPIRED
+                        code in 500..599 -> ConnectionState.OFFLINE
+                        else -> ConnectionState.UNPAIRED
+                    }
+                    fallbackConn to error.message
+                }
+
+                else -> currentState to error.message
+            }
+        }
     }
 
     override suspend fun listPairedDevices(): GatewayResult<List<PairedDeviceInfo>> {
@@ -635,18 +687,19 @@ class AuthRepositoryImpl internal constructor(
         deviceName: String,
         v1FallbackPairingToken: String?,
         fallbackUrls: List<String>? = null,
+        isSessionRecovery: Boolean = false,
     ): GatewayResult<AuthSessionData> {
         return when (result) {
             is GatewayResult.Error -> {
-                val nextConn = when {
-                    result.httpCode == 401 -> ConnectionState.AUTH_EXPIRED
-                    result.httpCode == 0 -> ConnectionState.OFFLINE
-                    else -> _authState.value.connectionState
-                }
+                val (nextConn, nextMessage) = resolveAuthErrorTransition(
+                    currentState = _authState.value.connectionState,
+                    error = result,
+                    isSessionRecovery = isSessionRecovery,
+                )
                 _authState.value = _authState.value.copy(
                     connectionState = nextConn,
                     baseUrl = baseUrl,
-                    statusMessage = result.message,
+                    statusMessage = nextMessage,
                 )
                 result
             }

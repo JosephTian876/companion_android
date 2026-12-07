@@ -391,7 +391,8 @@ class V140OssSurpassTest {
             randomSource = { 1.0 },
         )
         try {
-            socket.start("http://127.0.0.1:1") { null }
+            // Suspend token lookup briefly so onNetworkRestored() retry-reset assertion doesn't race with immediate null-token reschedule
+            socket.start("http://127.0.0.1:1") { kotlinx.coroutines.delay(500L); null }
             socket.scheduleReconnectForTest()
             assertTrue("Socket should be waiting on jittered backoff timer", socket.isWaitingForBackoff())
             assertTrue("Scheduled backoff should be >= 1500ms", socket.lastBackoffDelayMs() >= 1_500L)

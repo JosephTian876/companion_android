@@ -531,7 +531,11 @@ fun SettingsScreen(
                     Text(
                         text = connLabel,
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.accentPrimary,
+                        color = if (state.authState.connectionState == ConnectionState.AUTH_EXPIRED) {
+                            colors.coralAlert
+                        } else {
+                            colors.accentPrimary
+                        },
                     )
                     if (state.authState.baseUrl.isNotBlank()) {
                         Text(
@@ -539,6 +543,27 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.textSecondary,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val detailMessage = state.authState.statusMessage.trim()
+                    val showAuthDetail = detailMessage.isNotBlank() &&
+                        detailMessage != connLabel &&
+                        state.authState.connectionState in setOf(
+                            ConnectionState.AUTH_EXPIRED,
+                            ConnectionState.KEYSTORE_RETRY,
+                            ConnectionState.OFFLINE,
+                        )
+                    if (showAuthDetail) {
+                        Text(
+                            text = detailMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.authState.connectionState == ConnectionState.AUTH_EXPIRED) {
+                                colors.coralAlert
+                            } else {
+                                colors.textSecondary
+                            },
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

@@ -1105,4 +1105,120 @@ class V100Beta3FlagshipSuiteTest {
         )
         assertEquals(com.companion.space.core.model.LifeSignalCategory.NAVIGATION, navFromCategory)
     }
+
+    // -------------------------------------------------------------------------
+    // 11. Auth Recovery State Machine: 403 / 404 / 405 / 503 Never Hang in RECONNECTING
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun refreshOrRecoverSession_exitsReconnectingToAuthExpiredOn403_404_405_andOfflineOn503() = runBlocking {
+        // Pure state-machine transition contract
+        for (code in listOf(401, 403, 404, 405, 410)) {
+            val (nextState, message) = AuthRepositoryImpl.resolveAuthErrorTransition(
+                currentState = com.companion.space.core.model.ConnectionState.RECONNECTING,
+                error = GatewayResult.Error("http $code", httpCode = code),
+                isSessionRecovery = true,
+            )
+            assertEquals("HTTP $code during recovery MUST exit RECONNECTING -> AUTH_EXPIRED", com.companion.space.core.model.ConnectionState.AUTH_EXPIRED, nextState)
+            assertTrue("HTTP $code recovery message must guide user to re-pair", message.contains("重新扫码配对"))
+        }
+        val (offlineState, _) = AuthRepositoryImpl.resolveAuthErrorTransition(
+            currentState = com.companion.space.core.model.ConnectionState.RECONNECTING,
+            error = GatewayResult.Error("service restarting", httpCode = 503),
+            isSessionRecovery = true,
+        )
+        assertEquals(com.companion.space.core.model.ConnectionState.OFFLINE, offlineState)
+
+        // End-to-end MockWebServer verification for QR-paired client (refreshToken present, pairingToken = null)
+        // encountering 403, 404 (V1 downgrade missing /auth/refresh), 405, and 503.
+        val statusCodes = listOf(403, 404, 405, 503)
+        var currentCode = 404
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse()
+                    .setResponseCode(currentCode)
+                    .setBody("""{"ok":false,"message":"http $currentCode"}""")
+            }
+        }
+        server.start()
+        val tempDir = Files.createTempDirectory("beta3_auth_fsm_").toFile()
+        val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val okHttp = OkHttpClient.Builder().readTimeout(3, TimeUnit.SECONDS).build()
+        try {
+            val baseUrl = server.url("").toString().trimEnd('/')
+            val store = PrivacySettingsStore(
+                PreferenceDataStoreFactory.create(scope = dsScope) { File(tempDir, "fsm.preferences_pb") },
+            )
+            store.update { it.copy(gatewayBaseUrl = baseUrl, gatewayFallbackUrls = emptyList()) }
+
+            val vault = ResilientTokenVault(
+                cryptoBackend = object : VaultCryptoBackend {
+                    override fun encrypt(plaintext: ByteArray): ByteArray = plaintext.copyOf()
+                    override fun decrypt(ciphertext: ByteArray): ByteArray = ciphertext.copyOf()
+                },
+                storageBackend = object : VaultStorageBackend {
+                    private val map = mutableMapOf<String, String>()
+                    override fun readString(key: String): String? = map[key]
+                    override fun writeString(key: String, value: String) { map[key] = value }
+                    override fun remove(key: String) { map.remove(key) }
+                    override fun clear() { map.clear() }
+                },
+                ioDispatcher = Dispatchers.IO,
+                retryDelaysMs = listOf(0L),
+            )
+            vault.saveTokens(
+                VaultTokens(
+                    sessionToken = "stale_qr_session",
+                    refreshToken = "qr_refresh_token_only",
+                    pairingToken = null,
+                    deviceId = "dev_qr_1",
+                ),
+            )
+            val capCache = ServerCapabilityCache()
+            val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO, capCache)
+            val authRepo = AuthRepositoryImpl(
+                privacySettingsStore = store,
+                tokenVault = vault,
+                apiClient = apiClient,
+                hostValidator = IoHostValidator(),
+                lanMdnsDiscovery = mockk<LanMdnsDiscovery>(relaxed = true),
+                serverCapabilityCache = capCache,
+            )
+
+            for (code in statusCodes) {
+                currentCode = code
+                val res = authRepo.refreshOrRecoverSession()
+                assertTrue("Expected GatewayResult.Error for HTTP $code", res is GatewayResult.Error)
+                val stateAfter = authRepo.authState.value
+                assertNotEquals(
+                    "Auth state MUST NEVER remain stuck in RECONNECTING after HTTP $code!",
+                    com.companion.space.core.model.ConnectionState.RECONNECTING,
+                    stateAfter.connectionState,
+                )
+                if (code in setOf(403, 404, 405)) {
+                    assertEquals(
+                        "HTTP $code without pairingToken MUST transition to AUTH_EXPIRED",
+                        com.companion.space.core.model.ConnectionState.AUTH_EXPIRED,
+                        stateAfter.connectionState,
+                    )
+                    assertTrue(
+                        "Expected clear re-pair hint for HTTP $code (actual='${stateAfter.statusMessage}')",
+                        stateAfter.statusMessage.contains("重新扫码配对"),
+                    )
+                } else {
+                    assertEquals(
+                        "HTTP 503 MUST transition cleanly to OFFLINE",
+                        com.companion.space.core.model.ConnectionState.OFFLINE,
+                        stateAfter.connectionState,
+                    )
+                }
+            }
+        } finally {
+            okHttp.dispatcher.executorService.shutdownNow()
+            dsScope.cancel()
+            server.shutdown()
+            tempDir.deleteRecursively()
+        }
+    }
 }

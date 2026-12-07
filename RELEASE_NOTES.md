@@ -8,6 +8,7 @@
 
 #### 1. 稳定性、鉴权自愈与架构清障
 - **WebView 401 滑动窗口自愈 & WS `1006` 续签桥**：`RetainedMapWebViewHost` 401 恢复计数器升级为 60 秒滑动窗口熔断，在页面就绪（`markMapReadyFromJs`）、`forceReload = true` 及静默续签成功后立即归零，彻底杜绝多天常驻后永久 401 锁死；新增 JS 桥 `onAuthExpired()` 配合地图前端 WS `1006` 探测自动无感续签，连续 10 次会话轮换 100% 自愈。
+- **会话恢复 `403/404/405` 状态机防假死**：修复 `AuthRepositoryImpl` 在 `/auth/refresh` 遇到 `403`/`404`/`405`（如电脑端撤销配对或网关版本不支持续签）时停留在「网络切换重连中…」的假死问题，现立即切换至「登录已过期，请重新配对」并在设置连接卡展示清晰原因。
 - **地图页生命周期与闭包修复**：`MapStageScreen` 修复 `DisposableEffect` 过时定位权限闭包，并在 `onDispose` 完整解绑 Activity 级 `RetainedMapWebViewHost` 回调，彻底杜绝 ViewModel 与 launcher 泄漏；同步补齐 `GamesViewModel.onCleared()` 协程域释放与 `GoldenNavIsland` 单一真相源路由守卫。
 - **服务端与 OS 权威元数据消费（全面清理端侧猜词表）**：
   - 游戏目录与结算：全面拆除 `GameCatalogMetadataResolver` 客户端子串词表与 `GameRoomBridge` 中文胜负文案抓取，直接消费服务端权威 `category`/`icon` 与结构化 `outcome`（`win`/`loss`/`draw`），彻底消除 `"go"` 误判 `bingo`/`sushi_go`/`dragon_*`/`gold_*` 等分类错位；
