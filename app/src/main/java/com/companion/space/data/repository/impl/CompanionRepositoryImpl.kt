@@ -262,9 +262,21 @@ class CompanionRepositoryImpl @Inject constructor(
                     val baseUrl = authRepository.getGatewayBaseUrl()
                     when (event) {
                         is CompanionPushEvent.PresenceUpdate -> {
+                            if (baseUrl.isNotBlank() && !serverCapabilityCache.get(baseUrl).statusProbed) {
+                                serverCapabilityCache.markMapAvailability(baseUrl, event.presence.mapAvailable)
+                            }
+                            val mapEnabledNow = baseUrl.isNotBlank() && mapFeatureGate.currentEffectiveMapEnabled(baseUrl)
+                            val serverCaps = if (baseUrl.isNotBlank()) serverCapabilityCache.get(baseUrl) else null
+                            val serverHasMap = when {
+                                serverCaps != null && serverCaps.statusProbed -> serverCaps.mapAvailable
+                                else -> event.presence.mapAvailable
+                            }
+                            val effectiveMapAvailable = mapEnabledNow && serverHasMap
                             val resolved = normalizePresence(baseUrl, event.presence)
+                                .copy(mapAvailable = effectiveMapAvailable)
                             _presence.value = resolved
                             WidgetStateStore.updateFromPresence(context, resolved)
+                            WidgetStateStore.updateMapEnabled(context, effectiveMapAvailable)
                         }
                         is CompanionPushEvent.HandoffOfferReceived -> {
                             _handoffOffer.value = event.offer
@@ -616,7 +628,7 @@ class CompanionRepositoryImpl @Inject constructor(
         if (result.isEmpty() && httpCode != 401) {
             val encodedTok = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
             val secureFlag = if (baseUrl.startsWith("https://", ignoreCase = true)) "; Secure" else ""
-            result += "$baseUrl/map/" to "companion_map_token=$encodedTok; Path=/map; SameSite=Lax$secureFlag"
+            result += "$baseUrl/map/" to "mc_map_sid=$encodedTok; Path=/map; SameSite=Lax$secureFlag"
         }
         result
     }

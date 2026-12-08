@@ -172,19 +172,79 @@ object CoordinateSystemDetector {
     fun formatSixDecimals(value: Double): String =
         String.format(Locale.US, "%.6f", roundSixDecimals(value))
 
+    // Mainland China + Hainan boundary polygons (lat, lng) with HK/Macau exclusions,
+    // mirroring map_companion/core/coord_transform.py so Hong Kong, Macau,
+    // Taiwan, Seoul, Kyushu/Osaka, and Northern Vietnam are never falsely shifted.
+    private val CHINA_MAINLAND_POLYGON: Array<DoubleArray> = arrayOf(
+        doubleArrayOf(53.55, 121.50), doubleArrayOf(53.20, 125.00), doubleArrayOf(50.25, 127.50), doubleArrayOf(49.40, 129.60),
+        doubleArrayOf(48.40, 134.80), doubleArrayOf(45.00, 133.50), doubleArrayOf(42.45, 130.65), doubleArrayOf(41.40, 128.20),
+        doubleArrayOf(40.00, 124.40), doubleArrayOf(39.65, 123.50), doubleArrayOf(38.70, 121.20), doubleArrayOf(39.90, 121.60),
+        doubleArrayOf(40.80, 121.10), doubleArrayOf(39.90, 119.60), doubleArrayOf(38.90, 117.80), doubleArrayOf(37.50, 118.90),
+        doubleArrayOf(37.45, 122.70), doubleArrayOf(36.85, 122.55), doubleArrayOf(35.95, 120.50), doubleArrayOf(34.60, 119.50),
+        doubleArrayOf(32.00, 121.95), doubleArrayOf(31.30, 122.05), doubleArrayOf(30.70, 122.40), doubleArrayOf(28.00, 121.60),
+        doubleArrayOf(26.50, 120.20), doubleArrayOf(25.30, 119.80), doubleArrayOf(24.35, 118.40), doubleArrayOf(23.40, 117.30),
+        doubleArrayOf(22.65, 115.20), doubleArrayOf(22.48, 114.60), doubleArrayOf(22.52, 114.22), doubleArrayOf(22.48, 113.90),
+        doubleArrayOf(22.15, 113.52), doubleArrayOf(21.60, 112.60), doubleArrayOf(21.10, 110.60), doubleArrayOf(20.20, 109.90),
+        doubleArrayOf(21.45, 109.20), doubleArrayOf(21.55, 108.05), doubleArrayOf(22.05, 106.70), doubleArrayOf(22.90, 105.00),
+        doubleArrayOf(22.40, 103.50), doubleArrayOf(21.15, 101.40), doubleArrayOf(21.70, 99.60), doubleArrayOf(24.00, 97.80),
+        doubleArrayOf(27.80, 98.20), doubleArrayOf(28.30, 96.60), doubleArrayOf(27.80, 92.20), doubleArrayOf(27.30, 88.80),
+        doubleArrayOf(28.00, 85.80), doubleArrayOf(30.20, 81.20), doubleArrayOf(32.50, 78.80), doubleArrayOf(35.50, 76.20),
+        doubleArrayOf(37.10, 74.90), doubleArrayOf(39.50, 73.60), doubleArrayOf(41.30, 78.20), doubleArrayOf(45.20, 80.10),
+        doubleArrayOf(47.20, 82.80), doubleArrayOf(49.15, 87.30), doubleArrayOf(46.50, 90.80), doubleArrayOf(44.30, 95.30),
+        doubleArrayOf(42.50, 101.00), doubleArrayOf(41.60, 106.00), doubleArrayOf(43.50, 111.80), doubleArrayOf(44.80, 116.00),
+        doubleArrayOf(47.50, 119.50), doubleArrayOf(49.80, 116.80), doubleArrayOf(50.10, 119.30),
+    )
+
+    private val HAINAN_POLYGON: Array<DoubleArray> = arrayOf(
+        doubleArrayOf(20.15, 110.05), doubleArrayOf(20.05, 111.05), doubleArrayOf(19.00, 110.75), doubleArrayOf(18.10, 109.60),
+        doubleArrayOf(18.40, 108.65), doubleArrayOf(19.45, 108.60), doubleArrayOf(19.95, 109.30),
+    )
+
+    private val HK_EXCLUSION: Array<DoubleArray> = arrayOf(
+        doubleArrayOf(22.51, 113.83), doubleArrayOf(22.51, 114.44), doubleArrayOf(22.15, 114.44), doubleArrayOf(22.15, 113.83),
+    )
+
+    private val MACAU_EXCLUSION: Array<DoubleArray> = arrayOf(
+        doubleArrayOf(22.22, 113.52), doubleArrayOf(22.22, 113.60), doubleArrayOf(22.10, 113.60), doubleArrayOf(22.10, 113.52),
+    )
+
+    private fun pointInPolygon(lat: Double, lng: Double, polygon: Array<DoubleArray>): Boolean {
+        var inside = false
+        val n = polygon.size
+        var j = n - 1
+        for (i in 0 until n) {
+            val yi = polygon[i][0]
+            val xi = polygon[i][1]
+            val yj = polygon[j][0]
+            val xj = polygon[j][1]
+            val crossesLat = (yi > lat) != (yj > lat)
+            if (crossesLat) {
+                val denom = if (yj != yi) (yj - yi) else 1e-12
+                if (lng < (xj - xi) * (lat - yi) / denom + xi) {
+                    inside = !inside
+                }
+            }
+            j = i
+        }
+        return inside
+    }
+
     /**
-     * Heuristic bounding check for Mainland China where vendor network location providers (NLP)
-     * typically return GCJ-02 coordinates. Excludes Taiwan island box.
+     * Precise Mainland China + Hainan polygon check for GCJ-02 applicability.
+     * Accurately excludes Hong Kong, Macau, Taiwan, Korea (Seoul), Japan (Kyushu/Osaka),
+     * and Southeast Asia so cross-border coordinates are never falsely shifted by ~500m.
      */
     fun isInChinaMainland(latitude: Double, longitude: Double): Boolean {
-        if (latitude !in 18.16..53.56 || longitude !in 73.66..135.05) {
+        if (latitude !in 18.0..53.6 || longitude !in 73.5..135.1) {
             return false
         }
-        // Exclude Taiwan (uses WGS-84)
-        if (latitude in 21.85..25.35 && longitude in 119.95..122.10) {
+        if (pointInPolygon(latitude, longitude, HK_EXCLUSION) ||
+            pointInPolygon(latitude, longitude, MACAU_EXCLUSION)
+        ) {
             return false
         }
-        return true
+        return pointInPolygon(latitude, longitude, CHINA_MAINLAND_POLYGON) ||
+            pointInPolygon(latitude, longitude, HAINAN_POLYGON)
     }
 
     fun isChinaVendorNlpDevice(manufacturer: String = safeManufacturer()): Boolean {

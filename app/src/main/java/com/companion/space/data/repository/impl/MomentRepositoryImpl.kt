@@ -14,6 +14,7 @@ import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.MomentRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -69,11 +70,11 @@ class MomentRepositoryImpl private constructor(
             ?: return GatewayResult.Error("尚未登录网关", httpCode = 401)
 
         val mapEnabled = mapFeatureGate?.currentEffectiveMapEnabled(baseUrl) ?: false
-        val effectiveRequest = if (!mapEnabled && request.pinToMap) {
-            request.copy(pinToMap = false)
-        } else {
-            request
-        }
+        val idempotencyKey = request.idempotencyKey?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val effectiveRequest = request.copy(
+            pinToMap = if (!mapEnabled && request.pinToMap) false else request.pinToMap,
+            idempotencyKey = idempotencyKey,
+        )
 
         var result = apiClient.uploadMoment(baseUrl, token, effectiveRequest)
         if (result is GatewayResult.Error && result.httpCode == 401) {

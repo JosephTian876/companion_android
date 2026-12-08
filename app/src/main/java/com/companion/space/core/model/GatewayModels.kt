@@ -39,9 +39,14 @@ data class GatewayHealthData(
     @SerialName("execution_path") val executionPath: String = "",
     @SerialName("gateway_version") val gatewayVersion: String = "",
     val features: GatewayFeaturesV2 = GatewayFeaturesV2(),
+    val capabilities: GatewayCapabilities = GatewayCapabilities(),
 ) {
     val isV2: Boolean
-        get() = apiVersion.startsWith("2.") || features.presence || features.refreshToken
+        get() = apiVersion.startsWith("2.") ||
+            features.presence ||
+            features.refreshToken ||
+            capabilities.presence ||
+            capabilities.refreshToken
 }
 
 @Serializable
@@ -79,6 +84,7 @@ data class RefreshTokenRequest(
     @SerialName("refresh_token") val refreshToken: String,
     @SerialName("device_id") val deviceId: String = "",
     @SerialName("device_name") val deviceName: String = "",
+    @SerialName("retry_nonce") val retryNonce: String? = null,
 )
 
 @Serializable
@@ -91,6 +97,7 @@ data class AuthSessionData(
     @SerialName("user_id") val userId: String = "",
     @SerialName("api_version") val apiVersion: String = "1.0",
     @SerialName("role_name") val roleName: String? = null,
+    @SerialName("grace_retry") val graceRetry: Boolean = false,
 )
 
 data class ParsedQrPairingUri(
@@ -156,8 +163,10 @@ data class GatewayCapabilities(
     val games: Boolean = false,
     @Serializable(with = FlexibleCapabilityFlagSerializer::class)
     val map: Boolean = false,
+    @SerialName("map_proxy") val mapProxy: Boolean = false,
     val presence: Boolean = false,
     val moment: Boolean = false,
+    @SerialName("events_ws") val eventsWs: Boolean = false,
     @SerialName("life_signals") val lifeSignals: Boolean? = null,
     @SerialName("qr_pairing") val qrPairing: Boolean? = null,
     @SerialName("qr_redeem") val qrRedeem: Boolean? = null,
@@ -243,6 +252,7 @@ data class CompanionPresence(
     @SerialName("world_mode") val worldMode: String = "",
     @SerialName("world_name") val worldName: String = "",
     @SerialName("place_name") val placeName: String = "",
+    @SerialName("room_available") val roomAvailable: Boolean = false,
     @SerialName("updated_at") val updatedAt: Double = 0.0,
     val source: String = "fallback",
 ) {
@@ -264,10 +274,11 @@ data class CompanionWeather(
     @SerialName("adverse_level") val adverseLevel: Int? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GeoPoint(
-    val latitude: Double,
-    val longitude: Double,
+    @JsonNames("lat") val latitude: Double,
+    @JsonNames("lng") val longitude: Double,
 )
 
 @Serializable

@@ -40,6 +40,7 @@ import kotlinx.coroutines.sync.withLock
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -357,6 +358,9 @@ class AuthRepositoryImpl internal constructor(
                 val tokens = read.value
                 val deviceId = tokens.deviceId?.takeIf { it.isNotBlank() } ?: tokenVault.getOrCreateDeviceId()
                 val deviceName = resolveDeviceName()
+                // Single-use retry_nonce bound to this recovery attempt so a weak-network
+                // failover retry hits the server's 15s grace window instead of triggering RFC 6819 revocation.
+                val retryNonce = UUID.randomUUID().toString()
 
                 _authState.value = _authState.value.copy(
                     connectionState = ConnectionState.RECONNECTING,
@@ -372,6 +376,7 @@ class AuthRepositoryImpl internal constructor(
                                 refreshToken = tokens.refreshToken,
                                 deviceId = deviceId,
                                 deviceName = deviceName,
+                                retryNonce = retryNonce,
                             ),
                             fallbackPairingToken = tokens.pairingToken,
                         )

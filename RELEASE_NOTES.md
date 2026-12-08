@@ -1,5 +1,27 @@
 # 陪伴空间 (`com.companion.space`) 发布说明
 
+## v1.0.0-beta.4 (Build 10003) — 弱网无感续签 × 中国大陆精准多边形纠偏 × V2 实时状态与幂等动态对齐
+
+本版本为 `v1.0.0-beta.1 ~ beta.3` 的**同签名无损覆盖升级版**，全面对齐最新陪伴小屋移动网关 V2 契约与地理边界精度：
+
+### 核心升级一览
+
+#### 1. 弱网切路无感续签保护（一次性 `retry_nonce`）
+- **切网不误吊销整机**：在 `RefreshTokenRequest` 中新增一次性会话级 `retry_nonce` 并随 `device_id` 上送，Wi-Fi ↔ 移动网络切换触发故障转移重试时复用同一次尝试的 `retry_nonce`，精准命中服务端 15 秒单次消费安全宽限窗（严守 RFC 6819 令牌重放吊销语义），告别切网误弹「登录已过期」；下一次独立续签自动签发全新 UUID。
+
+#### 2. 中国大陆精准 67 顶点地理多边形纠偏
+- **终结跨境约 500m 误偏**：`CoordinateSystemDetector` 升级为与服务端高精度边界一致的 67 顶点中国大陆轮廓 + 海南轮廓及香港/澳门排除多边形（射线法判定），替代旧版粗略经纬度矩形；北京、上海、深圳、成都、哈尔滨、乌鲁木齐、海口、三亚等大陆及海南城市精准纠偏，香港、澳门、台北、首尔、日本九州/大阪及河内等周边地区保持原坐标零偏移。
+
+#### 3. V2 实时脉搏、桌面微件与幂等动态投递对齐
+- **坐标短键与能力协商**：`GeoPoint` 补充 `@JsonNames("lat")` / `@JsonNames("lng")` 短键兼容（向下兼容 `latitude` / `longitude`）；`ServerCapabilityCache.updateFromHealth()` 联合解析 `/health` 返回的 `capabilities` 与 `features` 字段，并支持 `room_available` 状态感知。
+- **实时状态推送与无地图优雅降级**：消费节流后的 `/events/ws` `presence_update` 实时推送，同步刷新首页脉搏与 3 款 Jetpack Glance 桌面微件的地图可用态（未安装地图扩展时优雅降级）；WebView 回退 Cookie 名称对齐规范 `mc_map_sid`。
+- **动态发布幂等去重**：`POST /moment` 在发送前自动签发 UUID `idempotency_key`，遭遇 `401` 令牌续签重试时沿用同一幂等键防止重复发布，并完整解析 `moment_id` / `delivered_to_chat` / `received_at` 回执。
+
+### 升级说明
+- 本版本延续与 `v1.0.0-beta.1 ~ beta.3` 相同的签名证书，直接安装 `companion_android-1.0.0-beta.4.apk` 即可无损覆盖升级，完整保留本地手记、纪念日与配对状态。
+
+---
+
 ## v1.0.0-beta.3 (Build 10002) — CI 全绿 × WebView 401 永久自愈 × 零重载竞速漫游 × 流式 `.cspace v2` 胶囊 × 双城天色微件
 
 本版本为 `v1.0.0-beta.1` / `v1.0.0-beta.2` 的同签名无损覆盖升级版，彻底修复全部 CI 迁移与长连单测隐患、消除 Activity 级 WebView 401 锁死与生命周期泄漏，并全面升级 **双端无感共处与零重载漫游、60fps 零瞬移绘本动效、流式分块加密 `.cspace v2` 时光胶囊、服务端与系统权威元数据消费**。

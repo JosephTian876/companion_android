@@ -119,18 +119,18 @@ class ServerCapabilityCache @Inject constructor() {
         val key = normalizeServerKey(serverUrl)
         if (key.isBlank()) return ServerCapabilities()
         val f = health.features
-        // F-02 / F-05: Do NOT blanket-disable moment / life-signals / travel purely because
-        // `api_version` starts with "1." (CEP v1 gateways expose /moment & extensions under v1.0).
-        // Respect explicit feature flags here and rely on runtime HTTP 404/405 caching for legacy servers.
+        val c = health.capabilities
+        // Parse BOTH `features` and `capabilities` exposed by `/health`
+        // without blanket-disabling routes purely on `api_version` prefix.
         return updateServer(key) { cur ->
             cur.copy(
-                mapAvailable = if (f.mapProxy) true else cur.mapAvailable,
-                lifeSignalsSupported = if (f.lifeSignals) true else cur.lifeSignalsSupported,
-                travelEventsSupported = if (f.travel || f.lifeSignals) true else cur.travelEventsSupported,
-                travelPlanSupported = if (f.travel || f.lifeSignals) true else cur.travelPlanSupported,
-                momentSupported = if (f.moment) true else cur.momentSupported,
-                qrPairingSupported = if (f.qrPairing || f.qrRedeem) true else cur.qrPairingSupported,
-                presenceSupported = if (f.presence) true else cur.presenceSupported,
+                mapAvailable = if (f.mapProxy || c.map || c.mapProxy) true else cur.mapAvailable,
+                lifeSignalsSupported = if (f.lifeSignals || c.lifeSignals == true) true else cur.lifeSignalsSupported,
+                travelEventsSupported = if (f.travel || f.lifeSignals || c.travel == true || c.lifeSignals == true) true else cur.travelEventsSupported,
+                travelPlanSupported = if (f.travel || f.lifeSignals || c.travel == true || c.lifeSignals == true) true else cur.travelPlanSupported,
+                momentSupported = if (f.moment || c.moment) true else cur.momentSupported,
+                qrPairingSupported = if (f.qrPairing || f.qrRedeem || c.qrPairing == true || c.qrRedeem == true) true else cur.qrPairingSupported,
+                presenceSupported = if (f.presence || c.presence) true else cur.presenceSupported,
             )
         }
     }
@@ -140,7 +140,7 @@ class ServerCapabilityCache @Inject constructor() {
         if (key.isBlank()) return ServerCapabilities()
         val caps = status.capabilities
         val feats = status.features
-        val mapAvail = status.map.available || caps.map || feats.mapProxy
+        val mapAvail = status.map.available || caps.map || caps.mapProxy || feats.mapProxy
         val enabledGames = status.games.games.filter { it.enabled && it.resolvedId.isNotBlank() }
         val gamesAvail = (status.games.ready || status.games.available) && enabledGames.isNotEmpty()
         val inferredProviders = buildSet {
@@ -157,7 +157,7 @@ class ServerCapabilityCache @Inject constructor() {
             }
         }
         val qrDeclared = caps.qrPairing ?: caps.qrRedeem
-        // F-02 / F-05: Respect explicit capabilities/features flags; NEVER blanket-disable
+        // Respect explicit capabilities/features flags; NEVER blanket-disable
         // `/moment`, `/device/life-signals`, or `/travel/*` merely because `api_version == "1.0"`.
         // Legacy servers without those routes automatically degrade on their first HTTP 404/405.
         return updateServer(key) { cur ->
