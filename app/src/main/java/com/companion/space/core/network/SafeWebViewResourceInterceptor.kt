@@ -55,7 +55,7 @@ object SafeWebViewProxyHelper {
 
     fun isCriticalAssetUrl(url: String, isForMainFrame: Boolean = false): Boolean {
         if (isForMainFrame) return true
-        val path = runCatching { URI(url).rawPath.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        val path = extractNormalizedPath(url)
         return path.endsWith(".css") ||
             path.endsWith(".js") ||
             path.endsWith(".mjs") ||
@@ -63,6 +63,80 @@ object SafeWebViewProxyHelper {
             path.endsWith(".htm") ||
             path == "/map" ||
             path == "/map/"
+    }
+
+    /**
+     * Returns `true` strictly for `/map/` main-frame HTML document requests (`/map`, `/map/`,
+     * `/map/index.html`, `/map/index.htm`). Versioned JS/CSS (`?v=...`), fonts, API JSON, and
+     * vector/raster tiles always return `false` so their caches remain hot.
+     */
+    fun isMapMainDocumentRequest(url: String, isForMainFrame: Boolean): Boolean {
+        if (!isForMainFrame) return false
+        val path = extractNormalizedPath(url)
+        return path == "/map" ||
+            path == "/map/" ||
+            (path.startsWith("/map/") && (path.endsWith(".html") || path.endsWith(".htm")))
+    }
+
+    /**
+     * Extra HTTP headers passed to `WebView.loadUrl(url, headers)` for `/map/` HTML entries so
+     * WebView revalidates with the server after a map frontend update instead of reusing stale HTML.
+     */
+    fun buildMainDocumentLoadHeaders(url: String): Map<String, String> =
+        if (isMapMainDocumentRequest(url, isForMainFrame = true)) {
+            mapOf("Cache-Control" to "no-cache")
+        } else {
+            emptyMap()
+        }
+
+    /**
+     * Returns `true` when [cacheControlHeader] declares the `immutable` directive (e.g.
+     * version-pinned `?v=4.2.0` JS/CSS), meaning conditional validator forwarding is unnecessary.
+     */
+    fun isImmutableCacheControl(cacheControlHeader: String?): Boolean {
+        val raw = cacheControlHeader?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        return raw.split(',').any { directive ->
+            directive.trim().equals("immutable", ignoreCase = true)
+        }
+    }
+
+    /**
+     * Copies conditional cache validator headers (`ETag`, `Last-Modified`, `Vary`) onto
+     * [targetHeaders] for non-error, non-`immutable` resources (including `/map/` main documents
+     * paired with `Cache-Control: no-cache, must-revalidate` and non-immutable static/tile assets).
+     * Never attaches validators to error (`>= 400`) or `bypassCache` responses.
+     */
+    fun appendConditionalCacheHeaders(
+        targetHeaders: MutableMap<String, String>,
+        isError: Boolean,
+        bypassCache: Boolean,
+        effectiveCacheControl: String?,
+        etag: String?,
+        lastModified: String?,
+        vary: String?,
+    ) {
+        if (isError || bypassCache) return
+        if (isImmutableCacheControl(effectiveCacheControl)) return
+        etag?.trim()?.takeIf { it.isNotEmpty() }?.let { targetHeaders["ETag"] = it }
+        lastModified?.trim()?.takeIf { it.isNotEmpty() }?.let { targetHeaders["Last-Modified"] = it }
+        vary?.trim()?.takeIf { it.isNotEmpty() }?.let { targetHeaders["Vary"] = it }
+    }
+
+    private fun extractNormalizedPath(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return ""
+        val uriPath = runCatching { URI(trimmed).rawPath }.getOrNull()
+        if (!uriPath.isNullOrEmpty()) return uriPath.lowercase(Locale.ROOT)
+        val withoutQuery = trimmed.substringBefore('?').substringBefore('#')
+        val schemeIdx = withoutQuery.indexOf("://")
+        val pathOnly = if (schemeIdx >= 0) {
+            val slashIdx = withoutQuery.indexOf('/', schemeIdx + 3)
+            if (slashIdx >= 0) withoutQuery.substring(slashIdx) else ""
+        } else {
+            withoutQuery
+        }
+        return pathOnly.lowercase(Locale.ROOT)
     }
 
     fun resolveMimeAndEncoding(url: String, contentTypeHeader: String?): ResolvedMimeType {
@@ -257,6 +331,10 @@ class SafeWebViewResourceInterceptor(
 
         val normalizedUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl(requestUrl)
         val critical = SafeWebViewProxyHelper.isCriticalAssetUrl(normalizedUrl, isForMainFrame)
+        val revalidateMainMapHtml = SafeWebViewProxyHelper.isMapMainDocumentRequest(
+            url = normalizedUrl,
+            isForMainFrame = isForMainFrame,
+        )
 
         val reqBuilder = Request.Builder()
             .url(normalizedUrl)
@@ -280,7 +358,10 @@ class SafeWebViewResourceInterceptor(
         val accept = requestHeaders.entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value
             ?.takeIf { it.isNotBlank() } ?: "*/*"
         reqBuilder.header("Accept", accept)
-        if (bypassCache) {
+        // Intentionally omit raw If-None-Match / If-Modified-Since on outbound OkHttp requests so
+        // shouldInterceptRequest never returns a bodyless 304 to WebView, while conditional
+        // response validators (ETag / Last-Modified / Vary) are still forwarded below.
+        if (bypassCache || revalidateMainMapHtml) {
             reqBuilder.header("Cache-Control", "no-cache")
         }
 
@@ -313,9 +394,28 @@ class SafeWebViewResourceInterceptor(
                     // NEVER allow WebView HTTP disk cache to cache broken 401/404/503 stylesheets!
                     responseHeaders["Cache-Control"] = "no-store, no-cache, must-revalidate"
                     responseHeaders["Pragma"] = "no-cache"
+                } else if (revalidateMainMapHtml) {
+                    // Prevent stale `/map/` HTML shell caching across server updates while keeping
+                    // versioned JS/CSS (`?v=...`) and vector/raster tile caches completely intact.
+                    responseHeaders["Cache-Control"] = "no-cache, must-revalidate"
+                    responseHeaders["Pragma"] = "no-cache"
                 } else {
                     response.header("Cache-Control")?.let { responseHeaders["Cache-Control"] = it }
                 }
+                val combinedVary = response.headers("Vary")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString(", ")
+                    .takeIf { it.isNotEmpty() }
+                SafeWebViewProxyHelper.appendConditionalCacheHeaders(
+                    targetHeaders = responseHeaders,
+                    isError = isError,
+                    bypassCache = bypassCache,
+                    effectiveCacheControl = responseHeaders["Cache-Control"],
+                    etag = response.header("ETag"),
+                    lastModified = response.header("Last-Modified"),
+                    vary = combinedVary,
+                )
                 InterceptedWebResource(
                     statusCode = statusCode,
                     reasonPhrase = reason,
