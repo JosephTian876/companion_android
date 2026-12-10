@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
@@ -58,6 +59,7 @@ class NowPlayingListenerService : NotificationListenerService() {
     private val callbackLock = Any()
     private val trackedControllers = mutableListOf<Pair<MediaController, MediaController.Callback>>()
     private val activeSessionsListenerRegistered = AtomicBoolean(false)
+    private val appLabelCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var optInEnabled: Boolean = false
@@ -299,10 +301,16 @@ class NowPlayingListenerService : NotificationListenerService() {
 
     private fun resolveInstalledAppLabel(packageName: String): String {
         if (packageName.isBlank()) return ""
-        return runCatching {
+        appLabelCache[packageName]?.let { return it }
+        val resolved = runCatching {
             val appInfo = packageManager.getApplicationInfo(packageName, 0)
             packageManager.getApplicationLabel(appInfo)?.toString()?.trim().orEmpty()
         }.getOrDefault("")
+        if (appLabelCache.size >= MAX_APP_LABEL_CACHE_SIZE) {
+            appLabelCache.clear()
+        }
+        appLabelCache[packageName] = resolved
+        return resolved
     }
 
     /**
@@ -310,7 +318,16 @@ class NowPlayingListenerService : NotificationListenerService() {
      * without ever inspecting notification text/content fields.
      */
     private fun extractMediaMetadataOnly(sbn: StatusBarNotification): NowPlayingInfo? {
-        val extras = sbn.notification?.extras ?: return null
+        val notification = sbn.notification ?: return null
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+        val category = notification.category
+        if (category != null && category != Notification.CATEGORY_TRANSPORT && category in NON_MEDIA_NOTIFICATION_CATEGORIES) {
+            return null
+        }
+        val extras = notification.extras ?: return null
+        if (category != Notification.CATEGORY_TRANSPORT && !extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
+            return null
+        }
         val token: MediaSession.Token = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
         } else {
@@ -323,6 +340,21 @@ class NowPlayingListenerService : NotificationListenerService() {
     }
 
     companion object {
+        private const val MAX_APP_LABEL_CACHE_SIZE = 256
+        private val NON_MEDIA_NOTIFICATION_CATEGORIES = setOf(
+            Notification.CATEGORY_MESSAGE,
+            Notification.CATEGORY_EMAIL,
+            Notification.CATEGORY_ALARM,
+            Notification.CATEGORY_PROGRESS,
+            Notification.CATEGORY_STATUS,
+            Notification.CATEGORY_SYSTEM,
+            Notification.CATEGORY_CALL,
+            Notification.CATEGORY_PROMO,
+            Notification.CATEGORY_SOCIAL,
+            Notification.CATEGORY_RECOMMENDATION,
+            Notification.CATEGORY_REMINDER,
+            Notification.CATEGORY_EVENT,
+        )
         private val _nowPlaying = MutableStateFlow<NowPlayingInfo?>(null)
         val nowPlaying: StateFlow<NowPlayingInfo?> = _nowPlaying.asStateFlow()
 

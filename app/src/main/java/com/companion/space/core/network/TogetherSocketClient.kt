@@ -45,7 +45,6 @@ import java.time.ZoneId
 import java.util.Base64
 import java.util.UUID
 import javax.inject.Inject
-import javax.inject.Singleton
 
 data class WatchMediaStatePayload(
     val paused: Boolean,
@@ -140,7 +139,6 @@ sealed interface TogetherSocketFrame {
  * - Outbound/inbound frames sanitize `<pc_tts>` / `<tts>` XML tags & server placeholders cleanly.
  * - ALL DNS validation & Base64 encoding/decoding runs strictly on `Dispatchers.IO`.
  */
-@Singleton
 class TogetherSocketClient @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val json: Json,
@@ -277,11 +275,12 @@ class TogetherSocketClient @Inject constructor(
         }
     }
 
-    suspend fun reconnect(): Result<Unit> {
+    suspend fun reconnect(sessionTokenOverride: String? = null): Result<Unit> {
         val roomUrl = lastRoomUrl ?: return Result.failure(IllegalStateException("尚未建立房间连接"))
+        val effectiveToken = sessionTokenOverride?.trim()?.takeIf { it.isNotEmpty() } ?: lastSessionToken
         return connect(
             roomUrl = roomUrl,
-            sessionToken = lastSessionToken,
+            sessionToken = effectiveToken,
             resumeToken = _resumeToken.value,
             nativeClientHeader = lastNativeClientHeader,
         )

@@ -193,10 +193,20 @@ class AdaptiveLocationEngine private constructor(
      * Enforces the Home/Work Wi-Fi anchor iron gate immediately when anchor state changes.
      */
     fun onWifiAnchorChanged(matchedAnchor: String?) {
-        if (isHomeOrWorkWifiAnchor(matchedAnchor)) {
-            stepWakeAccumulator.reset()
-            if (started.get()) {
-                applyPowerMode(LocationPowerMode.LOW_POWER_GEOFENCE)
+        synchronized(listenerLock) {
+            if (isHomeOrWorkWifiAnchor(matchedAnchor)) {
+                stepWakeAccumulator.reset()
+                if (started.get()) {
+                    applyPowerModeLocked(LocationPowerMode.LOW_POWER_GEOFENCE)
+                    // While anchored on Home/Work Wi-Fi, unregister continuous step detector to avoid indoor CPU wakes
+                    if (stepListenerRegistered) {
+                        runCatching { sensorManager?.unregisterListener(stepDetectorListener) }
+                        stepListenerRegistered = false
+                    }
+                }
+            } else if (started.get() && _powerMode.value == LocationPowerMode.LOW_POWER_GEOFENCE) {
+                // Left Home/Work Wi-Fi while in LOW_POWER_GEOFENCE -> re-arm batched step detector & significant motion
+                armMotionSensors()
             }
         }
     }
@@ -264,14 +274,36 @@ class AdaptiveLocationEngine private constructor(
         override fun onTrigger(event: TriggerEvent?) {
             val anchor = currentWifiAnchor()
             if (!shouldAllowMotionWake(matchedAnchor = anchor, stepsIn15s = 0, isSignificantMotionTrigger = true)) {
+                // TYPE_SIGNIFICANT_MOTION is a hardware one-shot trigger: re-arm after brief cooldown
+                // so future exits from Home/Work Wi-Fi are never left permanently unarmed!
+                scheduleSignificantMotionRearm()
                 return
             }
             stepWakeAccumulator.reset()
             _significantMotionEvents.tryEmit(System.currentTimeMillis())
             if (started.get() && _powerMode.value == LocationPowerMode.LOW_POWER_GEOFENCE) {
                 applyPowerMode(LocationPowerMode.BALANCED_MOTION)
+            } else if (started.get() && _powerMode.value == LocationPowerMode.LOW_POWER_GEOFENCE) {
+                scheduleSignificantMotionRearm()
             }
         }
+    }
+
+    private val significantMotionRearmRunnable = Runnable {
+        synchronized(listenerLock) {
+            if (started.get() && _powerMode.value == LocationPowerMode.LOW_POWER_GEOFENCE) {
+                val sm = sensorManager ?: return@synchronized
+                val sigMotion = sm.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
+                if (sigMotion != null) {
+                    runCatching { sm.requestTriggerSensor(significantMotionTrigger, sigMotion) }
+                }
+            }
+        }
+    }
+
+    private fun scheduleSignificantMotionRearm() {
+        mainHandler.removeCallbacks(significantMotionRearmRunnable)
+        mainHandler.postDelayed(significantMotionRearmRunnable, SIGNIFICANT_MOTION_REARM_DELAY_MS)
     }
 
     private val stepDetectorListener = object : SensorEventListener {
@@ -692,17 +724,31 @@ class AdaptiveLocationEngine private constructor(
         if (sigMotion != null) {
             runCatching { sm.requestTriggerSensor(significantMotionTrigger, sigMotion) }
         }
+        if (isAnchoredAtHomeOrWorkWifi()) {
+            // Skip TYPE_STEP_DETECTOR while anchored at Home/Work Wi-Fi (re-armed automatically on Wi-Fi exit)
+            if (stepListenerRegistered) {
+                runCatching { sm.unregisterListener(stepDetectorListener) }
+                stepListenerRegistered = false
+            }
+            return
+        }
         if (hasActivityRecognitionPermission()) {
             val stepDetector = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
             if (stepDetector != null && !stepListenerRegistered) {
                 stepListenerRegistered = runCatching {
-                    sm.registerListener(stepDetectorListener, stepDetector, SensorManager.SENSOR_DELAY_NORMAL)
+                    sm.registerListener(
+                        stepDetectorListener,
+                        stepDetector,
+                        SensorManager.SENSOR_DELAY_NORMAL,
+                        STEP_DETECTOR_BATCH_LATENCY_US,
+                    )
                 }.getOrDefault(false)
             }
         }
     }
 
     private fun disarmMotionSensors() {
+        mainHandler.removeCallbacks(significantMotionRearmRunnable)
         val sm = sensorManager ?: return
         val sigMotion = sm.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
         if (sigMotion != null) {
@@ -863,6 +909,8 @@ class AdaptiveLocationEngine private constructor(
         const val MAX_BURST_AGE_MS = 10_000L
         const val MAX_BURST_AGE_NANOS = MAX_BURST_AGE_MS * 1_000_000L
         internal const val GNSS_SNAPSHOT_MAX_AGE_MS = 30_000L
+        const val STEP_DETECTOR_BATCH_LATENCY_US = 5_000_000
+        const val SIGNIFICANT_MOTION_REARM_DELAY_MS = 5_000L
 
         const val GNSS_MIN_STRONG_SATS = 4
         const val GNSS_MIN_STRONG_SATS_CYCLING = 5

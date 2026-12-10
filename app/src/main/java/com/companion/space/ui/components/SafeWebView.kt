@@ -435,7 +435,7 @@ fun SafeWebView(
                                         method = request?.method ?: "GET",
                                         requestHeaders = request?.requestHeaders.orEmpty(),
                                         isForMainFrame = request?.isForMainFrame == true,
-                                        bypassCache = effectiveAttempt > 0,
+                                        bypassCache = effectiveAttempt > 0 && request?.isForMainFrame == true,
                                     ) ?: return null
                                     if (intercepted.isError && intercepted.isCriticalAsset) {
                                         criticalAssetFailed.set(true)

@@ -226,6 +226,15 @@ class HardwareStepCounterEngine @Inject constructor(
     @Volatile
     private var lastCachedAtMs: Long = 0L
 
+    @Volatile
+    private var lastPersistedRawCounter: Float = -1f
+
+    @Volatile
+    private var lastPersistedAtMs: Long = 0L
+
+    @Volatile
+    private var lastPersistedDateIso: String = ""
+
     private val continuousStepListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             val value = event?.values?.firstOrNull() ?: return
@@ -233,8 +242,22 @@ class HardwareStepCounterEngine @Inject constructor(
             val nowMs = System.currentTimeMillis()
             lastCachedRawCounter = value
             lastCachedAtMs = nowMs
-            scope.launch {
-                runCatching { recordRawSampleLocked(value, HealthStateStore.currentLocalDateIso(), nowMs) }
+            val todayIso = HealthStateStore.currentLocalDateIso()
+            if (shouldPersistContinuousSample(
+                    rawValue = value,
+                    todayDateIso = todayIso,
+                    nowMs = nowMs,
+                    lastPersistedRaw = lastPersistedRawCounter,
+                    lastPersistedDateIso = lastPersistedDateIso,
+                    lastPersistedAtMs = lastPersistedAtMs,
+                )
+            ) {
+                lastPersistedRawCounter = value
+                lastPersistedAtMs = nowMs
+                lastPersistedDateIso = todayIso
+                scope.launch {
+                    runCatching { recordRawSampleLocked(value, todayIso, nowMs) }
+                }
             }
         }
 
@@ -430,6 +453,9 @@ class HardwareStepCounterEngine @Inject constructor(
             startOfTodayMs = startOfTodayMs,
         )
         healthStateStore.saveStepLedger(updated)
+        lastPersistedRawCounter = rawSample
+        lastPersistedAtMs = nowMs
+        lastPersistedDateIso = todayDateIso
         updated
     }
 
@@ -501,7 +527,24 @@ class HardwareStepCounterEngine @Inject constructor(
     companion object {
         const val ACTION_STEP_MIDNIGHT_ROLLOVER = "com.companion.space.ACTION_STEP_MIDNIGHT_ROLLOVER"
         const val FIFO_BATCH_LATENCY_US = 60_000_000
+        const val PERSIST_MIN_INTERVAL_MS = 30_000L
+        const val PERSIST_MIN_STEP_DELTA = 20f
         private const val CACHED_FIFO_MAX_AGE_MS = 65_000L
         private const val MIDNIGHT_ALARM_REQUEST_CODE = 4202
+
+        internal fun shouldPersistContinuousSample(
+            rawValue: Float,
+            todayDateIso: String,
+            nowMs: Long,
+            lastPersistedRaw: Float,
+            lastPersistedDateIso: String,
+            lastPersistedAtMs: Long,
+        ): Boolean {
+            if (lastPersistedRaw < 0f || lastPersistedDateIso != todayDateIso) return true
+            if (rawValue < lastPersistedRaw) return true
+            if ((rawValue - lastPersistedRaw) >= PERSIST_MIN_STEP_DELTA) return true
+            if ((nowMs - lastPersistedAtMs) >= PERSIST_MIN_INTERVAL_MS) return true
+            return false
+        }
     }
 }

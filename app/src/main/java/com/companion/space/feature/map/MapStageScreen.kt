@@ -379,7 +379,9 @@ fun MapStageScreen(
                     }
                 }
             },
-            webResourceInterceptor = viewModel.webResourceInterceptor,
+            // Let Chromium stream /map/* JS, 3D .glb models, and map tiles natively via HTTP/2 &
+            // disk cache using the flushed HttpOnly mc_map_sid cookie (zero JVM heap OOM buffering).
+            webResourceInterceptor = null,
             onRecoverAuthOnIo = viewModel::recoverMapAuthOn401,
         )
         onDispose {

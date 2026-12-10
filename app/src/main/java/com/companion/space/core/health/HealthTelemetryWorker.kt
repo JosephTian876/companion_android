@@ -37,7 +37,7 @@ class HealthTelemetryWorker @AssistedInject constructor(
             cancelPeriodicSync(applicationContext)
             return Result.success()
         }
-        runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
+        runCatching { healthTelemetryRepository.syncHealthIfEnabled(isBackground = true) }
         return Result.success()
     }
 

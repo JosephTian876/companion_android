@@ -183,8 +183,10 @@ object CoordinateSystemDetector {
         doubleArrayOf(37.45, 122.70), doubleArrayOf(36.85, 122.55), doubleArrayOf(35.95, 120.50), doubleArrayOf(34.60, 119.50),
         doubleArrayOf(32.00, 121.95), doubleArrayOf(31.30, 122.05), doubleArrayOf(30.70, 122.40), doubleArrayOf(28.00, 121.60),
         doubleArrayOf(26.50, 120.20), doubleArrayOf(25.30, 119.80), doubleArrayOf(24.35, 118.40), doubleArrayOf(23.40, 117.30),
-        doubleArrayOf(22.65, 115.20), doubleArrayOf(22.48, 114.60), doubleArrayOf(22.52, 114.22), doubleArrayOf(22.48, 113.90),
-        doubleArrayOf(22.15, 113.52), doubleArrayOf(21.60, 112.60), doubleArrayOf(21.10, 110.60), doubleArrayOf(20.20, 109.90),
+        doubleArrayOf(22.65, 115.20), doubleArrayOf(22.46, 114.60), doubleArrayOf(22.14, 114.46),
+        doubleArrayOf(22.14, 113.82), doubleArrayOf(22.10, 113.60), doubleArrayOf(22.09, 113.50),
+        doubleArrayOf(21.60, 112.60), doubleArrayOf(21.10, 110.60),
+        doubleArrayOf(20.20, 109.90),
         doubleArrayOf(21.45, 109.20), doubleArrayOf(21.55, 108.05), doubleArrayOf(22.05, 106.70), doubleArrayOf(22.90, 105.00),
         doubleArrayOf(22.40, 103.50), doubleArrayOf(21.15, 101.40), doubleArrayOf(21.70, 99.60), doubleArrayOf(24.00, 97.80),
         doubleArrayOf(27.80, 98.20), doubleArrayOf(28.30, 96.60), doubleArrayOf(27.80, 92.20), doubleArrayOf(27.30, 88.80),
@@ -200,12 +202,39 @@ object CoordinateSystemDetector {
         doubleArrayOf(18.40, 108.65), doubleArrayOf(19.45, 108.60), doubleArrayOf(19.95, 109.30),
     )
 
+    // Precise Hong Kong SAR polygon tracing Deep Bay (Shenzhen Bay) -> Shenzhen River -> Mirs Bay
+    // so Shenzhen Shekou (22.485, 113.918), Chiwan (22.475, 113.895), Shenzhen Bay (22.498, 113.945),
+    // Futian/Luohu, and Dapeng peninsula stay inside Mainland China GCJ-02 while all of Hong Kong
+    // (Island, Kowloon, New Territories, Lantau/Airport) remains cleanly excluded!
     private val HK_EXCLUSION: Array<DoubleArray> = arrayOf(
-        doubleArrayOf(22.51, 113.83), doubleArrayOf(22.51, 114.44), doubleArrayOf(22.15, 114.44), doubleArrayOf(22.15, 113.83),
+        doubleArrayOf(22.445, 113.860),
+        doubleArrayOf(22.468, 113.925),
+        doubleArrayOf(22.488, 113.968),
+        doubleArrayOf(22.502, 114.008),
+        doubleArrayOf(22.515, 114.068),
+        doubleArrayOf(22.528, 114.115),
+        doubleArrayOf(22.548, 114.155),
+        doubleArrayOf(22.550, 114.225),
+        doubleArrayOf(22.536, 114.252),
+        doubleArrayOf(22.488, 114.345),
+        doubleArrayOf(22.460, 114.448),
+        doubleArrayOf(22.150, 114.448),
+        doubleArrayOf(22.150, 113.830),
+        doubleArrayOf(22.385, 113.830),
     )
 
+    // Precise Macau SAR polygon (Peninsula + Taipa + Coloane) tracing Barrier Gate & Shizimen Waterway
+    // so Zhuhai Gongbei (22.219, 113.550) and Hengqin Island (22.145, 113.530) stay inside Mainland GCJ-02!
     private val MACAU_EXCLUSION: Array<DoubleArray> = arrayOf(
-        doubleArrayOf(22.22, 113.52), doubleArrayOf(22.22, 113.60), doubleArrayOf(22.10, 113.60), doubleArrayOf(22.10, 113.52),
+        doubleArrayOf(22.216, 113.542),
+        doubleArrayOf(22.216, 113.568),
+        doubleArrayOf(22.186, 113.588),
+        doubleArrayOf(22.158, 113.600),
+        doubleArrayOf(22.110, 113.598),
+        doubleArrayOf(22.108, 113.550),
+        doubleArrayOf(22.148, 113.548),
+        doubleArrayOf(22.182, 113.542),
+        doubleArrayOf(22.198, 113.535),
     )
 
     private fun pointInPolygon(lat: Double, lng: Double, polygon: Array<DoubleArray>): Boolean {

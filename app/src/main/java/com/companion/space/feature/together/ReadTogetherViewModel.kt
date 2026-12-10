@@ -440,7 +440,8 @@ class ReadTogetherViewModel @Inject constructor(
             }
             if (!wsSessionActive || togetherSocketClient.isConnected.value) return@launch
             internal.update { it.copy(reconnectingInSeconds = 0) }
-            val res = togetherSocketClient.reconnect()
+            val freshToken = authRepository.getActiveSessionToken()
+            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
             if (res.isFailure && wsSessionActive) {
                 wsReconnectJob = null
                 scheduleReconnectCountdown()
@@ -454,7 +455,8 @@ class ReadTogetherViewModel @Inject constructor(
         wsReconnectJob = null
         viewModelScope.launch {
             internal.update { it.copy(reconnectingInSeconds = null) }
-            val res = togetherSocketClient.reconnect()
+            val freshToken = authRepository.getActiveSessionToken()
+            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
             if (res.isFailure) {
                 connectNovelRoom()
             }

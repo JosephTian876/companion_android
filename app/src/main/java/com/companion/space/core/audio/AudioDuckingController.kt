@@ -14,6 +14,7 @@ import com.companion.space.core.network.TogetherTextSanitizer
 import com.companion.space.core.network.WatchMediaStatePayload
 import com.companion.space.core.security.ResilientTokenVault
 import com.companion.space.core.security.VaultReadResult
+import com.companion.space.data.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,13 +44,33 @@ import javax.inject.Singleton
  *   - When ON, smoothly ducks ExoPlayer volume to 30% (`0.3f`) during TTS speech and restores to `1.0f`.
  */
 @Singleton
-class AudioDuckingController @Inject constructor(
-    @ApplicationContext private val context: Context,
+class AudioDuckingController private constructor(
+    private val context: Context,
     private val togetherSocketClient: TogetherSocketClient,
     private val tokenVault: ResilientTokenVault,
     private val localTtsPlayer: LocalTtsFallbackPlayer,
     private val privacySettingsStore: PrivacySettingsStore,
+    private val authRepository: AuthRepository?,
+    @Suppress("UNUSED_PARAMETER") internalMarker: Boolean,
 ) : WatchDuckingSessionController {
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        togetherSocketClient: TogetherSocketClient,
+        tokenVault: ResilientTokenVault,
+        localTtsPlayer: LocalTtsFallbackPlayer,
+        privacySettingsStore: PrivacySettingsStore,
+        authRepository: AuthRepository,
+    ) : this(context, togetherSocketClient, tokenVault, localTtsPlayer, privacySettingsStore, authRepository, true)
+
+    constructor(
+        context: Context,
+        togetherSocketClient: TogetherSocketClient,
+        tokenVault: ResilientTokenVault,
+        localTtsPlayer: LocalTtsFallbackPlayer,
+        privacySettingsStore: PrivacySettingsStore,
+    ) : this(context, togetherSocketClient, tokenVault, localTtsPlayer, privacySettingsStore, null, false)
 
     private val audioManager: AudioManager? =
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -115,10 +136,7 @@ class AudioDuckingController @Inject constructor(
         disconnect()
         activeWatchSession = true
         reconnectAttempt = 0
-        val token = when (val res = tokenVault.readTokens()) {
-            is VaultReadResult.Success -> res.value.sessionToken
-            else -> null
-        }
+        val token = resolveFreshSessionToken()
 
         val result = togetherSocketClient.connect(
             roomUrl = roomUrl,
@@ -336,7 +354,8 @@ class AudioDuckingController @Inject constructor(
         reconnectJob?.cancel()
         reconnectJob = null
         _reconnectingInSeconds.value = null
-        val res = togetherSocketClient.reconnect()
+        val freshToken = resolveFreshSessionToken()
+        val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
         if (res.isFailure && activeWatchSession) {
             scheduleReconnectCountdown()
         }
@@ -370,11 +389,24 @@ class AudioDuckingController @Inject constructor(
             }
             if (!activeWatchSession || togetherSocketClient.isConnected.value) return@launch
             _reconnectingInSeconds.value = 0
-            val res = togetherSocketClient.reconnect()
+            val freshToken = resolveFreshSessionToken()
+            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
             if (res.isFailure && activeWatchSession) {
                 reconnectJob = null
                 scheduleReconnectCountdown()
             }
+        }
+    }
+
+    private suspend fun resolveFreshSessionToken(): String? {
+        runCatching { authRepository?.getActiveSessionToken() }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { return it }
+        return when (val res = tokenVault.readTokens()) {
+            is VaultReadResult.Success -> res.value.sessionToken?.trim()?.takeIf { it.isNotEmpty() }
+            else -> null
         }
     }
 

@@ -8,6 +8,8 @@ import com.companion.space.ui.components.WebOrigin
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URI
 import java.util.Locale
 
@@ -53,6 +55,29 @@ object SafeWebViewProxyHelper {
         uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { rebuilt.append('?').append(it) }
         uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { rebuilt.append('#').append(it) }
         return rebuilt.toString()
+    }
+
+    /**
+     * Returns `true` for heavy 3D scene models, texture packs, WASM modules, PMTiles archives,
+     * and video/media assets that must NEVER be buffered wholesale into JVM heap inside
+     * `shouldInterceptRequest` (avoids OOM and lets Chromium stream natively over HTTP/2).
+     */
+    fun isHeavyStaticOr3dAsset(url: String): Boolean {
+        val path = extractNormalizedPath(url)
+        if (path.isEmpty()) return false
+        return path.endsWith(".glb") ||
+            path.endsWith(".gltf") ||
+            path.endsWith(".vox") ||
+            path.endsWith(".ktx2") ||
+            path.endsWith(".wasm") ||
+            path.endsWith(".pmtiles") ||
+            path.endsWith(".mp4") ||
+            path.endsWith(".webm") ||
+            path.endsWith(".hdr") ||
+            path.endsWith(".exr") ||
+            path.endsWith(".bin") ||
+            path.contains("/models/") ||
+            path.contains("/packs/")
     }
 
     fun isCriticalAssetUrl(url: String, isForMainFrame: Boolean = false): Boolean {
@@ -354,6 +379,11 @@ class SafeWebViewResourceInterceptor(
     ): InterceptedWebResource? {
         if (!method.equals("GET", ignoreCase = true)) return null
         if (!SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, requestUrl)) return null
+        // Bypass heavy 3D models, texture packs, WASM, and media so Chromium streams them natively
+        // without synchronously buffering multi-MB payloads onto the JVM heap (OOM protection).
+        if (!isForMainFrame && SafeWebViewProxyHelper.isHeavyStaticOr3dAsset(requestUrl)) {
+            return null
+        }
         // Skip WebSocket upgrades, SSE streams, and byte-range (PMTiles 206) requests so
         // Chromium handles native streaming & partial-content caching without memory buffering.
         val pathLower = runCatching { URI(requestUrl).rawPath.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
@@ -431,7 +461,17 @@ class SafeWebViewResourceInterceptor(
                     url = normalizedUrl,
                     contentTypeHeader = response.header("Content-Type"),
                 )
-                val bodyBytes = response.body?.bytes() ?: ByteArray(0)
+                val body = response.body
+                val declaredLen = body?.contentLength() ?: -1L
+                if (!isForMainFrame && declaredLen > MAX_INTERCEPTED_BODY_BYTES) {
+                    return null
+                }
+                val bodyBytes = if (body == null) {
+                    ByteArray(0)
+                } else {
+                    readBoundedBytes(body.byteStream(), MAX_INTERCEPTED_BODY_BYTES)
+                        ?: return null
+                }
                 val isError = statusCode >= 400
                 val responseHeaders = linkedMapOf<String, String>()
                 response.header("Access-Control-Allow-Origin")?.let {
@@ -497,4 +537,22 @@ class SafeWebViewResourceInterceptor(
             intercepted.headers,
             ByteArrayInputStream(intercepted.bodyBytes),
         )
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 16 * 1024))
+        val chunk = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(chunk)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(chunk, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    companion object {
+        const val MAX_INTERCEPTED_BODY_BYTES = 4 * 1024 * 1024 // 4 MiB safety ceiling
+    }
 }

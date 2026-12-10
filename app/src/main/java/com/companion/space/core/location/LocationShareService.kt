@@ -1,15 +1,18 @@
 package com.companion.space.core.location
 
+import android.Manifest
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.companion.space.R
@@ -34,6 +37,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -66,6 +71,8 @@ class LocationShareService : LifecycleService() {
     private var wifiAnchorGateJob: Job? = null
     private var wifiAnchorExitDebounceJob: Job? = null
     private var activityPiggybackJob: Job? = null
+    private var trackingBootstrapJob: Job? = null
+    private val trackingGate = AtomicBoolean(false)
     private var lastHealthSyncAtMs: Long = 0L
     private var wasOnWifi: Boolean = false
     private var wasAnchoredAtHomeOrWork: Boolean = false
@@ -82,30 +89,38 @@ class LocationShareService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ACTION_STOP -> {
-                stopTracking()
+                // Keep foreground exemption alive until the server revoke request finishes (up to 4s)
+                // so Android 14–16 never freezes the process mid-revocation!
+                stopTracking(removeForegroundNotification = false)
                 lifecycleScope.launch {
                     try {
                         if (::locationRepository.isInitialized) {
                             withContext(NonCancellable) {
-                                runCatching { locationRepository.stopSharing() }
+                                withTimeoutOrNull(REVOKE_NETWORK_TIMEOUT_MS) {
+                                    runCatching { locationRepository.stopSharing() }
+                                }
                             }
                         }
                     } finally {
+                        runCatching { ServiceCompat.stopForeground(this@LocationShareService, ServiceCompat.STOP_FOREGROUND_REMOVE) }
                         stopSelf()
                     }
                 }
                 return START_NOT_STICKY
             }
             ACTION_STEALTH_ONE_HOUR -> {
-                stopTracking()
+                stopTracking(removeForegroundNotification = false)
                 lifecycleScope.launch {
                     try {
                         if (::locationRepository.isInitialized) {
                             withContext(NonCancellable) {
-                                runCatching { locationRepository.pauseStealthOneHour() }
+                                withTimeoutOrNull(REVOKE_NETWORK_TIMEOUT_MS) {
+                                    runCatching { locationRepository.pauseStealthOneHour() }
+                                }
                             }
                         }
                     } finally {
+                        runCatching { ServiceCompat.stopForeground(this@LocationShareService, ServiceCompat.STOP_FOREGROUND_REMOVE) }
                         stopSelf()
                     }
                 }
@@ -121,6 +136,7 @@ class LocationShareService : LifecycleService() {
             }
             else -> {
                 if (!enterForegroundSafely(lastNotificationTitle, lastNotificationSubtitle, forceUpdate = true)) {
+                    BootRecoveryReceiver.postGracefulResumeNotification(this)
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -136,39 +152,47 @@ class LocationShareService : LifecycleService() {
     }
 
     private fun startTracking() {
-        if (collectorJob?.isActive == true) return
+        if (collectorJob?.isActive == true || !trackingGate.compareAndSet(false, true)) return
         if (!adaptiveLocationEngine.hasLocationPermission()) {
+            trackingGate.set(false)
             stopSelf()
             return
         }
 
-        val initiallyAnchored = wifiAnchorDetector.isAnchoredAtHomeOrWork()
-        wasAnchoredAtHomeOrWork = initiallyAnchored
-        adaptiveLocationEngine.start(
-            if (initiallyAnchored) LocationPowerMode.LOW_POWER_GEOFENCE else LocationPowerMode.BALANCED_MOTION,
-        )
-        // Strictly opt-in hardware step batching: NEVER start when health/steps toggle is OFF!
-        lifecycleScope.launch {
+        // Gate ALL GPS/sensor/WorkManager activation strictly behind persisted user consent!
+        trackingBootstrapJob?.cancel()
+        trackingBootstrapJob = lifecycleScope.launch {
             val initialSettings = runCatching { privacySettingsStore.currentSettings() }.getOrNull()
             if (initialSettings?.allowsBackgroundLocationWork() != true) {
                 stopTracking()
                 stopSelf()
                 return@launch
             }
+
+            val initiallyAnchored = wifiAnchorDetector.isAnchoredAtHomeOrWork()
+            wasAnchoredAtHomeOrWork = initiallyAnchored
+            adaptiveLocationEngine.start(
+                if (initiallyAnchored) LocationPowerMode.LOW_POWER_GEOFENCE else LocationPowerMode.BALANCED_MOTION,
+            )
+            // Strictly opt-in hardware step batching: NEVER start when health/steps toggle is OFF!
             if (initialSettings.allowsHardwareStepTracking) {
                 hardwareStepCounterEngine.startContinuousBatchTracking()
             } else {
                 hardwareStepCounterEngine.stopContinuousBatchTracking()
             }
+            if (initiallyAnchored) {
+                inertialMotionMonitor.stop()
+                travelCompanionCoordinator.suspendBarometerIfNotFlying()
+            } else {
+                inertialMotionMonitor.start()
+                travelCompanionCoordinator.startTrackingSensors()
+            }
+            dozeHeartbeatScheduler.scheduleAll()
+            startTrackingCollectors()
         }
-        if (initiallyAnchored) {
-            inertialMotionMonitor.stop()
-            travelCompanionCoordinator.suspendBarometerIfNotFlying()
-        } else {
-            inertialMotionMonitor.start()
-            travelCompanionCoordinator.startTrackingSensors()
-        }
-        dozeHeartbeatScheduler.scheduleAll()
+    }
+
+    private fun startTrackingCollectors() {
 
         motionWakeJob = lifecycleScope.launch {
             adaptiveLocationEngine.significantMotionEvents.collect {
@@ -254,7 +278,7 @@ class LocationShareService : LifecycleService() {
                             hardwareStepCounterEngine.stopContinuousBatchTracking()
                         }
                         lastHealthSyncAtMs = nowMs
-                        runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
+                        runCatching { healthTelemetryRepository.syncHealthIfEnabled(isBackground = true) }
                     } else {
                         hardwareStepCounterEngine.stopContinuousBatchTracking()
                     }
@@ -348,7 +372,10 @@ class LocationShareService : LifecycleService() {
         }
     }
 
-    private fun stopTracking() {
+    private fun stopTracking(removeForegroundNotification: Boolean = true) {
+        trackingGate.set(false)
+        trackingBootstrapJob?.cancel()
+        trackingBootstrapJob = null
         collectorJob?.cancel()
         collectorJob = null
         motionWakeJob?.cancel()
@@ -369,7 +396,9 @@ class LocationShareService : LifecycleService() {
         // Intentionally preserve MotionGeofenceEngine active place & dwell state across restarts/Doze!
         isServiceRunning = false
         dozeHeartbeatScheduler.cancelAll()
-        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        if (removeForegroundNotification) {
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        }
     }
 
     private fun enterForegroundSafely(
@@ -478,6 +507,7 @@ class LocationShareService : LifecycleService() {
         private const val MOTION_WAKE_STALE_THRESHOLD_MS = 60_000L
         private const val WIFI_PASSIVE_PROBE_STALE_MS = 2L * 60L * 1000L
         private const val RAPID_DUPLICATE_WINDOW_MS = 2_000L
+        private const val REVOKE_NETWORK_TIMEOUT_MS = 4_000L
         private const val RAPID_DUPLICATE_DISTANCE_M = 2.0
         private const val MEANINGFUL_ACCURACY_IMPROVEMENT_M = 5f
 
@@ -541,7 +571,22 @@ class LocationShareService : LifecycleService() {
             return false
         }
 
-        fun startServiceSafely(context: Context): Boolean {
+        fun startServiceSafely(
+            context: Context,
+            fromBackground: Boolean = false,
+        ): Boolean {
+            val hasFg = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
+            if (!hasFg) return false
+            if (fromBackground && !BootRecoveryReceiver.hasBackgroundLocationFgsPermissions(context)) {
+                return false
+            }
             val intent = Intent(context, LocationShareService::class.java).apply {
                 action = ACTION_START
             }

@@ -261,6 +261,8 @@ interface HealthTelemetryRepository {
     val healthSummary: StateFlow<HealthSummarySnapshot>
     suspend fun isHealthConnectAvailable(): Boolean
     suspend fun syncHealthIfEnabled(): GatewayResult<HealthSummarySnapshot>
+    suspend fun syncHealthIfEnabled(isBackground: Boolean): GatewayResult<HealthSummarySnapshot> =
+        syncHealthIfEnabled()
 }
 
 interface DiagnosticsRepository {

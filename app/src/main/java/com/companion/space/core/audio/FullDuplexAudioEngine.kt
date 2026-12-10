@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -27,6 +28,7 @@ import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.network.TogetherTextSanitizer
 import com.companion.space.core.security.ResilientTokenVault
 import com.companion.space.core.security.VaultReadResult
+import com.companion.space.data.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -59,13 +62,33 @@ import kotlin.math.sqrt
  * - Automatic WS reconnect countdown using `resume_token` on unexpected drops
  */
 @Singleton
-class FullDuplexAudioEngine @Inject constructor(
-    @ApplicationContext private val context: Context,
+class FullDuplexAudioEngine private constructor(
+    private val context: Context,
     private val togetherSocketClient: TogetherSocketClient,
     private val tokenVault: ResilientTokenVault,
     private val privacySettingsStore: PrivacySettingsStore,
     private val localTtsPlayer: LocalTtsFallbackPlayer,
+    private val authRepository: AuthRepository?,
+    @Suppress("UNUSED_PARAMETER") internalMarker: Boolean,
 ) : CallSessionController {
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        togetherSocketClient: TogetherSocketClient,
+        tokenVault: ResilientTokenVault,
+        privacySettingsStore: PrivacySettingsStore,
+        localTtsPlayer: LocalTtsFallbackPlayer,
+        authRepository: AuthRepository,
+    ) : this(context, togetherSocketClient, tokenVault, privacySettingsStore, localTtsPlayer, authRepository, true)
+
+    constructor(
+        context: Context,
+        togetherSocketClient: TogetherSocketClient,
+        tokenVault: ResilientTokenVault,
+        privacySettingsStore: PrivacySettingsStore,
+        localTtsPlayer: LocalTtsFallbackPlayer,
+    ) : this(context, togetherSocketClient, tokenVault, privacySettingsStore, localTtsPlayer, null, false)
 
     private val audioManager: AudioManager? =
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -82,8 +105,16 @@ class FullDuplexAudioEngine @Inject constructor(
     private var idleWatchJob: Job? = null
     private var reconnectJob: Job? = null
 
+    private val audioRecordLock = Any()
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
+    private var activeCallFocusRequest: AudioFocusRequest? = null
+
+    @Volatile
+    private var audioFocusPaused: Boolean = false
+
+    @Volatile
+    private var legacyBtScoStarted: Boolean = false
 
     @Volatile
     private var activeMediaPlayer: MediaPlayer? = null
@@ -121,7 +152,8 @@ class FullDuplexAudioEngine @Inject constructor(
 
     override suspend fun connect(roomUrl: String, roleName: String) {
         disconnect()
-        configureCommunicationAudioMode(speakerOn = true)
+        val initialSpeakerOn = detectInitialSpeakerState()
+        configureCommunicationAudioMode(speakerOn = initialSpeakerOn)
         activeCallSession = true
         callActiveAnnounced = false
         reconnectAttempt = 0
@@ -137,6 +169,7 @@ class FullDuplexAudioEngine @Inject constructor(
         desiredTtsLanguage = savedLang
         _state.update {
             it.copy(
+                isSpeakerOn = initialSpeakerOn,
                 talkMode = savedMode,
                 callTtsLanguage = savedLang,
                 lastErrorMessage = null,
@@ -146,10 +179,7 @@ class FullDuplexAudioEngine @Inject constructor(
             )
         }
 
-        val token = when (val res = tokenVault.readTokens()) {
-            is VaultReadResult.Success -> res.value.sessionToken
-            else -> null
-        }
+        val token = resolveFreshSessionToken()
 
         val result = togetherSocketClient.connect(
             roomUrl = roomUrl,
@@ -203,13 +233,15 @@ class FullDuplexAudioEngine @Inject constructor(
 
     override suspend fun disconnect() {
         activeCallSession = false
+        audioFocusPaused = false
         pttPressedFlag = false
         reconnectJob?.cancel()
         reconnectJob = null
         idleWatchJob?.cancel()
         idleWatchJob = null
-        recordJob?.cancel()
+        val activeRecordJob = recordJob
         recordJob = null
+        activeRecordJob?.cancel()
         incomingJob?.cancel()
         incomingJob = null
         connectionWatchJob?.cancel()
@@ -224,11 +256,20 @@ class FullDuplexAudioEngine @Inject constructor(
             if (togetherSocketClient.isConnected.value) {
                 runCatching { togetherSocketClient.sendCallState(active = false) }
             }
+            // Stop active AudioRecord first so any blocking AudioRecord.read() wakes immediately
+            synchronized(audioRecordLock) {
+                runCatching { audioRecord?.stop() }
+            }
+            if (activeRecordJob != null) {
+                withTimeoutOrNull(400L) { activeRecordJob.join() }
+            }
             stopActivePlaybackOnIo()
             releaseAudioEffects()
-            runCatching { audioRecord?.stop() }
-            runCatching { audioRecord?.release() }
-            audioRecord = null
+            synchronized(audioRecordLock) {
+                runCatching { audioRecord?.stop() }
+                runCatching { audioRecord?.release() }
+                audioRecord = null
+            }
 
             runCatching { audioTrack?.stop() }
             runCatching { audioTrack?.release() }
@@ -373,7 +414,8 @@ class FullDuplexAudioEngine @Inject constructor(
         reconnectJob?.cancel()
         reconnectJob = null
         _state.update { it.copy(reconnectingInSeconds = null, statusText = "正在重新连线…") }
-        val res = togetherSocketClient.reconnect()
+        val freshToken = resolveFreshSessionToken()
+        val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
         if (res.isFailure && activeCallSession) {
             scheduleReconnectCountdown("重连失败，稍后重试")
         }
@@ -415,7 +457,8 @@ class FullDuplexAudioEngine @Inject constructor(
             }
             if (!activeCallSession || togetherSocketClient.isConnected.value) return@launch
             _state.update { it.copy(reconnectingInSeconds = 0, statusText = "正在自动恢复通话…") }
-            val res = togetherSocketClient.reconnect()
+            val freshToken = resolveFreshSessionToken()
+            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
             if (res.isFailure && activeCallSession) {
                 reconnectJob = null
                 scheduleReconnectCountdown(reason)
@@ -427,9 +470,75 @@ class FullDuplexAudioEngine @Inject constructor(
         lastActivityAtMs = System.currentTimeMillis()
     }
 
+    private suspend fun resolveFreshSessionToken(): String? {
+        runCatching { authRepository?.getActiveSessionToken() }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { return it }
+        return when (val res = tokenVault.readTokens()) {
+            is VaultReadResult.Success -> res.value.sessionToken?.trim()?.takeIf { it.isNotEmpty() }
+            else -> null
+        }
+    }
+
+    private fun detectInitialSpeakerState(): Boolean {
+        val am = audioManager ?: return true
+        val outputTypes = runCatching {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        }.getOrDefault(emptyList())
+        return resolveInitialSpeakerState(outputTypes)
+    }
+
+    private fun requestCallAudioFocus() {
+        val am = audioManager ?: return
+        if (activeCallFocusRequest != null) return
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            .setAudioAttributes(attrs)
+            .setWillPauseWhenDucked(false)
+            .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener { focusChange ->
+                when (focusChange) {
+                    AudioManager.AUDIOFOCUS_LOSS,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                    -> {
+                        audioFocusPaused = true
+                        ioScope.launch { stopActivePlaybackOnIo() }
+                        _state.update {
+                            it.copy(
+                                isCompanionSpeaking = false,
+                                isUserSpeaking = false,
+                                inputLevel = 0f,
+                                outputLevel = 0f,
+                            )
+                        }
+                    }
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        audioFocusPaused = false
+                    }
+                }
+            }
+            .build()
+        activeCallFocusRequest = req
+        runCatching { am.requestAudioFocus(req) }
+    }
+
+    private fun abandonCallAudioFocus() {
+        val am = audioManager ?: return
+        val req = activeCallFocusRequest ?: return
+        activeCallFocusRequest = null
+        audioFocusPaused = false
+        runCatching { am.abandonAudioFocusRequest(req) }
+    }
+
     private fun configureCommunicationAudioMode(speakerOn: Boolean) {
         val am = audioManager ?: return
         previousAudioMode = am.mode
+        requestCallAudioFocus()
         runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
         applyAudioRouting(speakerOn)
     }
@@ -445,7 +554,10 @@ class FullDuplexAudioEngine @Inject constructor(
                     devices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                             it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == AudioDeviceInfo.TYPE_HEARING_AID
                     } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                 }
                 if (preferred != null) {
@@ -454,8 +566,28 @@ class FullDuplexAudioEngine @Inject constructor(
                     am.clearCommunicationDevice()
                 }
             } else {
+                val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
+                val hasBtSco = outputs.any {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                }
                 @Suppress("DEPRECATION")
-                am.isSpeakerphoneOn = speakerOn
+                if (!speakerOn && hasBtSco) {
+                    am.isSpeakerphoneOn = false
+                    runCatching {
+                        am.startBluetoothSco()
+                        am.isBluetoothScoOn = true
+                        legacyBtScoStarted = true
+                    }
+                } else {
+                    if (legacyBtScoStarted) {
+                        runCatching {
+                            am.isBluetoothScoOn = false
+                            am.stopBluetoothSco()
+                        }
+                        legacyBtScoStarted = false
+                    }
+                    am.isSpeakerphoneOn = speakerOn
+                }
             }
         }
     }
@@ -467,10 +599,19 @@ class FullDuplexAudioEngine @Inject constructor(
                 am.clearCommunicationDevice()
             } else {
                 @Suppress("DEPRECATION")
+                if (legacyBtScoStarted) {
+                    runCatching {
+                        am.isBluetoothScoOn = false
+                        am.stopBluetoothSco()
+                    }
+                    legacyBtScoStarted = false
+                }
+                @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = false
             }
             am.mode = previousAudioMode
         }
+        abandonCallAudioFocus()
     }
 
     @SuppressLint("MissingPermission")
@@ -505,154 +646,205 @@ class FullDuplexAudioEngine @Inject constructor(
                 return@launch
             }
 
-            audioRecord = recorder
-            attachHardwareAudioEffects(recorder.audioSessionId)
-
-            val frameSizeShorts = CAPTURE_SAMPLE_RATE / 25 // 40ms frames
-            val shortBuffer = ShortArray(frameSizeShorts)
-            val byteBuffer = ByteArray(frameSizeShorts * 2)
-            val utteranceBuffer = ByteArrayOutputStream(32_768)
-            val preRollFrames = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 1)
-            var inSpeech = false
-            var trailingSilenceFrames = 0
-            var bargeInFrames = 0
-
-            suspend fun flushUtteranceIfReady(fromPtt: Boolean) {
-                val pcmBytes = utteranceBuffer.toByteArray()
-                utteranceBuffer.reset()
-                preRollFrames.clear()
-                inSpeech = false
-                trailingSilenceFrames = 0
-                if (pcmBytes.size < MIN_UTTERANCE_BYTES) {
-                    if (fromPtt) {
-                        _state.update { it.copy(statusText = "按住时间太短，请稍多说几个字") }
-                    }
-                    return
-                }
-                if (!togetherSocketClient.isConnected.value) {
-                    _state.update {
-                        it.copy(
-                            lastErrorMessage = "通话连接未就绪，刚才那句未能发出",
-                            lastErrorCode = "ws_disconnected",
-                            statusText = "通话连接未就绪，请等待恢复后重试",
-                        )
-                    }
-                    return
-                }
-                touchActivity()
-                streamingReplyBuffer.clear()
-                _state.update {
-                    it.copy(
-                        lastErrorMessage = null,
-                        lastErrorCode = null,
-                        statusText = "正在识别语音…",
-                    )
-                }
-                val sent = togetherSocketClient.sendPcmAudioChunk(
-                    pcmBytes = pcmBytes,
-                    sampleRate = CAPTURE_SAMPLE_RATE,
-                    frameJpegBytes = latestCameraFrameJpeg,
-                )
-                if (!sent) {
-                    _state.update {
-                        it.copy(
-                            lastErrorMessage = "语音发送失败，请检查通话网络连接",
-                            lastErrorCode = "ws_send_failed",
-                            statusText = "语音发送失败，请检查网络连接",
-                        )
-                    }
+            val accepted = synchronized(audioRecordLock) {
+                if (!activeCallSession || !isActive) {
+                    false
+                } else {
+                    audioRecord = recorder
+                    true
                 }
             }
+            if (!accepted) {
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+                return@launch
+            }
 
-            while (isActive) {
-                val readCount = recorder.read(shortBuffer, 0, shortBuffer.size)
-                if (readCount <= 0) continue
+            try {
+                attachHardwareAudioEffects(recorder.audioSessionId)
 
-                val currentState = _state.value
-                if (currentState.isMuted) {
-                    if (inSpeech) {
-                        utteranceBuffer.reset()
-                        inSpeech = false
-                        trailingSilenceFrames = 0
-                    }
+                val frameSizeShorts = CAPTURE_SAMPLE_RATE / 25 // 40ms frames
+                val shortBuffer = ShortArray(frameSizeShorts)
+                val byteBuffer = ByteArray(frameSizeShorts * 2)
+                val utteranceBuffer = ByteArrayOutputStream(32_768)
+                val preRollFrames = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 1)
+                var inSpeech = false
+                var trailingSilenceFrames = 0
+                var bargeInFrames = 0
+                var consecutiveReadErrors = 0
+
+                suspend fun flushUtteranceIfReady(fromPtt: Boolean) {
+                    val pcmBytes = utteranceBuffer.toByteArray()
+                    utteranceBuffer.reset()
                     preRollFrames.clear()
-                    bargeInFrames = 0
-                    _state.update { it.copy(inputLevel = 0f, isUserSpeaking = false) }
-                    continue
+                    inSpeech = false
+                    trailingSilenceFrames = 0
+                    if (pcmBytes.size < MIN_UTTERANCE_BYTES) {
+                        if (fromPtt) {
+                            _state.update { it.copy(statusText = "按住时间太短，请稍多说几个字") }
+                        }
+                        return
+                    }
+                    if (!togetherSocketClient.isConnected.value) {
+                        _state.update {
+                            it.copy(
+                                lastErrorMessage = "通话连接未就绪，刚才那句未能发出",
+                                lastErrorCode = "ws_disconnected",
+                                statusText = "通话连接未就绪，请等待恢复后重试",
+                            )
+                        }
+                        return
+                    }
+                    touchActivity()
+                    streamingReplyBuffer.clear()
+                    _state.update {
+                        it.copy(
+                            lastErrorMessage = null,
+                            lastErrorCode = null,
+                            statusText = "正在识别语音…",
+                        )
+                    }
+                    val sent = togetherSocketClient.sendPcmAudioChunk(
+                        pcmBytes = pcmBytes,
+                        sampleRate = CAPTURE_SAMPLE_RATE,
+                        frameJpegBytes = latestCameraFrameJpeg,
+                    )
+                    if (!sent) {
+                        _state.update {
+                            it.copy(
+                                lastErrorMessage = "语音发送失败，请检查通话网络连接",
+                                lastErrorCode = "ws_send_failed",
+                                statusText = "语音发送失败，请检查网络连接",
+                            )
+                        }
+                    }
                 }
 
-                val rms = computeNormalizedRms(shortBuffer, readCount)
+                while (isActive && activeCallSession) {
+                    val readCount = runCatching { recorder.read(shortBuffer, 0, shortBuffer.size) }
+                        .getOrDefault(AudioRecord.ERROR_INVALID_OPERATION)
+                    if (readCount < 0) {
+                        consecutiveReadErrors++
+                        val fatal = readCount == AudioRecord.ERROR_DEAD_OBJECT ||
+                            readCount == AudioRecord.ERROR_INVALID_OPERATION ||
+                            consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS
+                        if (fatal) {
+                            if (activeCallSession) {
+                                _state.update {
+                                    it.copy(
+                                        inputLevel = 0f,
+                                        isUserSpeaking = false,
+                                        lastErrorMessage = "麦克风采集已中断（可能被其他应用占用），请点击重试",
+                                        lastErrorCode = "mic_read_error",
+                                    )
+                                }
+                            }
+                            break
+                        }
+                        delay(40L)
+                        continue
+                    }
+                    if (readCount == 0) {
+                        delay(20L)
+                        continue
+                    }
+                    consecutiveReadErrors = 0
 
-                if (currentState.talkMode == CallTalkMode.PUSH_TO_TALK) {
-                    preRollFrames.clear()
-                    if (pttPressedFlag) {
-                        if (!inSpeech) {
-                            inSpeech = true
-                            touchActivity()
-                            _state.update { it.copy(lastErrorMessage = null, lastErrorCode = null) }
-                            togetherSocketClient.sendCallActivity()
-                        }
-                        appendShortsLe(shortBuffer, readCount, byteBuffer, utteranceBuffer)
-                        _state.update { it.copy(inputLevel = rms, isUserSpeaking = true) }
-                        if (utteranceBuffer.size() >= MAX_UTTERANCE_BYTES) {
-                            flushUtteranceIfReady(fromPtt = true)
-                        }
-                    } else {
+                    val currentState = _state.value
+                    if (currentState.isMuted || audioFocusPaused) {
                         if (inSpeech) {
-                            flushUtteranceIfReady(fromPtt = true)
+                            utteranceBuffer.reset()
+                            inSpeech = false
+                            trailingSilenceFrames = 0
                         }
+                        preRollFrames.clear()
+                        bargeInFrames = 0
                         _state.update { it.copy(inputLevel = 0f, isUserSpeaking = false) }
+                        continue
                     }
-                    continue
-                }
 
-                // Continuous VAD Mode with 200ms pre-roll ring buffer and automatic Barge-In interrupt
-                val speakingThreshold = if (currentState.isCompanionSpeaking) BARGE_IN_RMS_THRESHOLD else VAD_RMS_THRESHOLD
-                val speaking = rms >= speakingThreshold
-                if (currentState.isCompanionSpeaking) {
-                    if (speaking) {
-                        bargeInFrames++
-                        if (bargeInFrames >= BARGE_IN_CONSECUTIVE_FRAMES) {
+                    val rms = computeNormalizedRms(shortBuffer, readCount)
+
+                    if (currentState.talkMode == CallTalkMode.PUSH_TO_TALK) {
+                        preRollFrames.clear()
+                        if (pttPressedFlag) {
+                            if (!inSpeech) {
+                                inSpeech = true
+                                touchActivity()
+                                _state.update { it.copy(lastErrorMessage = null, lastErrorCode = null) }
+                                togetherSocketClient.sendCallActivity()
+                            }
+                            appendShortsLe(shortBuffer, readCount, byteBuffer, utteranceBuffer)
+                            _state.update { it.copy(inputLevel = rms, isUserSpeaking = true) }
+                            if (utteranceBuffer.size() >= MAX_UTTERANCE_BYTES) {
+                                flushUtteranceIfReady(fromPtt = true)
+                            }
+                        } else {
+                            if (inSpeech) {
+                                flushUtteranceIfReady(fromPtt = true)
+                            }
+                            _state.update { it.copy(inputLevel = 0f, isUserSpeaking = false) }
+                        }
+                        continue
+                    }
+
+                    // Continuous VAD Mode with 200ms pre-roll ring buffer and automatic Barge-In interrupt
+                    val speakingThreshold = if (currentState.isCompanionSpeaking) BARGE_IN_RMS_THRESHOLD else VAD_RMS_THRESHOLD
+                    val speaking = rms >= speakingThreshold
+                    if (currentState.isCompanionSpeaking) {
+                        if (speaking) {
+                            bargeInFrames++
+                            if (bargeInFrames >= BARGE_IN_CONSECUTIVE_FRAMES) {
+                                bargeInFrames = 0
+                                interruptCompanionAudio()
+                            }
+                        } else {
                             bargeInFrames = 0
-                            interruptCompanionAudio()
                         }
                     } else {
                         bargeInFrames = 0
                     }
-                } else {
-                    bargeInFrames = 0
-                }
 
-                _state.update { it.copy(inputLevel = rms, isUserSpeaking = speaking || inSpeech) }
+                    _state.update { it.copy(inputLevel = rms, isUserSpeaking = speaking || inSpeech) }
 
-                if (speaking || inSpeech) {
-                    if (speaking && !inSpeech) {
-                        inSpeech = true
-                        touchActivity()
-                        _state.update { it.copy(lastErrorMessage = null, lastErrorCode = null) }
-                        while (preRollFrames.isNotEmpty()) {
-                            utteranceBuffer.write(preRollFrames.removeFirst())
+                    if (speaking || inSpeech) {
+                        if (speaking && !inSpeech) {
+                            inSpeech = true
+                            touchActivity()
+                            _state.update { it.copy(lastErrorMessage = null, lastErrorCode = null) }
+                            while (preRollFrames.isNotEmpty()) {
+                                utteranceBuffer.write(preRollFrames.removeFirst())
+                            }
+                            togetherSocketClient.sendCallActivity()
                         }
-                        togetherSocketClient.sendCallActivity()
-                    }
-                    appendShortsLe(shortBuffer, readCount, byteBuffer, utteranceBuffer)
-                    if (speaking) {
-                        trailingSilenceFrames = 0
-                    } else {
-                        trailingSilenceFrames++
-                    }
+                        appendShortsLe(shortBuffer, readCount, byteBuffer, utteranceBuffer)
+                        if (speaking) {
+                            trailingSilenceFrames = 0
+                        } else {
+                            trailingSilenceFrames++
+                        }
 
-                    val reachedHangTimeout = trailingSilenceFrames >= SILENCE_HANG_FRAMES
-                    val reachedMaxDuration = utteranceBuffer.size() >= MAX_UTTERANCE_BYTES
-                    if (reachedHangTimeout || reachedMaxDuration) {
-                        flushUtteranceIfReady(fromPtt = false)
+                        val reachedHangTimeout = trailingSilenceFrames >= SILENCE_HANG_FRAMES
+                        val reachedMaxDuration = utteranceBuffer.size() >= MAX_UTTERANCE_BYTES
+                        if (reachedHangTimeout || reachedMaxDuration) {
+                            flushUtteranceIfReady(fromPtt = false)
+                        }
+                    } else {
+                        val frameCopy = encodeShortsLeCopy(shortBuffer, readCount)
+                        if (preRollFrames.size >= PRE_ROLL_FRAMES) {
+                            preRollFrames.removeFirst()
+                        }
+                        preRollFrames.addLast(frameCopy)
                     }
-                } else {
-                    val frameCopy = encodeShortsLeCopy(shortBuffer, readCount)
-                    if (preRollFrames.size >= PRE_ROLL_FRAMES) {
-                        preRollFrames.removeFirst()
+                }
+            } finally {
+                releaseAudioEffects()
+                synchronized(audioRecordLock) {
+                    if (audioRecord === recorder) {
+                        audioRecord = null
                     }
-                    preRollFrames.addLast(frameCopy)
+                    runCatching { recorder.stop() }
+                    runCatching { recorder.release() }
                 }
             }
         }
@@ -1130,8 +1322,27 @@ class FullDuplexAudioEngine @Inject constructor(
         private const val SILENCE_HANG_FRAMES = 22 // ~880ms trailing silence
         private const val MIN_UTTERANCE_BYTES = 16000 * 2 / 4 // >= 250ms audio
         private const val MAX_UTTERANCE_BYTES = 16000 * 2 * 18 // 18s cap per utterance
+        private const val MAX_CONSECUTIVE_READ_ERRORS = 5
         private const val DEFAULT_IDLE_SECONDS = 120
         private const val MAX_TRANSCRIPT_HISTORY = 100
         private val RECONNECT_BACKOFF_SECONDS = intArrayOf(2, 4, 8, 15)
+
+        /**
+         * Pure JVM-testable headset-aware default speaker routing policy:
+         * respects wired/USB/Bluetooth headsets instead of forcing speakerphone on call connect.
+         */
+        fun resolveInitialSpeakerState(connectedOutputDeviceTypes: Collection<Int>): Boolean {
+            val hasExternalHeadset = connectedOutputDeviceTypes.any { type ->
+                type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    type == AudioDeviceInfo.TYPE_HEARING_AID
+            }
+            return !hasExternalHeadset
+        }
     }
 }
