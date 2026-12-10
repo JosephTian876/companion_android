@@ -1,5 +1,7 @@
 package com.companion.space.di
 
+import com.companion.space.core.security.AuthOriginCaptureInterceptor
+import com.companion.space.core.security.CrossOriginAuthHeaderStripInterceptor
 import com.companion.space.core.security.PrivateCleartextGuardInterceptor
 import dagger.Module
 import dagger.Provides
@@ -27,9 +29,13 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideOkHttpClient(
+        authOriginCaptureInterceptor: AuthOriginCaptureInterceptor,
+        crossOriginAuthHeaderStripInterceptor: CrossOriginAuthHeaderStripInterceptor,
         privateCleartextGuardInterceptor: PrivateCleartextGuardInterceptor,
     ): OkHttpClient = OkHttpClient.Builder()
-        .addInterceptor(privateCleartextGuardInterceptor)
+        .addInterceptor(authOriginCaptureInterceptor)
+        .addNetworkInterceptor(crossOriginAuthHeaderStripInterceptor)
+        .addNetworkInterceptor(privateCleartextGuardInterceptor)
         .connectTimeout(15L, TimeUnit.SECONDS)
         .readTimeout(30L, TimeUnit.SECONDS)
         .writeTimeout(30L, TimeUnit.SECONDS)

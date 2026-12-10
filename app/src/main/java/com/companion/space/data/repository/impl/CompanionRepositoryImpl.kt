@@ -558,11 +558,10 @@ class CompanionRepositoryImpl @Inject constructor(
     override suspend fun buildAuthenticatedMapUrl(isDarkTheme: Boolean): String? {
         val baseUrl = authRepository.getGatewayBaseUrl().trimEnd('/')
         if (baseUrl.isBlank()) return null
-        val token = authRepository.getActiveSessionToken() ?: return null
-        val encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+        // Confirm an active session exists, but NEVER embed the raw session token in URL query strings!
+        authRepository.getActiveSessionToken()?.takeIf { it.isNotBlank() } ?: return null
         val candidate = SafeWebViewProxyHelper.buildEmbeddedMapUrl(
             baseUrl = baseUrl,
-            encodedToken = encodedToken,
             isDarkTheme = isDarkTheme,
         )
         return hostValidator.validateUrl(candidate).getOrNull()
@@ -576,8 +575,7 @@ class CompanionRepositoryImpl @Inject constructor(
             ?: return@withContext emptyList()
 
         suspend fun executeCookieProbe(activeToken: String): Pair<Int, List<String>> {
-            val encodedTok = URLEncoder.encode(activeToken, StandardCharsets.UTF_8.name())
-            val probeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$baseUrl/map/?token=$encodedTok")
+            val probeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$baseUrl/map/")
             if (hostValidator.validateUrl(probeUrl).isFailure) return 0 to emptyList()
             val headReq = Request.Builder()
                 .url(probeUrl)

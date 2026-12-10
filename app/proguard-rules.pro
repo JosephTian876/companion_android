@@ -34,6 +34,10 @@
 -keepclassmembers class com.companion.space.widget.WidgetDisplaySnapshot {
     *** Companion;
 }
+-keep,includedescriptorclasses class com.companion.space.core.backup.**$$serializer { *; }
+-keepclassmembers class com.companion.space.core.backup.** {
+    *** Companion;
+}
 
 # -------------------------------------------------------------------------
 # 2. Room entities & Database implementations

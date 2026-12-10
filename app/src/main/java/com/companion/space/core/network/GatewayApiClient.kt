@@ -44,7 +44,10 @@ import com.companion.space.core.model.TravelEventResponse
 import com.companion.space.core.model.TravelEventUploadRequest
 import com.companion.space.core.model.TripPlan
 import com.companion.space.core.preferences.ServerCapabilityCache
+import com.companion.space.core.security.CrossOriginAuthHeaderStripInterceptor
 import com.companion.space.core.security.PrivateNetworkPolicy
+import com.companion.space.core.security.TrustedAuthOriginTag
+import com.companion.space.ui.components.SafeWebViewOriginGuard
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -116,6 +119,9 @@ class GatewayApiClient(
         json: Json,
     ) : this(okHttpClient, json, Dispatchers.IO, null)
 
+    private val safeHttpClient: OkHttpClient =
+        CrossOriginAuthHeaderStripInterceptor.ensureInstalled(okHttpClient)
+
     /**
      * Dedicated 90-second read-timeout OkHttp client sharing connection pool & dispatcher
      * with the singleton client for long-running cold-start, upload, & LLM endpoints
@@ -123,7 +129,7 @@ class GatewayApiClient(
      * `/api/novels/import`).
      */
     internal val longRequestClient: OkHttpClient by lazy {
-        okHttpClient.newBuilder()
+        safeHttpClient.newBuilder()
             .readTimeout(LONG_REQUEST_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
             .build()
     }
@@ -133,7 +139,7 @@ class GatewayApiClient(
         get() = longRequestClient
 
     internal val fastProbeClient: OkHttpClient by lazy {
-        okHttpClient.newBuilder()
+        safeHttpClient.newBuilder()
             .connectTimeout(2500L, TimeUnit.MILLISECONDS)
             .readTimeout(3000L, TimeUnit.MILLISECONDS)
             .build()
@@ -175,7 +181,7 @@ class GatewayApiClient(
             method = "GET",
             authToken = null,
             bodyJson = null,
-            clientOverride = if (fastProbe) fastProbeClient else okHttpClient,
+            clientOverride = if (fastProbe) fastProbeClient else safeHttpClient,
         )
         val decoded = raw.decodeEnvelopeData(GatewayHealthData.serializer())
         if (decoded is GatewayResult.Success) {
@@ -1384,12 +1390,39 @@ class GatewayApiClient(
             if (resumeToken.isNotBlank()) {
                 requestBuilder.header("X-Together-Resume", resumeToken)
             }
-
-            longRequestClient.newCall(requestBuilder.build()).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                val raw = RawResponse.Http(response.code, text)
-                raw.decodeOkBoolean()
+            SafeWebViewOriginGuard.extractOrigin(url)?.let { origin ->
+                requestBuilder.tag(TrustedAuthOriginTag::class.java, TrustedAuthOriginTag(origin))
             }
+
+            val raw = suspendCancellableCoroutine<RawResponse> { cont ->
+                val call = longRequestClient.newCall(requestBuilder.build())
+                cont.invokeOnCancellation {
+                    runCatching { call.cancel() }
+                }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                            if (cont.isActive) {
+                                cont.resume(RawResponse.Failure(e, targetUrl = url))
+                            }
+                        }
+
+                        override fun onResponse(call: Call, response: Response) {
+                            val result = try {
+                                response.use { resp ->
+                                    RawResponse.Http(resp.code, resp.body?.string().orEmpty())
+                                }
+                            } catch (t: Throwable) {
+                                RawResponse.Failure(t, targetUrl = url)
+                            }
+                            if (cont.isActive) {
+                                cont.resume(result)
+                            }
+                        }
+                    },
+                )
+            }
+            raw.decodeOkBoolean()
         } catch (t: Throwable) {
             GatewayResult.Error(message = NetworkErrorFormatter.toUserMessage(t, baseUrl))
         }
@@ -1414,7 +1447,7 @@ class GatewayApiClient(
         method: String,
         authToken: String?,
         bodyJson: String?,
-        clientOverride: OkHttpClient = okHttpClient,
+        clientOverride: OkHttpClient = safeHttpClient,
         extraHeaders: Map<String, String> = emptyMap(),
     ): RawResponse = withContext(ioDispatcher) {
         val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
@@ -1476,6 +1509,9 @@ class GatewayApiClient(
             if (!authToken.isNullOrBlank()) {
                 builder.header("X-Companion-Mobile-Token", authToken)
                 builder.header("Authorization", "Bearer $authToken")
+                SafeWebViewOriginGuard.extractOrigin(url)?.let { origin ->
+                    builder.tag(TrustedAuthOriginTag::class.java, TrustedAuthOriginTag(origin))
+                }
             }
             extraHeaders.forEach { (k, v) ->
                 if (k.isNotBlank() && v.isNotBlank()) {
@@ -1522,9 +1558,10 @@ class GatewayApiClient(
     }
 
     private fun shouldRetryWithLegacyPrefix(cleanPath: String): Boolean {
-        if (cleanPath.startsWith(LEGACY_MOBILE_PREFIX)) return false
-        if (cleanPath in V2_ONLY_404_PATHS) return false
-        if (cleanPath.startsWith("/map/")) return false
+        val pathOnly = cleanPath.substringBefore('?').substringBefore('#')
+        if (pathOnly.startsWith(LEGACY_MOBILE_PREFIX)) return false
+        if (pathOnly in V2_ONLY_404_PATHS) return false
+        if (pathOnly.startsWith("/map/")) return false
         return true
     }
 

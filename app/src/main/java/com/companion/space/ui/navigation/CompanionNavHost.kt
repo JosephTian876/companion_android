@@ -150,10 +150,11 @@ fun CompanionNavHost(
         }
     }
 
-    // Safely release residual Map WebView & guard hidden routes whenever map or games mode flips OFF
+    // Safely release residual Map WebView (WITHOUT cancelling Activity-scoped coroutines!)
+    // & guard hidden routes whenever map or games mode flips OFF
     LaunchedEffect(effectiveMapEnabled, effectiveGamesEnabled, currentRoute) {
         if (!effectiveMapEnabled) {
-            runCatching { retainedMapHost?.destroy() }
+            runCatching { retainedMapHost?.releaseWebView() }
         }
         val redirectRoute = CompanionNavTab.resolveGuardRedirectRoute(
             currentRoute = currentRoute,

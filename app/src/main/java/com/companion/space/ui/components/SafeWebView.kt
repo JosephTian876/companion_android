@@ -62,6 +62,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.companion.space.core.network.SafeWebViewProxyHelper
 import com.companion.space.core.network.SafeWebViewResourceInterceptor
+import com.companion.space.core.security.PrivateNetworkPolicy
 import com.companion.space.ui.theme.BotanicalTheme
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
@@ -90,9 +91,11 @@ internal object SafeWebViewOriginGuard {
         if (rawUrl.isNullOrBlank()) return null
         val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" } ?: return null
-        val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+        val rawHost = PrivateNetworkPolicy.extractHost(uri) ?: return null
+        val host = PrivateNetworkPolicy.normalizeHost(rawHost).takeIf { it.isNotBlank() } ?: return null
+        val explicitPort = PrivateNetworkPolicy.extractPort(uri)
         val port = when {
-            uri.port > 0 -> uri.port
+            explicitPort > 0 -> explicitPort
             scheme == "https" -> 443
             else -> 80
         }

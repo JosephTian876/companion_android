@@ -527,7 +527,8 @@ class V124UniversalMapHealthTest {
             encodedToken = "tok_123",
             isDarkTheme = true,
         )
-        assertEquals("http://192.168.1.20:6322/map/?token=tok_123&embed=android&theme=dark", baseMapUrl)
+        assertEquals("http://192.168.1.20:6322/map/?embed=android&theme=dark", baseMapUrl)
+        assertFalse("Embedded map URL must NOT leak token in query string", baseMapUrl.contains("token="))
 
         // MapLibre mutates window.location.hash to #lat=...&lng=...&z=... -> MUST NOT reload!
         val mutatedWebViewUrl = "$baseMapUrl#lat=31.2304&lng=121.4737&z=11.5&pitch=45"
