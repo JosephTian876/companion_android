@@ -489,8 +489,8 @@ class TravelCompanionCoordinator private constructor(
         val shouldTryNow = baseUrl.isNotBlank() && networkReconnectMonitor.isOnline.value
 
         if (shouldTryNow) {
-            val result = withAutoAuthRetry { token ->
-                apiClient.uploadTravelEvent(baseUrl, token, event)
+            val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                apiClient.uploadTravelEvent(activeBase, token, event)
             }
             if (result is GatewayResult.Success) {
                 return true
@@ -538,8 +538,8 @@ class TravelCompanionCoordinator private constructor(
                         pendingTravelEventDao.deleteById(item.id)
                         continue
                     }
-                    val res = withAutoAuthRetry { token ->
-                        apiClient.uploadTravelEvent(baseUrl, token, req)
+                    val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                        apiClient.uploadTravelEvent(activeBase, token, req)
                     }
                     when {
                         res is GatewayResult.Success -> {
@@ -572,8 +572,8 @@ class TravelCompanionCoordinator private constructor(
                         pendingTravelEventDao.deleteById(item.id)
                         continue
                     }
-                    val res = withAutoAuthRetry { token ->
-                        apiClient.uploadLocation(baseUrl, token, req)
+                    val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                        apiClient.uploadLocation(activeBase, token, req)
                     }
                     when {
                         res is GatewayResult.Success -> {
@@ -600,8 +600,8 @@ class TravelCompanionCoordinator private constructor(
     override suspend fun refreshTripPlan(): GatewayResult<TripPlan?> {
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Success(activeTripPlanCache)
-        val res = withAutoAuthRetry { token ->
-            apiClient.fetchTravelPlan(baseUrl, token)
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.fetchTravelPlan(activeBase, token)
         }
         if (res is GatewayResult.Success) {
             val remote = res.data
@@ -633,8 +633,8 @@ class TravelCompanionCoordinator private constructor(
         hapticFeedbackEngine.perform(HapticEmotion.TAB_TICK)
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Success(true)
-        return withAutoAuthRetry { token ->
-            apiClient.deleteTravelPlan(baseUrl, token, prevId)
+        return withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.deleteTravelPlan(activeBase, token, prevId)
         }
     }
 
@@ -662,8 +662,8 @@ class TravelCompanionCoordinator private constructor(
     private suspend fun syncTripPlanToGateway(plan: TripPlan): GatewayResult<TripPlan> {
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Success(plan)
-        val res = withAutoAuthRetry { token ->
-            apiClient.saveTravelPlan(baseUrl, token, plan)
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.saveTravelPlan(activeBase, token, plan)
         }
         if (res is GatewayResult.Success) {
             persistTripPlanLocally(res.data)
@@ -800,15 +800,18 @@ class TravelCompanionCoordinator private constructor(
     }
 
     private suspend fun <T> withAutoAuthRetry(
-        call: suspend (token: String) -> GatewayResult<T>,
+        initialBaseUrl: String,
+        call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
     ): GatewayResult<T> {
+        val currentBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
         val token = authRepository.getActiveSessionToken()
             ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(token)
+        val first = call(currentBase, token)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                return call(refreshed.data.sessionToken)
+                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { currentBase }
+                return call(latestBase, refreshed.data.sessionToken)
             }
         }
         return first

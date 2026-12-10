@@ -231,9 +231,10 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
 
         var uploadRes = apiClient.uploadTelemetry(baseUrl, token, telemetryReq)
         if (uploadRes is GatewayResult.Error && uploadRes.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                uploadRes = apiClient.uploadTelemetry(baseUrl, refreshed.data.sessionToken, telemetryReq)
+                val latestBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
+                uploadRes = apiClient.uploadTelemetry(latestBaseUrl, refreshed.data.sessionToken, telemetryReq)
             }
         }
 

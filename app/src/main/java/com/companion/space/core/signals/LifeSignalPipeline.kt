@@ -230,14 +230,24 @@ class LifeSignalPipeline private constructor(
         )
         val first = apiClient.uploadLifeSignals(baseUrl, token, batch)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                apiClient.uploadLifeSignals(baseUrl, refreshed.data.sessionToken, batch)
+                val latestBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
+                apiClient.uploadLifeSignals(latestBaseUrl, refreshed.data.sessionToken, batch)
             }
         }
     }
 
-    private fun publishActiveCardsSnapshot() {
+    private fun publishActiveCardsSnapshot(nowSec: Double = System.currentTimeMillis() / 1000.0) {
+        // Evict stale non-persistent cards whose TTL elapsed without a removal callback
+        val iter = activeCardMap.entries.iterator()
+        while (iter.hasNext()) {
+            val card = iter.next().value
+            val ttl = card.ttlSeconds
+            if (!card.persist && ttl > 0 && card.capturedAt > 0.0 && (nowSec - card.capturedAt) > ttl) {
+                iter.remove()
+            }
+        }
         _activeCards.value = activeCardMap.values
             .sortedByDescending { it.capturedAt }
             .take(12)

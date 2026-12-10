@@ -66,6 +66,8 @@ interface AuthRepository {
     suspend fun pairWithQr(uri: ParsedQrPairingUri): GatewayResult<AuthSessionData>
     suspend fun trustCleartextHost(host: String) {}
     suspend fun refreshOrRecoverSession(): GatewayResult<AuthSessionData>
+    suspend fun refreshOrRecoverSession(failedSessionToken: String?): GatewayResult<AuthSessionData> =
+        refreshOrRecoverSession()
     suspend fun getActiveSessionToken(): String?
     suspend fun getGatewayBaseUrl(): String
     suspend fun probeAndSwitchHealthyEndpoint(): String? = null
@@ -73,6 +75,45 @@ interface AuthRepository {
     suspend fun revokeDevice(deviceId: String): GatewayResult<Boolean>
     suspend fun signOut(revokeRefresh: Boolean = true): GatewayResult<Boolean>
     fun discoverLanGateways(): Flow<List<DiscoveredGateway>>
+}
+
+/**
+ * Executes an authenticated gateway call with:
+ * 1. Fresh `baseUrl` and active session token lookup;
+ * 2. Deduplicated single-flight HTTP 401 refresh (`refreshOrRecoverSession(failedSessionToken)`)
+ *    followed by retry against the **latest** `getGatewayBaseUrl()` (honoring any LAN <-> Tailscale
+ *    failover performed during session recovery);
+ * 3. Optional transport-error (`httpCode == 0`) endpoint failover retry.
+ */
+suspend fun <T> AuthRepository.executeWithAutoAuthRetry(
+    initialBaseUrl: String? = null,
+    allowEndpointFailover: Boolean = false,
+    call: suspend (baseUrl: String, token: String) -> GatewayResult<T>,
+): GatewayResult<T> {
+    var activeBaseUrl = initialBaseUrl?.trim().takeIf { !it.isNullOrBlank() } ?: getGatewayBaseUrl()
+    if (activeBaseUrl.isBlank()) {
+        return GatewayResult.Error("尚未连接陪伴小屋")
+    }
+    var token = getActiveSessionToken()
+        ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
+
+    var result = call(activeBaseUrl, token)
+    if (allowEndpointFailover && result is GatewayResult.Error && result.httpCode == 0) {
+        val switched = probeAndSwitchHealthyEndpoint()
+        if (!switched.isNullOrBlank() && !switched.equals(activeBaseUrl, ignoreCase = true)) {
+            activeBaseUrl = switched
+            result = call(activeBaseUrl, token)
+        }
+    }
+    if (result is GatewayResult.Error && result.httpCode == 401) {
+        val refreshed = refreshOrRecoverSession(failedSessionToken = token)
+        if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
+            token = refreshed.data.sessionToken
+            val latestBaseUrl = getGatewayBaseUrl().ifBlank { activeBaseUrl }
+            return call(latestBaseUrl, token)
+        }
+    }
+    return result
 }
 
 interface CompanionRepository {

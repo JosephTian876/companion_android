@@ -88,8 +88,8 @@ class OfflineOutboxDrainer @Inject constructor(
                             droppedExpired++
                             continue
                         }
-                        val res = withAutoAuthRetry { token ->
-                            apiClient.uploadTravelEvent(baseUrl, token, req)
+                        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                            apiClient.uploadTravelEvent(activeBase, token, req)
                         }
                         when {
                             res is GatewayResult.Success -> {
@@ -117,8 +117,8 @@ class OfflineOutboxDrainer @Inject constructor(
                             droppedExpired++
                             continue
                         }
-                        val res = withAutoAuthRetry { token ->
-                            apiClient.uploadLocation(baseUrl, token, req)
+                        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                            apiClient.uploadLocation(activeBase, token, req)
                         }
                         when {
                             res is GatewayResult.Success -> {
@@ -153,16 +153,17 @@ class OfflineOutboxDrainer @Inject constructor(
                     audioPath = entry.audioUri,
                 )
                 val idempotencyKey = buildDiaryIdempotencyKey(entity)
+                val originalCapturedAtMs = entity.createdAtMs.takeIf { it > 0L } ?: nowMs
                 val request = NotebookFormatter.buildMomentRequest(
                     entry = entry,
                     mediaBase64 = attachment?.first,
                     mimeType = attachment?.second,
                     locationSnapshot = null,
-                    nowMs = nowMs,
+                    nowMs = originalCapturedAtMs,
                     idempotencyKey = idempotencyKey,
-                )
-                val res = withAutoAuthRetry { token ->
-                    apiClient.uploadMoment(baseUrl, token, request)
+                ).copy(capturedAt = originalCapturedAtMs / 1000.0)
+                val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                    apiClient.uploadMoment(activeBase, token, request)
                 }
                 when (res) {
                     is GatewayResult.Success -> {
@@ -179,14 +180,19 @@ class OfflineOutboxDrainer @Inject constructor(
                                 caption = request.caption.take(300),
                                 locationLabel = entry.locationLabel,
                                 pinnedToMap = res.data.pinnedToMap,
-                                createdAtMs = nowMs,
+                                createdAtMs = originalCapturedAtMs,
                             ),
                         )
                         diarySynced++
                     }
 
                     is GatewayResult.Error -> {
-                        if (!isPermanentClientFailure(res)) {
+                        if (isPermanentClientFailure(res)) {
+                            // Clear 'pending' so permanent 4xx (e.g. 413 payload too large) never
+                            // loops infinitely re-encoding images on every network restore!
+                            diaryEntryDao.clearPendingSync(entity.id, nowMs)
+                            droppedExpired++
+                        } else {
                             transientFailures++
                             if (isNetworkOfflineError(res)) break
                         }
@@ -211,15 +217,18 @@ class OfflineOutboxDrainer @Inject constructor(
         result is GatewayResult.Error && result.httpCode == 0
 
     private suspend fun <T> withAutoAuthRetry(
-        call: suspend (token: String) -> GatewayResult<T>,
+        initialBaseUrl: String,
+        call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
     ): GatewayResult<T> {
+        val currentBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
         val token = authRepository.getActiveSessionToken()
             ?: return GatewayResult.Error("尚未登录陪伴空间", httpCode = 401)
-        val first = call(token)
+        val first = call(currentBase, token)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                return call(refreshed.data.sessionToken)
+                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { currentBase }
+                return call(latestBase, refreshed.data.sessionToken)
             }
         }
         return first
@@ -289,7 +298,7 @@ class OfflineOutboxSyncWorker @AssistedInject constructor(
             runCatching {
                 WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                     UNIQUE_WORK_NAME,
-                    ExistingWorkPolicy.REPLACE,
+                    ExistingWorkPolicy.APPEND_OR_REPLACE,
                     buildWorkRequest(),
                 )
             }

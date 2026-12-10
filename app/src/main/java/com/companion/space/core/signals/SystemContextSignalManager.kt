@@ -422,8 +422,8 @@ class SystemContextSignalManager @Inject constructor(
             proactiveTravelMode = settings.proactiveTravelMode.wireValue,
             systemContext = payload,
         )
-        val res = withAutoAuthRetry { token ->
-            apiClient.uploadLifeSignals(baseUrl, token, batch)
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.uploadLifeSignals(activeBase, token, batch)
         }
         if (res is GatewayResult.Success) {
             lastPushedSignature = sig
@@ -444,15 +444,17 @@ class SystemContextSignalManager @Inject constructor(
     }
 
     private suspend fun <T> withAutoAuthRetry(
-        call: suspend (token: String) -> GatewayResult<T>,
+        initialBaseUrl: String,
+        call: suspend (baseUrl: String, token: String) -> GatewayResult<T>,
     ): GatewayResult<T> {
         val token = authRepository.getActiveSessionToken()
             ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(token)
+        val first = call(initialBaseUrl, token)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                return call(refreshed.data.sessionToken)
+                val latestBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
+                return call(latestBaseUrl, refreshed.data.sessionToken)
             }
         }
         return first
