@@ -549,6 +549,11 @@ data class LifeSignalCardPayload(
     @SerialName("ttl_seconds") val ttlSeconds: Int = 14400,
     val persist: Boolean = false,
     @SerialName("captured_at") val capturedAt: Double = 0.0,
+    // Backward-compatible aliases for legacy gateways alongside canonical CEP v2 fields (`stage`, `app_package`, `kind`, `progress_percent`)
+    val status: String? = null,
+    val source: String? = null,
+    @SerialName("card_type") val cardType: String? = null,
+    @SerialName("progress_pct") val progressPct: Int? = null,
 )
 
 @Serializable
@@ -684,6 +689,11 @@ data class MomentUploadRequest(
     @SerialName("weather_hint") val weatherHint: String = "",
     @SerialName("pin_to_map") val pinToMap: Boolean = false,
     @SerialName("idempotency_key") val idempotencyKey: String? = null,
+    // CEP v2 voice & media contract fields
+    @SerialName("media_type") val mediaType: String? = null,
+    @SerialName("audio_base64") val audioBase64: String? = null,
+    @SerialName("audio_duration_sec") val audioDurationSec: Double? = null,
+    val transcript: String? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)

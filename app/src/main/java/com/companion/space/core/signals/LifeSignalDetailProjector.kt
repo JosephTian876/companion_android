@@ -48,6 +48,7 @@ object LifeSignalDetailProjector {
         }
         val etaBucket = bucketizeEta(signal.etaMinutes)
         val capturedAtSec = signal.capturedAtMs / 1000.0
+        val sourceHint = signal.appLabel.ifBlank { signal.packageName }.takeIf { it.isNotBlank() }
 
         return when (detailLevel) {
             LifeSignalDetailLevel.FULL_RAW -> LifeSignalCardPayload(
@@ -81,6 +82,10 @@ object LifeSignalDetailProjector {
                 ttlSeconds = ttlSeconds,
                 persist = persistTransient,
                 capturedAt = capturedAtSec,
+                status = signal.stage,
+                source = sourceHint,
+                cardType = signal.kind,
+                progressPct = signal.progressPercent,
             )
 
             LifeSignalDetailLevel.RICH_COMPANION -> LifeSignalCardPayload(
@@ -114,6 +119,10 @@ object LifeSignalDetailProjector {
                 ttlSeconds = ttlSeconds,
                 persist = persistTransient,
                 capturedAt = capturedAtSec,
+                status = signal.stage,
+                source = sourceHint,
+                cardType = signal.kind,
+                progressPct = signal.progressPercent,
             )
 
             LifeSignalDetailLevel.BALANCED -> LifeSignalCardPayload(
@@ -147,6 +156,10 @@ object LifeSignalDetailProjector {
                 ttlSeconds = ttlSeconds,
                 persist = persistTransient,
                 capturedAt = capturedAtSec,
+                status = signal.stage,
+                source = sourceHint,
+                cardType = signal.kind,
+                progressPct = signal.progressPercent,
             )
 
             LifeSignalDetailLevel.MINIMAL -> LifeSignalCardPayload(
@@ -180,6 +193,10 @@ object LifeSignalDetailProjector {
                 ttlSeconds = ttlSeconds,
                 persist = persistTransient,
                 capturedAt = capturedAtSec,
+                status = signal.stage,
+                source = null,
+                cardType = signal.kind,
+                progressPct = signal.progressPercent,
             )
         }
     }

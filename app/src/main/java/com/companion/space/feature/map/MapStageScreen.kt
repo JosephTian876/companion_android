@@ -147,6 +147,8 @@ import androidx.compose.foundation.shape.CircleShape
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MapStageScreen(
+    onNavigateToCottage: () -> Unit = {},
+    onCloseMapView: () -> Unit = {},
     viewModel: MapStageViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -160,7 +162,6 @@ fun MapStageScreen(
     var showTravelPlanSheet by remember { mutableStateOf(false) }
     var showEarthMenu by remember { mutableStateOf(false) }
     var gpsOverlayState by remember { mutableStateOf(MapGpsHudPolicy.GpsOverlayState()) }
-    var liveNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     fun collapseGpsOverlay(trigger: GpsOverlayCollapseTrigger) {
         gpsOverlayState = MapGpsHudPolicy.reduceOverlayCollapse(gpsOverlayState, trigger)
@@ -170,14 +171,6 @@ fun MapStageScreen(
     val nativeCardListState = rememberLazyListState()
     val effectiveUploadingLocation = state.isUploadingLocation || state.locationTelemetry.isUploading
     val isStealthActive = state.settings.isLocationStealthActive()
-
-    LaunchedEffect(state.locationSnapshot?.capturedAt, state.locationTelemetry.lastSyncedAtMs) {
-        liveNowMs = System.currentTimeMillis()
-        while (true) {
-            delay(15_000L)
-            liveNowMs = System.currentTimeMillis()
-        }
-    }
 
     val webFileChooserLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -244,11 +237,15 @@ fun MapStageScreen(
         isAnyModalSheetOpen = anyModalSheetOpen,
     )
 
-    val globeAlpha by animateFloatAsState(
+    // Keep crossfade alpha as State<Float> read inside graphicsLayer draw phase -> zero 60fps recomposition!
+    val globeAlphaState = animateFloatAsState(
         targetValue = if (showLiveGlobeLayer) 1f else 0f,
         animationSpec = BotanicalMotion.effectsDefault(),
         label = "live_globe_crossfade",
     )
+    val needsGlobeAlphaLayer by remember {
+        androidx.compose.runtime.derivedStateOf { shouldApplyGlobeAlphaLayer(globeAlphaState.value) }
+    }
 
     // Predictive back & WebView modal back-stack:
     // 1) If LiveGlobeExpandedGpsOverlay is expanded, system Back collapses it first via a dedicated
@@ -313,10 +310,23 @@ fun MapStageScreen(
     }
 
     // Zero-reload live dark/light & OKLCH accent palette sync (never destroys WebGL2 context!).
+    // Passes full botanical dark/light background, surface & text tokens so dark #0C1613 aligns smoothly.
     val accentHex = remember(colors.accentPrimary) { colorToHexRgb(colors.accentPrimary) }
     val accentSoftHex = remember(colors.accentSoft) { colorToHexRgb(colors.accentSoft) }
     val surfaceHex = remember(colors.surface) { colorToHexRgb(colors.surface) }
-    LaunchedEffect(colors.isDark, accentHex, accentSoftHex, surfaceHex, retainedWebState.isMapReady) {
+    val backgroundHex = remember(colors.background) { colorToHexRgb(colors.background) }
+    val textPrimaryHex = remember(colors.textPrimary) { colorToHexRgb(colors.textPrimary) }
+    val textSecondaryHex = remember(colors.textSecondary) { colorToHexRgb(colors.textSecondary) }
+    LaunchedEffect(
+        colors.isDark,
+        accentHex,
+        accentSoftHex,
+        surfaceHex,
+        backgroundHex,
+        textPrimaryHex,
+        textSecondaryHex,
+        retainedWebState.isMapReady,
+    ) {
         if (retainedWebHost != null && retainedWebState.isMapReady) {
             viewModel.updateLastDarkTheme(colors.isDark)
             retainedWebHost.applyThemeLive(
@@ -324,6 +334,10 @@ fun MapStageScreen(
                 accentHex = accentHex,
                 accentSoftHex = accentSoftHex,
                 surfaceHex = surfaceHex,
+                backgroundHex = backgroundHex,
+                textPrimaryHex = textPrimaryHex,
+                textSecondaryHex = textSecondaryHex,
+                embedTheme = if (colors.isDark) "dark" else "light",
             )
         } else if (state.authenticatedMapUrl.isNullOrBlank()) {
             viewModel.refreshMapUrl(colors.isDark)
@@ -333,12 +347,14 @@ fun MapStageScreen(
     }
 
     // Bind native JS bridge callbacks while MapStageScreen is active (including 1:1 onViewChanged,
-    // co-build room updates, and native file chooser for 3D room photo / .glb / .vox uploads).
+    // navigateToCottage / closeMapView, co-build room updates, and native file chooser).
     // Uses rememberUpdatedState + live permission check so granting permission never invokes a
     // stale closure, and unbinds ALL Activity-scoped callbacks in onDispose to prevent ViewModel leaks.
     val latestHasLocationPermission by rememberUpdatedState(state.hasLocationPermission)
     val latestRequestLocationPermission by rememberUpdatedState(::requestLocationPermission)
     val latestWebFileChooserLauncher by rememberUpdatedState(webFileChooserLauncher)
+    val latestOnNavigateToCottage by rememberUpdatedState(onNavigateToCottage)
+    val latestOnCloseMapView by rememberUpdatedState(onCloseMapView)
     DisposableEffect(retainedWebHost, viewModel) {
         retainedWebHost?.bindScreenCallbacks(
             onOpenNativeSubView = viewModel::handleBridgeSubViewRequest,
@@ -383,6 +399,8 @@ fun MapStageScreen(
             // disk cache using the flushed HttpOnly mc_map_sid cookie (zero JVM heap OOM buffering).
             webResourceInterceptor = null,
             onRecoverAuthOnIo = viewModel::recoverMapAuthOn401,
+            onNavigateToCottage = { latestOnNavigateToCottage() },
+            onCloseMapView = { latestOnCloseMapView() },
         )
         onDispose {
             retainedWebHost?.unbindScreenCallbacks()
@@ -562,7 +580,6 @@ fun MapStageScreen(
             isGpsHudExpanded = gpsOverlayExpanded,
             gpsTelemetry = state.locationTelemetry,
             gpsSnapshot = state.locationSnapshot,
-            gpsNowMs = liveNowMs,
             isUploadingLocation = effectiveUploadingLocation,
             onToggleGpsHud = {
                 gpsOverlayState = MapGpsHudPolicy.reduceOverlayToggle(
@@ -576,7 +593,6 @@ fun MapStageScreen(
             MapTopGpsHudBar(
                 telemetry = state.locationTelemetry,
                 snapshot = state.locationSnapshot,
-                nowMs = liveNowMs,
                 isUploading = effectiveUploadingLocation,
                 isStealthActive = isStealthActive,
                 onUploadLocationNow = {
@@ -641,8 +657,8 @@ fun MapStageScreen(
                     .padding(bottom = 82.dp + navBarBottom)
                     .zIndex(if (showLiveGlobeLayer) 2f else 0f)
                     .let { base ->
-                        if (shouldApplyGlobeAlphaLayer(globeAlpha)) {
-                            base.graphicsLayer { alpha = globeAlpha }
+                        if (needsGlobeAlphaLayer) {
+                            base.graphicsLayer { alpha = globeAlphaState.value }
                         } else {
                             base
                         }
@@ -690,7 +706,6 @@ fun MapStageScreen(
                 visible = gpsOverlayExpanded,
                 telemetry = state.locationTelemetry,
                 snapshot = state.locationSnapshot,
-                nowMs = liveNowMs,
                 isUploading = effectiveUploadingLocation,
                 isStealthActive = isStealthActive,
                 onUploadLocationNow = {
@@ -1163,463 +1178,6 @@ fun MapStageScreen(
     }
 }
 
-/**
- * Single ultra-clean 48dp native header bar replacing the legacy double topbar and colliding pills:
- * - Sleek 3-segment switcher (`地图 | 场景 | 室内`)
- * - Compact collapsible GPS status pill (shown in live 3D Earth mode to reclaim ~40dp viewport)
- * - Compact clickable `PrivacyBadge` pill (opens `位置隐私` sheet; icon-only on narrow/large-font live mode)
- * - Compact `地球/轻简` toggle icon (tap switches Earth/Card; long-press opens menu with Refresh)
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun UnifiedLocationHeaderBar(
-    selectedSegment: MapTopSegment,
-    onSelectSegment: (MapTopSegment) -> Unit,
-    precision: String,
-    isSharingActive: Boolean,
-    isStealthActive: Boolean,
-    onOpenPrivacySheet: () -> Unit,
-    isLiveEarthActive: Boolean,
-    canUseLiveEarth: Boolean,
-    onToggleEarthCard: () -> Unit,
-    showEarthMenu: Boolean,
-    onOpenEarthMenu: () -> Unit,
-    onDismissEarthMenu: () -> Unit,
-    onForceRefreshEarth: () -> Unit,
-    onOpenTravelPlanSheet: () -> Unit,
-    showCompactGpsPill: Boolean,
-    isGpsHudExpanded: Boolean,
-    gpsTelemetry: LocationLiveTelemetry,
-    gpsSnapshot: LocationSnapshot?,
-    gpsNowMs: Long,
-    isUploadingLocation: Boolean,
-    onToggleGpsHud: () -> Unit,
-) {
-    val colors = BotanicalTheme.colors
-    val fontScale = LocalDensity.current.fontScale
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .background(colors.frostedCardStrong),
-        contentAlignment = Alignment.Center,
-    ) {
-        val useIconOnlyPrivacy = MapGpsHudPolicy.shouldUseIconOnlyPrivacyBadge(
-            availableWidthDp = maxWidth.value,
-            fontScale = fontScale,
-            showCompactGpsPill = showCompactGpsPill,
-        )
-        val itemSpacing = if (showCompactGpsPill) 6.dp else 8.dp
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
-        ) {
-            // 3-segment capsule: 地图 | 场景 | 室内
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(IntrinsicSize.Min)
-                    .heightIn(min = 34.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceElevated)
-                    .border(1.dp, colors.hairlineRim, CircleShape)
-                    .padding(2.5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MapTopSegment.entries.forEach { segment ->
-                    val isSelected = segment == selectedSegment
-                    val bgColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.accentPrimary else colors.surfaceElevated,
-                        animationSpec = tween(160),
-                        label = "map_seg_bg",
-                    )
-                    val txtColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.accentOnPrimary else colors.textSecondary,
-                        animationSpec = tween(160),
-                        label = "map_seg_txt",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(bgColor)
-                            .clickable { onSelectSegment(segment) }
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = segment.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = txtColor,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-            }
-
-            // Compact live GPS status pill (expands full telemetry & upload bar in live 3D Earth mode)
-            AnimatedVisibility(
-                visible = showCompactGpsPill,
-                enter = fadeIn(animationSpec = BotanicalMotion.effectsDefault()) +
-                    expandHorizontally(animationSpec = BotanicalMotion.spatialFast()),
-                exit = fadeOut(animationSpec = BotanicalMotion.effectsDefault()) +
-                    shrinkHorizontally(animationSpec = BotanicalMotion.spatialFast()),
-                label = "header_compact_gps_pill",
-            ) {
-                MapTopGpsCompactPill(
-                    telemetry = gpsTelemetry,
-                    snapshot = gpsSnapshot,
-                    nowMs = gpsNowMs,
-                    isUploading = isUploadingLocation,
-                    isStealthActive = isStealthActive,
-                    isExpanded = isGpsHudExpanded,
-                    onClick = onToggleGpsHud,
-                )
-            }
-
-            // Trailing compact PrivacyBadge pill -> opens 位置隐私 sheet
-            PrivacyBadge(
-                precision = precision,
-                isSharingActive = isSharingActive,
-                isStealthActive = isStealthActive,
-                compact = true,
-                iconOnly = useIconOnlyPrivacy,
-                modifier = Modifier.clickable(onClick = onOpenPrivacySheet),
-            )
-
-            // Trailing compact Earth/Card toggle icon (tap toggles, long-press opens Refresh menu)
-            Box {
-                val toggleBg = if (isLiveEarthActive) colors.accentSoft else colors.surfaceElevated
-                val toggleBorder = if (isLiveEarthActive) colors.accentBorder else colors.hairlineRim
-                val toggleTint = if (isLiveEarthActive) colors.accentPrimary else colors.textSecondary
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(MaterialTheme.shapes.extraSmall)
-                        .background(toggleBg)
-                        .border(1.dp, toggleBorder, MaterialTheme.shapes.extraSmall)
-                        .combinedClickable(
-                            onClick = {
-                                if (canUseLiveEarth) {
-                                    onToggleEarthCard()
-                                } else {
-                                    onOpenEarthMenu()
-                                }
-                            },
-                            onLongClick = onOpenEarthMenu,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (isLiveEarthActive) Icons.Rounded.Map else Icons.Rounded.Public,
-                        contentDescription = if (isLiveEarthActive) "切换为轻简卡片" else "切换为实景地球",
-                        tint = toggleTint,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = showEarthMenu,
-                    onDismissRequest = onDismissEarthMenu,
-                ) {
-                    if (canUseLiveEarth) {
-                        DropdownMenuItem(
-                            text = { Text(if (isLiveEarthActive) "切到轻简卡片" else "切到实景地球") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (isLiveEarthActive) Icons.Rounded.Map else Icons.Rounded.Public,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = {
-                                onDismissEarthMenu()
-                                onToggleEarthCard()
-                            },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("出行与旅途陪伴") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.FlightTakeoff,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        onClick = onOpenTravelPlanSheet,
-                    )
-                    DropdownMenuItem(
-                        text = { Text("刷新实景地球") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        onClick = onForceRefreshEarth,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Compact header status pill for live 3D Earth mode: preserves the breathing GNSS/Tailscale dot
- * plus concise precision/connection state and toggles the full [MapTopGpsHudBar] overlay on tap.
- */
-@Composable
-private fun MapTopGpsCompactPill(
-    telemetry: LocationLiveTelemetry,
-    snapshot: LocationSnapshot?,
-    nowMs: Long,
-    isUploading: Boolean,
-    isStealthActive: Boolean,
-    isExpanded: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = BotanicalTheme.colors
-    val effectiveTelemetry = telemetry.copy(isUploading = isUploading)
-    val syncAtMs = LocationHudFormatter.resolveEffectiveSyncAtMs(effectiveTelemetry, snapshot)
-    val isFresh = syncAtMs > 0L && (nowMs - syncAtMs) in 0L..120_000L
-    val compactLabel = MapGpsHudPolicy.formatCompactPillLabel(
-        telemetry = effectiveTelemetry,
-        snapshot = snapshot,
-        isUploading = isUploading,
-        isStealthActive = isStealthActive,
-    )
-    val pillContentDescription = MapGpsHudPolicy.buildCompactPillContentDescription(
-        telemetry = effectiveTelemetry,
-        snapshot = snapshot,
-        nowMs = nowMs,
-        isUploading = isUploading,
-        isStealthActive = isStealthActive,
-        isExpanded = isExpanded,
-    )
-
-    val dotColor by animateColorAsState(
-        targetValue = when {
-            isUploading -> colors.warmLamp
-            isStealthActive -> colors.warmLamp
-            !effectiveTelemetry.isOnline -> colors.coralAlert
-            effectiveTelemetry.isVpnConnected -> colors.success
-            isFresh -> colors.accentPrimary
-            else -> colors.textTertiary
-        },
-        animationSpec = tween(220),
-        label = "gps_compact_dot_color",
-    )
-    val dotPulsing = !isStealthActive && effectiveTelemetry.isOnline && isFresh
-
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isExpanded -> colors.accentSoft
-            isUploading -> colors.warmLampSoft
-            !effectiveTelemetry.isOnline -> colors.coralAlertSoft
-            else -> colors.surfaceElevated
-        },
-        animationSpec = tween(180),
-        label = "gps_compact_pill_bg",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isExpanded -> colors.accentBorder
-            isUploading -> colors.warmLampBorder
-            !effectiveTelemetry.isOnline -> colors.coralAlertBorder
-            else -> colors.hairlineRim
-        },
-        animationSpec = tween(180),
-        label = "gps_compact_pill_border",
-    )
-    val textColor by animateColorAsState(
-        targetValue = when {
-            isExpanded -> colors.accentPrimary
-            isUploading -> colors.textPrimary
-            !effectiveTelemetry.isOnline -> colors.coralAlert
-            else -> colors.textSecondary
-        },
-        animationSpec = tween(180),
-        label = "gps_compact_pill_fg",
-    )
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = BotanicalMotion.spatialFast(),
-        label = "gps_compact_chevron_rot",
-    )
-
-    Row(
-        modifier = Modifier
-            .heightIn(min = 34.dp)
-            .clip(CircleShape)
-            .background(containerColor)
-            .border(BorderStroke(1.dp, borderColor), CircleShape)
-            .clickable(onClick = onClick)
-            .semantics(mergeDescendants = true) {
-                role = Role.Button
-                stateDescription = if (isExpanded) "已展开" else "已收起"
-                contentDescription = pillContentDescription
-            }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        if (isUploading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(11.dp),
-                strokeWidth = 1.6.dp,
-                color = colors.warmLamp,
-            )
-        } else {
-            Box(
-                modifier = Modifier.size(9.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (dotPulsing) {
-                    GpsCompactPulsingHalo(color = dotColor)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-            }
-        }
-        Text(
-            text = compactLabel,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = textColor,
-            maxLines = 1,
-            softWrap = false,
-        )
-        Icon(
-            imageVector = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = null,
-            tint = textColor.copy(alpha = 0.85f),
-            modifier = Modifier
-                .size(15.dp)
-                .rotate(chevronRotation),
-        )
-    }
-}
-
-@Composable
-private fun GpsCompactPulsingHalo(color: Color) {
-    val pulseTransition = rememberInfiniteTransition(label = "gps_compact_pulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.38f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "gps_compact_pulse_scale",
-    )
-    Box(
-        modifier = Modifier
-            .size(8.dp)
-            .scale(pulseScale)
-            .clip(CircleShape)
-            .background(color.copy(alpha = 0.28f)),
-    )
-}
-
-@Composable
-private fun LiveGlobeExpandedGpsOverlay(
-    visible: Boolean,
-    telemetry: LocationLiveTelemetry,
-    snapshot: LocationSnapshot?,
-    nowMs: Long,
-    isUploading: Boolean,
-    isStealthActive: Boolean,
-    onUploadLocationNow: () -> Unit,
-    onOpenPrivacySheet: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = BotanicalTheme.colors
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier,
-        enter = expandVertically(
-            animationSpec = BotanicalMotion.spatialDefault(),
-            expandFrom = Alignment.Top,
-        ) + fadeIn(animationSpec = BotanicalMotion.effectsDefault()),
-        exit = shrinkVertically(
-            animationSpec = BotanicalMotion.spatialDefault(),
-            shrinkTowards = Alignment.Top,
-        ) + fadeOut(animationSpec = BotanicalMotion.effectsDefault()),
-        label = "live_globe_gps_hud_overlay",
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = colors.frostedCardStrong,
-            shadowElevation = if (colors.isDark) 6.dp else 4.dp,
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                MapTopGpsHudBar(
-                    telemetry = telemetry,
-                    snapshot = snapshot,
-                    nowMs = nowMs,
-                    isUploading = isUploading,
-                    isStealthActive = isStealthActive,
-                    onUploadLocationNow = onUploadLocationNow,
-                    onOpenPrivacySheet = onOpenPrivacySheet,
-                )
-                HorizontalDivider(
-                    color = colors.hairlineRim.copy(alpha = 0.75f),
-                    thickness = 0.75.dp,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MapTopGpsHudBar(
-    telemetry: LocationLiveTelemetry,
-    snapshot: LocationSnapshot?,
-    nowMs: Long,
-    isUploading: Boolean,
-    isStealthActive: Boolean,
-    onUploadLocationNow: () -> Unit,
-    onOpenPrivacySheet: () -> Unit,
-) {
-    val colors = BotanicalTheme.colors
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.frostedCardStrong)
-            .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        LiveGpsStatusChip(
-            telemetry = telemetry.copy(isUploading = isUploading),
-            snapshot = snapshot,
-            nowMs = nowMs,
-            onClick = onOpenPrivacySheet,
-            modifier = Modifier.weight(1f),
-        )
-        QuickLocationUploadButton(
-            isUploading = isUploading,
-            enabled = !isStealthActive,
-            onClick = onUploadLocationNow,
-        )
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NativeSceneStageContent(
@@ -1955,100 +1513,7 @@ private fun IndoorStageContent(
 private fun SceneChatHistoryCard(
     roleName: String,
     messages: List<SceneChatMessage>,
-) {
-    val colors = BotanicalTheme.colors
-    GlassCard {
-        Text(
-            text = "室内轻聊记录",
-            style = MaterialTheme.typography.titleSmall,
-            color = colors.textSecondary,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            messages.forEach { msg ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(
-                                if (msg.isUser) colors.accentSoft else colors.surfaceElevated,
-                            )
-                            .border(
-                                1.dp,
-                                if (msg.isUser) colors.accentBorder else colors.hairlineRim,
-                                MaterialTheme.shapes.medium,
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = if (msg.isUser) msg.text else "$roleName：${msg.text}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SceneLightChatBar(
-    roleName: String,
-    chatInput: String,
-    isSending: Boolean,
-    onChatInputChange: (String) -> Unit,
-    onSend: () -> Unit,
-) {
-    val colors = BotanicalTheme.colors
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = MaterialTheme.shapes.large,
-        color = colors.frostedCardStrong,
-        border = BorderStroke(1.dp, colors.hairlineRim),
-        shadowElevation = if (colors.isDark) 3.dp else 1.5.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = chatInput,
-                onValueChange = onChatInputChange,
-                placeholder = { Text("在房间里轻声对${roleName}说…") },
-                singleLine = true,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(
-                onClick = onSend,
-                enabled = !isSending && chatInput.isNotBlank(),
-            ) {
-                if (isSending) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.accentPrimary,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "发送轻聊",
-                        tint = colors.accentPrimary,
-                    )
-                }
-            }
-        }
-    }
-}
+) = MapStageSceneChatHistoryCard(roleName = roleName, messages = messages)
 
 /**
  * Triggers that cleanly collapse [LiveGlobeExpandedGpsOverlay] in live 3D Earth mode.

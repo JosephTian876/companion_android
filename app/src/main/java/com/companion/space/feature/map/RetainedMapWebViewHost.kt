@@ -387,25 +387,40 @@ object RetainedMapWebViewHelper {
         accentHex: String? = null,
         accentSoftHex: String? = null,
         surfaceHex: String? = null,
+        backgroundHex: String? = null,
+        textPrimaryHex: String? = null,
+        textSecondaryHex: String? = null,
+        embedTheme: String? = null,
     ): String {
         val mode = if (isDark) "dark" else "light"
         val safeAccent = accentHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeSoft = accentSoftHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeSurface = surfaceHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeBackground = backgroundHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeTextPrimary = textPrimaryHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeTextSecondary = textSecondaryHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeEmbedTheme = embedTheme?.trim()?.lowercase()?.takeIf { SAFE_EVENT_TYPE_REGEX.matches(it) } ?: mode
         val paletteParts = buildList {
             safeAccent?.let { add("accent:'$it'") }
             safeSoft?.let { add("accentSoft:'$it'") }
             safeSurface?.let { add("surface:'$it'") }
+            safeBackground?.let { add("background:'$it'") }
+            safeTextPrimary?.let { add("textPrimary:'$it'") }
+            safeTextSecondary?.let { add("textSecondary:'$it'") }
+            add("embedTheme:'$safeEmbedTheme'")
         }
         val paletteObj = "{${paletteParts.joinToString(",")}}"
         return "(function(m,p){try{" +
             "var r=document.documentElement;" +
-            "if(r){r.dataset.theme=m;" +
+            "if(r){r.dataset.theme=m;r.dataset.embedTheme=p.embedTheme||m;" +
             "if(p.accent)r.style.setProperty('--mc-accent',p.accent);" +
             "if(p.accentSoft)r.style.setProperty('--mc-accent-soft',p.accentSoft);" +
-            "if(p.surface)r.style.setProperty('--mc-surface',p.surface);}" +
+            "if(p.surface)r.style.setProperty('--mc-surface',p.surface);" +
+            "if(p.background){r.style.setProperty('--mc-bg',p.background);r.style.setProperty('--mc-canvas',p.background);}" +
+            "if(p.textPrimary)r.style.setProperty('--mc-text',p.textPrimary);" +
+            "if(p.textSecondary)r.style.setProperty('--mc-text-muted',p.textSecondary);}" +
             "if(typeof window.__MC_SET_THEME__==='function'){window.__MC_SET_THEME__(m,p);}" +
-            "var d={theme:m,dark:(m==='dark'),palette:p};" +
+            "var d={theme:m,dark:(m==='dark'),embedTheme:(p.embedTheme||m),palette:p};" +
             "window.dispatchEvent(new CustomEvent('companion:theme-changed',{detail:d}));" +
             "window.dispatchEvent(new CustomEvent('companion:theme-change',{detail:d}));" +
             "}catch(e){}})('$mode',$paletteObj);"
@@ -656,6 +671,10 @@ class RetainedMapWebViewHost(
         accentHex: String? = null,
         accentSoftHex: String? = null,
         surfaceHex: String? = null,
+        backgroundHex: String? = null,
+        textPrimaryHex: String? = null,
+        textSecondaryHex: String? = null,
+        embedTheme: String? = null,
     ) {
         val wv = webView ?: return
         val script = RetainedMapWebViewHelper.buildSetThemeScript(
@@ -663,6 +682,10 @@ class RetainedMapWebViewHost(
             accentHex = accentHex,
             accentSoftHex = accentSoftHex,
             surfaceHex = surfaceHex,
+            backgroundHex = backgroundHex,
+            textPrimaryHex = textPrimaryHex,
+            textSecondaryHex = textSecondaryHex,
+            embedTheme = embedTheme,
         )
         runCatching { wv.evaluateJavascript(script, null) }
     }

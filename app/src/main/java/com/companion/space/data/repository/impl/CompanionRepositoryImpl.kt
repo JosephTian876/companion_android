@@ -302,6 +302,7 @@ class CompanionRepositoryImpl @Inject constructor(
                                 activityHint = if (summaryQuote.isNotBlank()) "布置房间" else "",
                                 shortQuote = summaryQuote,
                             )
+                            apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
                             scheduleMapSceneRefresh()
                         }
                         is CompanionPushEvent.RoomProposalCreated -> {
@@ -325,11 +326,13 @@ class CompanionRepositoryImpl @Inject constructor(
                             if (event.decision.decision.equals("approved", ignoreCase = true) ||
                                 event.decision.status.equals("approved", ignoreCase = true)
                             ) {
+                                apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
                                 scheduleMapSceneRefresh()
                             }
                         }
                         is CompanionPushEvent.IndoorLayoutUpdated -> {
                             _mapLiveEvents.tryEmit(event)
+                            apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
                             scheduleMapSceneRefresh()
                         }
                         is CompanionPushEvent.PhotoPinned -> {

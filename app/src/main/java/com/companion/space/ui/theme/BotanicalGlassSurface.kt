@@ -5,12 +5,10 @@ import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithCache
@@ -33,6 +31,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -89,17 +88,51 @@ object BotanicalGlassPolicy {
  */
 @Stable
 class BotanicalGlassBackdropState internal constructor(
-    internal val sourceLayer: GraphicsLayer,
+    internal val sourceLayer: GraphicsLayer?,
 ) {
-    internal var sourcePositionInRoot: Offset by mutableStateOf(Offset.Zero)
-    internal var hasRecordedContent: Boolean by mutableStateOf(false)
+    // Plain non-Snapshot fields: NEVER mutate Compose MutableState inside drawWithContent(),
+    // eliminating draw-phase recomposition feedback loops completely.
+    @Volatile
+    internal var sourcePositionInRoot: Offset = Offset.Zero
+
+    @Volatile
+    internal var hasRecordedContent: Boolean = false
+
+    @Volatile
     internal var isRecording: Boolean = false
+
+    private val activeConsumerCount = AtomicInteger(0)
+
+    internal val hasActiveConsumers: Boolean
+        get() = activeConsumerCount.get() > 0
+
+    internal fun attachConsumer(): Int = activeConsumerCount.incrementAndGet()
+
+    internal fun detachConsumer(): Int {
+        val next = activeConsumerCount.decrementAndGet().coerceAtLeast(0)
+        if (next == 0) {
+            hasRecordedContent = false
+        }
+        return next
+    }
+
+    internal fun shouldRecordOffscreenLayer(): Boolean =
+        sourceLayer != null && hasActiveConsumers && !isRecording
 
     /** Clears recorded content flag so glass surfaces never sample stale frames when source is disabled. */
     fun invalidateRecordedContent() {
         hasRecordedContent = false
     }
+
+    companion object {
+        internal fun createForTest(): BotanicalGlassBackdropState =
+            BotanicalGlassBackdropState(sourceLayer = null)
+    }
 }
+
+private class PositionHolder(
+    @Volatile var value: Offset = Offset.Zero,
+)
 
 val LocalBotanicalGlassBackdrop = compositionLocalOf<BotanicalGlassBackdropState?> { null }
 
@@ -111,7 +144,8 @@ fun rememberBotanicalGlassBackdropState(): BotanicalGlassBackdropState {
 
 /**
  * Marks a background composable (such as a wallpaper or [NavHost] sibling behind [FloatingNavIsland])
- * as a live GPU backdrop source on Android 12+ (API 31+). No-op on API < 31 or when [enabled] is false.
+ * as a live GPU backdrop source on Android 12+ (API 31+). No-op on API < 31, when [enabled] is false,
+ * or when zero frosted glass consumers are currently mounted (zero wasted full-screen GPU copies!).
  */
 fun Modifier.botanicalGlassSource(
     state: BotanicalGlassBackdropState,
@@ -123,6 +157,12 @@ fun Modifier.botanicalGlassSource(
             state.sourcePositionInRoot = coords.positionInRoot()
         }
         .drawWithContent {
+            val layer = state.sourceLayer
+            if (layer == null || !state.hasActiveConsumers) {
+                state.hasRecordedContent = false
+                drawContent()
+                return@drawWithContent
+            }
             val w = size.width.roundToInt()
             val h = size.height.roundToInt()
             if (w <= 0 || h <= 0) {
@@ -135,14 +175,14 @@ fun Modifier.botanicalGlassSource(
             }
             state.isRecording = true
             try {
-                state.sourceLayer.record(size = IntSize(w, h)) {
+                layer.record(size = IntSize(w, h)) {
                     this@drawWithContent.drawContent()
                 }
                 state.hasRecordedContent = true
             } finally {
                 state.isRecording = false
             }
-            drawLayer(state.sourceLayer)
+            drawLayer(layer)
         }
 }
 
@@ -315,11 +355,16 @@ fun Modifier.botanicalFrostedGlassBackdrop(
     return composed {
         val backdrop = LocalBotanicalGlassBackdrop.current ?: return@composed this
         val sliceLayer = rememberGraphicsLayer()
-        var myPositionInRoot by remember { mutableStateOf(Offset.Zero) }
+        val myPositionHolder = remember { PositionHolder() }
+
+        DisposableEffect(backdrop) {
+            backdrop.attachConsumer()
+            onDispose { backdrop.detachConsumer() }
+        }
 
         this
             .onGloballyPositioned { coords ->
-                myPositionInRoot = coords.positionInRoot()
+                myPositionHolder.value = coords.positionInRoot()
             }
             .drawWithCache {
                 val maxRadius = min(size.width * 0.5f, size.height * 0.5f)
@@ -344,19 +389,22 @@ fun Modifier.botanicalFrostedGlassBackdrop(
                 }
 
                 onDrawWithContent {
-                    if (composeBlurEffect != null &&
+                    val srcLayer = backdrop.sourceLayer
+                    if (srcLayer != null &&
+                        composeBlurEffect != null &&
                         backdrop.hasRecordedContent &&
                         !backdrop.isRecording
                     ) {
                         val w = size.width.roundToInt()
                         val h = size.height.roundToInt()
                         if (w > 0 && h > 0) {
-                            val dx = backdrop.sourcePositionInRoot.x - myPositionInRoot.x
-                            val dy = backdrop.sourcePositionInRoot.y - myPositionInRoot.y
+                            val myPos = myPositionHolder.value
+                            val dx = backdrop.sourcePositionInRoot.x - myPos.x
+                            val dy = backdrop.sourcePositionInRoot.y - myPos.y
                             runCatching {
                                 sliceLayer.record(size = IntSize(w, h)) {
                                     translate(left = dx, top = dy) {
-                                        drawLayer(backdrop.sourceLayer)
+                                        drawLayer(srcLayer)
                                     }
                                 }
                                 sliceLayer.renderEffect = composeBlurEffect

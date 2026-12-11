@@ -29,7 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Regression suite for Phase 2 Track 3:
+ * Regression suite for Android 14–16 background FGS, Health Connect, border precision, audio, and WebView OOM hardening:
  * 1. Android 14-16 boot location FGS background-permission guard.
  * 2. Health Connect background permission guard, overlapping sleep deduplication,
  *    and resting HR vs 24h average HR separation.

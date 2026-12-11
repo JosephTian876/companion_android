@@ -171,6 +171,7 @@ class ReadTogetherViewModel @Inject constructor(
 
     private var wsSessionActive = false
     private var wsInitialized = false
+    private var activeRoomUrl: String? = null
     private var reconnectAttempt = 0
     private var wsFramesJob: Job? = null
     private var wsConnJob: Job? = null
@@ -226,10 +227,16 @@ class ReadTogetherViewModel @Inject constructor(
         initialValue = ReadTogetherUiState(),
     )
 
-    fun startNovelSessionIfNeeded() {
+    fun startNovelSessionIfNeeded(initialRoomUrl: String? = null) {
+        val cleanUrl = initialRoomUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanUrl != null && cleanUrl != activeRoomUrl) {
+            wsInitialized = true
+            connectNovelRoom(explicitRoomUrl = cleanUrl)
+            return
+        }
         if (wsInitialized) return
         wsInitialized = true
-        connectNovelRoom()
+        connectNovelRoom(explicitRoomUrl = cleanUrl)
     }
 
     fun refreshNovelRoomAndLibrary() {
@@ -238,14 +245,15 @@ class ReadTogetherViewModel @Inject constructor(
                 runCatching { togetherSocketClient.sendNovelLibraryRequest() }
             }
         } else {
-            connectNovelRoom()
+            connectNovelRoom(explicitRoomUrl = activeRoomUrl)
         }
     }
 
-    private fun connectNovelRoom() {
+    private fun connectNovelRoom(explicitRoomUrl: String? = null) {
         viewModelScope.launch {
+            val cleanExplicitUrl = explicitRoomUrl?.trim()?.takeIf { it.isNotEmpty() }
             val baseUrl = authRepository.getGatewayBaseUrl()
-            if (baseUrl.isBlank()) {
+            if (cleanExplicitUrl == null && baseUrl.isBlank()) {
                 internal.update {
                     it.copy(
                         shelfTab = BookshelfTab.LOCAL,
@@ -257,36 +265,41 @@ class ReadTogetherViewModel @Inject constructor(
             }
 
             internal.update { it.copy(isConnectingRoom = true, statusMessage = null) }
-            when (val roomRes = togetherRepository.createTogetherRoom("novel")) {
-                is GatewayResult.Error -> {
-                    internal.update {
-                        it.copy(
-                            isConnectingRoom = false,
-                            shelfTab = if (it.serverBooks.isEmpty()) BookshelfTab.LOCAL else it.shelfTab,
-                            statusMessage = "在线共读未就绪（${roomRes.message.ifBlank { "请确认电脑端一起陪伴已启动" }}），仍可阅读本机电子书",
-                        )
-                    }
-                }
-
-                is GatewayResult.Success -> {
-                    val token = authRepository.getActiveSessionToken()
-                    wsSessionActive = true
-                    reconnectAttempt = 0
-                    attachSocketCollectors()
-                    val connRes = togetherSocketClient.connect(
-                        roomUrl = roomRes.data.url,
-                        sessionToken = token,
-                        nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_CALL,
-                    )
-                    if (connRes.isFailure) {
-                        wsSessionActive = false
+            val resolvedRoomUrl = if (cleanExplicitUrl != null) {
+                cleanExplicitUrl
+            } else {
+                when (val roomRes = togetherRepository.createTogetherRoom("novel")) {
+                    is GatewayResult.Error -> {
                         internal.update {
                             it.copy(
                                 isConnectingRoom = false,
-                                statusMessage = connRes.exceptionOrNull()?.message ?: "共读房间连接失败",
+                                shelfTab = if (it.serverBooks.isEmpty()) BookshelfTab.LOCAL else it.shelfTab,
+                                statusMessage = "在线共读未就绪（${roomRes.message.ifBlank { "请确认电脑端一起陪伴已启动" }}），仍可阅读本机电子书",
                             )
                         }
+                        return@launch
                     }
+
+                    is GatewayResult.Success -> roomRes.data.resolvedUrl.ifBlank { roomRes.data.url }
+                }
+            }
+            val token = authRepository.getActiveSessionToken()
+            activeRoomUrl = resolvedRoomUrl
+            wsSessionActive = true
+            reconnectAttempt = 0
+            attachSocketCollectors()
+            val connRes = togetherSocketClient.connect(
+                roomUrl = resolvedRoomUrl,
+                sessionToken = token,
+                nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_CALL,
+            )
+            if (connRes.isFailure) {
+                wsSessionActive = false
+                internal.update {
+                    it.copy(
+                        isConnectingRoom = false,
+                        statusMessage = connRes.exceptionOrNull()?.message ?: "共读房间连接失败",
+                    )
                 }
             }
         }
@@ -458,7 +471,7 @@ class ReadTogetherViewModel @Inject constructor(
             val freshToken = authRepository.getActiveSessionToken()
             val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
             if (res.isFailure) {
-                connectNovelRoom()
+                connectNovelRoom(explicitRoomUrl = activeRoomUrl)
             }
         }
     }

@@ -147,6 +147,7 @@ class GatewayApiClient(
 
     private data class CachedMobileBundle(
         val etag: String,
+        val topologyVersion: String,
         val scene: MapSceneState,
         val cachedAtMs: Long,
         val hasBootstrap: Boolean,
@@ -164,8 +165,32 @@ class GatewayApiClient(
         } else {
             val clean = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
             mobileBundleCache.remove(clean)
+            mobileBundleCache.remove("$clean#lite")
             legacyBootstrapCache.remove(clean)
             mobileBundleUnsupportedHosts.remove(clean)
+        }
+    }
+
+    /**
+     * Marks cached world/room topology stale without dropping the last-known [MapSceneState],
+     * forcing the next `/map/api/mobile-bundle` request to fetch `?include_bootstrap=1`.
+     */
+    fun invalidateMapTopologyCache(baseUrl: String? = null) {
+        if (baseUrl.isNullOrBlank()) {
+            mobileBundleCache.keys.toList().forEach { key ->
+                mobileBundleCache.computeIfPresent(key) { _, cur ->
+                    cur.copy(etag = "", hasBootstrap = false)
+                }
+            }
+            legacyBootstrapCache.clear()
+        } else {
+            val clean = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
+            listOf(clean, "$clean#lite").forEach { key ->
+                mobileBundleCache.computeIfPresent(key) { _, cur ->
+                    cur.copy(etag = "", hasBootstrap = false)
+                }
+            }
+            legacyBootstrapCache.remove(clean)
         }
     }
 
@@ -1178,12 +1203,65 @@ class GatewayApiClient(
                             val resolvedEtag = bundleRaw.etag?.takeIf { it.isNotBlank() }
                                 ?: extractBundleRevisionEtag(bundleRaw.body)
                                 ?: cached?.etag.orEmpty()
+                            val incomingTopology = extractBundleTopologyVersion(bundleRaw.body, decoded.data)
+                            val hasInlineBootstrap = hasInlineBootstrapGeometry(bundleRaw.body)
+
+                            // Even after hasBootstrap=true, automatically re-fetch ?include_bootstrap=1
+                            // whenever the server signals a world/room topology change (e.g. topology_version,
+                            // bootstrap_revision, layout_rev, space_id, room_count, or world_mode change).
+                            val topologyChanged = !lite &&
+                                !needBootstrap &&
+                                !hasInlineBootstrap &&
+                                cached != null &&
+                                cached.hasBootstrap &&
+                                shouldRefreshBootstrapTopology(
+                                    cachedTopology = cached.topologyVersion,
+                                    incomingTopology = incomingTopology,
+                                    cachedEtag = cached.etag,
+                                    incomingEtag = resolvedEtag,
+                                )
+
+                            if (topologyChanged) {
+                                val bootRaw = executeJson(
+                                    baseUrl = cleanBase,
+                                    path = "/map/api/mobile-bundle?include_bootstrap=1",
+                                    method = "GET",
+                                    authToken = sessionToken,
+                                    bodyJson = null,
+                                )
+                                if (bootRaw is RawResponse.Http && bootRaw.code in 200..299) {
+                                    val bootDecoded = bootRaw.decodeMobileBundle(
+                                        baseUrl = cleanBase,
+                                        previousCached = null,
+                                    )
+                                    if (bootDecoded is GatewayResult.Success) {
+                                        val bootEtag = bootRaw.etag?.takeIf { it.isNotBlank() }
+                                            ?: extractBundleRevisionEtag(bootRaw.body)
+                                            ?: resolvedEtag
+                                        val bootTopology = extractBundleTopologyVersion(bootRaw.body, bootDecoded.data)
+                                            .ifBlank { incomingTopology }
+                                        val refreshedEntry = CachedMobileBundle(
+                                            etag = bootEtag,
+                                            topologyVersion = bootTopology,
+                                            scene = bootDecoded.data,
+                                            cachedAtMs = System.currentTimeMillis(),
+                                            hasBootstrap = true,
+                                        )
+                                        mobileBundleCache[cacheKey] = refreshedEntry
+                                        mobileBundleCache[cleanBase] = refreshedEntry
+                                        return bootDecoded
+                                    }
+                                }
+                            }
+
                             val entry = CachedMobileBundle(
                                 etag = resolvedEtag,
+                                topologyVersion = incomingTopology.ifBlank { cached?.topologyVersion.orEmpty() },
                                 scene = decoded.data,
                                 cachedAtMs = System.currentTimeMillis(),
                                 hasBootstrap = cached?.hasBootstrap == true ||
                                     needBootstrap ||
+                                    hasInlineBootstrap ||
                                     decoded.data.indoorSpaces.isNotEmpty() ||
                                     decoded.data.virtualNodes.isNotEmpty(),
                             )
@@ -1751,6 +1829,101 @@ class GatewayApiClient(
             root.stringField("revision"),
         ) ?: return null
         return if (rev.startsWith("\"") || rev.startsWith("W/\"")) rev else "\"$rev\""
+    }
+
+    internal fun hasInlineBootstrapGeometry(rawBody: String): Boolean {
+        if (rawBody.isBlank()) return false
+        val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return false
+        val dataObj = (root["data"] as? JsonObject) ?: root
+        val boot = dataObj["bootstrap"] as? JsonObject
+        if (boot != null && boot.isNotEmpty()) return true
+        val spaces = dataObj["indoor_spaces"] as? JsonArray
+        return spaces != null && spaces.isNotEmpty()
+    }
+
+    internal fun extractBundleTopologyVersion(
+        rawBody: String,
+        decodedScene: MapSceneState? = null,
+    ): String {
+        if (rawBody.isBlank()) return ""
+        val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return ""
+        val dataObj = (root["data"] as? JsonObject) ?: root
+        val indoorSummary = dataObj["indoor_summary"] as? JsonObject
+        val snapshotObj = dataObj["snapshot"] as? JsonObject
+        val bootstrapObj = dataObj["bootstrap"] as? JsonObject
+
+        val explicitVersion = firstNonBlank(
+            dataObj.stringField("topology_version"),
+            root.stringField("topology_version"),
+            dataObj.stringField("bootstrap_revision"),
+            dataObj.stringField("bootstrap_etag"),
+            bootstrapObj?.stringField("topology_version"),
+            indoorSummary?.stringField("topology_version"),
+            indoorSummary?.stringField("layout_rev"),
+            indoorSummary?.intField("layout_rev")?.toString(),
+        )
+
+        val spaceId = firstNonBlank(
+            indoorSummary?.stringField("space_id"),
+            indoorSummary?.stringField("indoor_space_id"),
+            snapshotObj?.stringField("indoor_space_id"),
+            decodedScene?.activeSpaceId,
+        ).orEmpty()
+        val roomCount = indoorSummary?.intField("room_count")
+            ?: (indoorSummary?.get("rooms") as? JsonArray)?.size
+        val roomIds = (indoorSummary?.get("rooms") as? JsonArray)
+            ?.mapNotNull { el ->
+                when (el) {
+                    is JsonPrimitive -> el.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    is JsonObject -> firstNonBlank(el.stringField("room_id"), el.stringField("id"), el.stringField("name"))
+                    else -> null
+                }
+            }
+            ?.sorted()
+            ?.joinToString(",")
+            .orEmpty()
+        val worldMode = firstNonBlank(
+            dataObj.stringField("world_mode"),
+            snapshotObj?.stringField("world_mode"),
+            (dataObj["world"] as? JsonObject)?.stringField("world_mode"),
+            decodedScene?.worldMode,
+        ).orEmpty()
+        val worldName = firstNonBlank(
+            dataObj.stringField("world_name"),
+            snapshotObj?.stringField("world_name"),
+            (dataObj["world"] as? JsonObject)?.stringField("name"),
+            decodedScene?.worldName,
+        ).orEmpty()
+
+        return buildList {
+            if (!explicitVersion.isNullOrBlank()) add("tv=$explicitVersion")
+            if (worldMode.isNotBlank()) add("wm=$worldMode")
+            if (worldName.isNotBlank()) add("wn=$worldName")
+            if (spaceId.isNotBlank()) add("sp=$spaceId")
+            if (roomCount != null) add("rc=$roomCount")
+            if (roomIds.isNotBlank()) add("rm=$roomIds")
+        }.joinToString("|")
+    }
+
+    internal fun shouldRefreshBootstrapTopology(
+        cachedTopology: String,
+        incomingTopology: String,
+        cachedEtag: String,
+        incomingEtag: String,
+    ): Boolean {
+        val cleanCached = cachedTopology.trim()
+        val cleanIncoming = incomingTopology.trim()
+        if (cleanIncoming.isNotEmpty() && cleanCached.isNotEmpty() && cleanIncoming != cleanCached) {
+            return true
+        }
+        if (cleanCached.isEmpty() && cleanIncoming.contains("tv=")) {
+            return true
+        }
+        val cleanInEtag = incomingEtag.trim()
+        if (cleanInEtag.isNotEmpty() && cleanInEtag != cachedEtag.trim() && cleanInEtag.contains("topo", ignoreCase = true)) {
+            return true
+        }
+        return false
     }
 
     private fun mergeMapSceneStates(
