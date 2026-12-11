@@ -1,5 +1,35 @@
 # 陪伴空间 (`com.companion.space`) 发布说明
 
+## v1.0.0-beta.6 (Build 10005) — 安全与 3D 地图冷启加固 × Android 14–16 后台/健康/全双工语音打磨 × CEP v2 生态协同与 Compose 性能重构
+
+本版本为 `v1.0.0-beta.1 ~ beta.5` 的**同签名无损覆盖升级版**，系统性加固安全边界、冷启动与弱网韧性、Android 14–16 后台与健康/语音/WebView 稳定性，全面对齐陪伴地图 `v1.0.0` 与 CEP v2 生态协议，并对核心 Compose 页面完成模块化拆分与绘制性能优化（全部桌面图标预设与视觉样式完整保留）。
+
+### 核心升级一览
+
+#### 1. 安全边界加固、3D 地图冷启生命周期修复与源隔离 WebView 桥接
+- **3D 地图冷启动防误杀**：将 `RetainedMapWebViewHost.releaseWebView()`（仅取消子协程）与 `destroy()`（仅在 `MainActivity.onDestroy()` 释放 Activity 作用域）解耦，彻底修复 `/status` 返回前初始态误杀地图初始化协程的问题。
+- **跨源重定向凭证防护与零明文 Token URL**：将明文拦截与跨源鉴权剥离拦截器升级为 OkHttp 网络层拦截器（覆盖 `HTTPS → HTTP` 302 跨源跳转并剥离 `Authorization` / `X-Companion-Mobile-Token`），Coil 图像加载同步跨源剥离凭证；彻底取消 `/map/?token=` URL 参数传参，改由安全请求头与同步刷盘的 `HttpOnly` Cookie 认证；拒绝十六进制/八进制/整型伪装公网 IP 并兼容合法下划线局域网主机名。
+- **源隔离 WebView 桥接与正式签名护栏**：优先采用 Chromium `WebViewCompat.addWebMessageListener`（`CompanionAndroidChannel`）并严格限制为主框架同源调用，新增「跳转陪伴小屋」与「关闭地图视图」双向桥接；Release Gradle 构建默认拦截静默回退调试签名，并补全备份模块 ProGuard 保留规则。
+
+#### 2. 冷启动可信主机就绪门控、单飞 401 续签与弱网实时通道韧性
+- **冷启动可信主机门控与单飞续签**：在 `AuthRepositoryImpl` 中等待持久化可信主机就绪后再发起冷启动请求；`refreshOrRecoverSession(failedSessionToken)` 支持单飞并发去重，在局域网 / Tailscale 切路后始终读取最新 `baseUrl` 重试。
+- **令牌保险箱、长连与离线发件箱加固**：`ResilientTokenVault` 在 IO 线程采用同步 `.commit()` 落盘并精准区分永久失效密钥；`CompanionEventsSocket` 忽略信号强度与带宽抖动、拦截过期回调并响应切网重连；离线发件箱清理永久被拒（4xx）条目并保留原始时间戳；`LifeSignalPipeline` 启用 TTL 过期淘汰，局域网 mDNS 发现加锁 `MulticastLock` 并串行化旧版解析调用。
+
+#### 3. Android 14–16 后台定位、Health Connect、全双工语音与 WebView 防 OOM
+- **Android 14–16 前台服务安全**：开机恢复 `LocationShareService` 前严格核验 `ACCESS_BACKGROUND_LOCATION` 权限并提供温和通知降级，消除 `ForegroundServiceDidNotStartInTimeException` 崩溃；低功耗传感器与步数写入限频、支持家/公司 Wi-Fi 自动休眠与显著运动唤醒。
+- **Health Connect 与跨境坐标精度**：声明静息心率与后台健康读取权限，新增扫描线重叠睡眠去重并将静息心率与 24 小时心率分离；细化深港/珠澳沿海边界顶点与港澳排除多边形，消除约 500m 偏移。
+- **全双工语音独立连接与 WebView 防 OOM**：移除 `TogetherSocketClient` 单例限制使通话/同看/共读/导书互不抢占；补全 `AudioFocusRequest`、有线/蓝牙耳机自适应外放路由与兼容 SCO 通道；不再将全部 3D 地图子资源经由堆内存同步拦截，绕过 `.glb`/`.ktx2`/`.wasm`/`.pmtiles` 等大体积 3D/媒体资源并设置 4 MiB 上限，显著降低内存占用。
+
+#### 4. 陪伴地图 `v1.0.0` / CEP v2 生态对齐与 Compose 性能重构
+- **地图桥接、共读直达与深浅双色对齐**：打通 `onNavigateToCottage`、`onCloseMapView` 与共读房间邀请链接直达；对齐 `astrbot_plugin_map_companion` `v1.0.0` 纸感深浅双主题 CSS 令牌，并在世界/房间拓扑变更时自动刷新 `/map/api/mobile-bundle?include_bootstrap=1`。
+- **CEP v2 生活脉搏与语音动态**：完整保留 `POST /device/life-signals` 规范字段并兼容旧版别名（极简模式下严格剥离应用标识），`POST /moment` 支持语音动态字段（`media_type` / `audio_base64` / `audio_duration_sec` / `transcript`）。
+- **Compose 绘制零回写与页面解耦**：消除 `BotanicalGlassSurface` 绘制阶段状态回写并引入引用计数按需录制；将 25 Hz 语音电平隔离至叶子 Canvas 绘制阶段；拆分 `MapStageScreen`、`HomeScreen` 与 `SettingsScreen`（从 2,938 行拆分为 5 个高内聚子模块），显著提升滚动与交互流畅度。
+
+### 升级说明
+- 本版本延续与 `v1.0.0-beta.1 ~ beta.5` 相同的签名证书，直接安装 `companion_android-1.0.0-beta.6.apk` 即可无损覆盖升级，完整保留本地手记、纪念日、图标预设与配对状态。
+
+---
+
 ## v1.0.0-beta.5 (Build 10004) — 3D 实景地球首屏 Cookie 同步刷盘 × 地图页热更秒生效 × 顶栏定位状态条优雅可折叠
 
 本版本为 `v1.0.0-beta.1 ~ beta.4` 的**同签名无损覆盖升级版**，重点加固实景 3D 地球首屏稳定性、服务端地图更新秒级生效体验以及竖屏地球视口空间利用率：

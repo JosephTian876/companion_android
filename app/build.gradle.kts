@@ -43,8 +43,8 @@ android {
         applicationId = "com.companion.space"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10004
-        versionName = "1.0.0-beta.5"
+        versionCode = 10005
+        versionName = "1.0.0-beta.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
