@@ -135,6 +135,7 @@ import com.companion.space.ui.theme.CompanionPredictiveBackHandler
 import com.companion.space.ui.theme.predictiveBackGraphics
 import com.companion.space.ui.theme.rememberPredictiveBackState
 import com.companion.space.ui.theme.rememberPredictiveBackTransform
+import kotlinx.coroutines.flow.StateFlow
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -526,36 +527,15 @@ fun CallScreen(
                     modifier = Modifier.size(192.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val inputLevel = state.audioState.inputLevel.coerceIn(0f, 1f)
-                    val outputLevel = state.audioState.outputLevel.coerceIn(0f, 1f)
-                    val companionSpeaking = state.audioState.isCompanionSpeaking
-                    val userSpeaking = state.audioState.isUserSpeaking
-                    val compHaloColor = colors.warmLamp.copy(
-                        alpha = if (companionSpeaking) 0.42f else 0.16f,
+                    CallVoiceHaloCanvas(
+                        audioLevelsFlow = viewModel.audioLevels,
+                        breathState = breathState,
+                        companionSpeaking = state.audioState.isCompanionSpeaking,
+                        userSpeaking = state.audioState.isUserSpeaking,
+                        warmLampColor = colors.warmLamp,
+                        accentPrimaryColor = colors.accentPrimary,
+                        modifier = Modifier.fillMaxSize(),
                     )
-                    val userHaloColor = colors.accentPrimary.copy(
-                        alpha = if (userSpeaking) 0.48f else 0.2f,
-                    )
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        // Read breathState.value strictly inside draw phase (0 recompositions/frame)
-                        val breath = breathState.value
-                        val userRing = (inputLevel * 26f) + breath * 9f
-                        val compRing = (outputLevel * 32f) + (1f - breath) * 11f
-                        val center = this.center
-                        val baseR = 58.dp.toPx()
-                        drawCircle(
-                            color = compHaloColor,
-                            radius = baseR + compRing.dp.toPx() * 0.65f,
-                            center = center,
-                            style = Stroke(width = 3.dp.toPx()),
-                        )
-                        drawCircle(
-                            color = userHaloColor,
-                            radius = baseR + userRing.dp.toPx() * 0.45f,
-                            center = center,
-                            style = Stroke(width = 2.5.dp.toPx()),
-                        )
-                    }
 
                     CompanionAvatar(
                         avatarUrl = state.avatarUrl,
@@ -1094,6 +1074,45 @@ private fun CallTranscriptHistorySheet(
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+}
+
+@Composable
+private fun CallVoiceHaloCanvas(
+    audioLevelsFlow: StateFlow<CallAudioLevels>,
+    breathState: androidx.compose.runtime.State<Float>,
+    companionSpeaking: Boolean,
+    userSpeaking: Boolean,
+    warmLampColor: Color,
+    accentPrimaryColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    // Collect high-frequency 25 Hz audio levels inside an isolated leaf composable and read
+    // `.value` strictly inside Canvas draw phase -> zero recompositions of CallScreen!
+    val levelsState = audioLevelsFlow.collectAsStateWithLifecycle()
+    val compHaloColor = warmLampColor.copy(alpha = if (companionSpeaking) 0.42f else 0.16f)
+    val userHaloColor = accentPrimaryColor.copy(alpha = if (userSpeaking) 0.48f else 0.2f)
+    Canvas(modifier = modifier) {
+        val levels = levelsState.value
+        val inputLevel = levels.inputLevel.coerceIn(0f, 1f)
+        val outputLevel = levels.outputLevel.coerceIn(0f, 1f)
+        val breath = breathState.value
+        val userRing = (inputLevel * 26f) + breath * 9f
+        val compRing = (outputLevel * 32f) + (1f - breath) * 11f
+        val center = this.center
+        val baseR = 58.dp.toPx()
+        drawCircle(
+            color = compHaloColor,
+            radius = baseR + compRing.dp.toPx() * 0.65f,
+            center = center,
+            style = Stroke(width = 3.dp.toPx()),
+        )
+        drawCircle(
+            color = userHaloColor,
+            radius = baseR + userRing.dp.toPx() * 0.45f,
+            center = center,
+            style = Stroke(width = 2.5.dp.toPx()),
+        )
     }
 }
 

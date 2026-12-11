@@ -77,6 +77,8 @@ class MotionGeofenceEngine(
         val stepDistMeters: Double,
     )
 
+    private val stateLock = Any()
+
     private var lastLat: Double? = null
     private var lastLon: Double? = null
     private var lastAccuracyM: Float = 15f
@@ -107,24 +109,26 @@ class MotionGeofenceEngine(
     private var currentMotionState: MotionState = MotionState.UNKNOWN
     private var lastDecision: MotionGeofenceDecision? = null
 
-    fun powerMode(): LocationPowerMode = currentPowerMode
+    fun powerMode(): LocationPowerMode = synchronized(stateLock) { currentPowerMode }
 
-    fun motionState(): MotionState = currentMotionState
+    fun motionState(): MotionState = synchronized(stateLock) { currentMotionState }
 
-    fun activePlaceEnteredAtMs(): Long = activePlaceEnteredAtMs
+    fun activePlaceEnteredAtMs(): Long = synchronized(stateLock) { activePlaceEnteredAtMs }
 
-    fun exportPersistedState(): PersistedGeofenceState = PersistedGeofenceState(
-        activePlaceId = activePlaceId,
-        activePlaceEnteredAtMs = activePlaceEnteredAtMs,
-        dwellReportedForPlaceId = dwellReportedForPlaceId,
-        lastConfirmedPlaceName = lastConfirmedPlaceName,
-        lastConfirmedPlaceKind = lastConfirmedPlaceKind,
-    )
+    fun exportPersistedState(): PersistedGeofenceState = synchronized(stateLock) {
+        PersistedGeofenceState(
+            activePlaceId = activePlaceId,
+            activePlaceEnteredAtMs = activePlaceEnteredAtMs,
+            dwellReportedForPlaceId = dwellReportedForPlaceId,
+            lastConfirmedPlaceName = lastConfirmedPlaceName,
+            lastConfirmedPlaceKind = lastConfirmedPlaceKind,
+        )
+    }
 
     fun restorePersistedState(
         state: PersistedGeofenceState,
         savedPlaces: List<SavedPlace> = emptyList(),
-    ) {
+    ) = synchronized(stateLock) {
         activePlaceId = state.activePlaceId
         activePlaceEnteredAtMs = state.activePlaceEnteredAtMs
         dwellReportedForPlaceId = state.dwellReportedForPlaceId
@@ -140,10 +144,10 @@ class MotionGeofenceEngine(
         lastDecision = null
     }
 
-    fun onSignificantMotionTriggered(): LocationPowerMode {
+    fun onSignificantMotionTriggered(): LocationPowerMode = synchronized(stateLock) {
         currentPowerMode = LocationPowerMode.HIGH_ACCURACY_GPS
         // Never force WALKING without GPS + IMU confirmation
-        return currentPowerMode
+        currentPowerMode
     }
 
     /**
@@ -151,12 +155,12 @@ class MotionGeofenceEngine(
      * starts in [LocationPowerMode.BALANCED_MOTION] (60s) and only escalates to HIGH_ACCURACY_GPS
      * after real displacement is confirmed.
      */
-    fun onSustainedStepWakeTriggered(): LocationPowerMode {
+    fun onSustainedStepWakeTriggered(): LocationPowerMode = synchronized(stateLock) {
         currentPowerMode = LocationPowerMode.BALANCED_MOTION
-        return currentPowerMode
+        currentPowerMode
     }
 
-    fun reset() {
+    fun reset() = synchronized(stateLock) {
         lastLat = null
         lastLon = null
         lastAccuracyM = 15f
@@ -197,6 +201,40 @@ class MotionGeofenceEngine(
         bearingDegrees: Float? = null,
         effectiveDisplacementMeters: Double? = null,
         stationaryAnchorLocked: Boolean = false,
+    ): MotionGeofenceDecision = synchronized(stateLock) {
+        evaluateLocked(
+            latitude = latitude,
+            longitude = longitude,
+            speedMps = speedMps,
+            accuracyMeters = accuracyMeters,
+            timestampMs = timestampMs,
+            savedPlaces = savedPlaces,
+            isSleepingRoutine = isSleepingRoutine,
+            significantMotionDetected = significantMotionDetected,
+            indoorWeak = indoorWeak,
+            strongSatellitesUsed = strongSatellitesUsed,
+            inertialSnapshot = inertialSnapshot,
+            bearingDegrees = bearingDegrees,
+            effectiveDisplacementMeters = effectiveDisplacementMeters,
+            stationaryAnchorLocked = stationaryAnchorLocked,
+        )
+    }
+
+    private fun evaluateLocked(
+        latitude: Double,
+        longitude: Double,
+        speedMps: Float,
+        accuracyMeters: Float,
+        timestampMs: Long,
+        savedPlaces: List<SavedPlace>,
+        isSleepingRoutine: Boolean,
+        significantMotionDetected: Boolean,
+        indoorWeak: Boolean,
+        strongSatellitesUsed: Int?,
+        inertialSnapshot: InertialMotionSnapshot?,
+        bearingDegrees: Float?,
+        effectiveDisplacementMeters: Double?,
+        stationaryAnchorLocked: Boolean,
     ): MotionGeofenceDecision {
         // Idempotent duplicate-fix guard: if the exact same GPS fix is evaluated back-to-back,
         // return the cached decision instead of re-mutating hysteresis or dropping geofence events.

@@ -158,9 +158,10 @@ class CompanionRepositoryImpl @Inject constructor(
         }
         serverCapabilityCache.setActiveServer(baseUrl)
 
-        var statusRes = withAutoAuthRetry(baseUrl) { token ->
-            apiClient.fetchStatus(baseUrl, token)
+        var statusRes = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.fetchStatus(activeBase, token)
         }
+        baseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
         if (statusRes is GatewayResult.Error && statusRes.httpCode == 0) {
             val switched = authRepository.probeAndSwitchHealthyEndpoint()
             if (!switched.isNullOrBlank() && switched != baseUrl) {
@@ -171,8 +172,8 @@ class CompanionRepositoryImpl @Inject constructor(
                     onUnauthorizedRecover = ::recoverSessionTokenForSocket,
                     sessionTokenProvider = { authRepository.getActiveSessionToken() },
                 )
-                statusRes = withAutoAuthRetry(baseUrl) { token ->
-                    apiClient.fetchStatus(baseUrl, token)
+                statusRes = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                    apiClient.fetchStatus(activeBase, token)
                 }
             }
         }
@@ -181,13 +182,14 @@ class CompanionRepositoryImpl @Inject constructor(
             serverCapabilityCache.updateFromStatus(baseUrl, statusRes.data)
         }
 
-        val presenceRes = withAutoAuthRetry(baseUrl) { token ->
+        val presenceRes = withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.fetchCompanionPresence(
-                baseUrl = baseUrl,
+                baseUrl = activeBase,
                 sessionToken = token,
                 cachedStatus = (statusRes as? GatewayResult.Success)?.data,
             )
         }
+        baseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
         if (statusRes !is GatewayResult.Success && presenceRes is GatewayResult.Success) {
             serverCapabilityCache.markMapAvailability(baseUrl, presenceRes.data.mapAvailable)
         }
@@ -205,8 +207,8 @@ class CompanionRepositoryImpl @Inject constructor(
         val canQueryMapBackend = mapEnabledNow && serverActuallyHasMap
         val sceneRes = if (canQueryMapBackend) {
             runCatching {
-                withAutoAuthRetry(baseUrl) { token ->
-                    apiClient.fetchMapScene(baseUrl, token)
+                withAutoAuthRetry(baseUrl) { activeBase, token ->
+                    apiClient.fetchMapScene(activeBase, token)
                 }
             }.getOrNull()
         } else {
@@ -241,8 +243,8 @@ class CompanionRepositoryImpl @Inject constructor(
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接网关")
 
-        val res = withAutoAuthRetry(baseUrl) { token ->
-            apiClient.updatePersona(baseUrl, token, clean)
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.updatePersona(activeBase, token, clean)
         }
         if (res is GatewayResult.Success) {
             privacySettingsStore.update { it.copy(customRoleAlias = res.data) }
@@ -300,6 +302,7 @@ class CompanionRepositoryImpl @Inject constructor(
                                 activityHint = if (summaryQuote.isNotBlank()) "布置房间" else "",
                                 shortQuote = summaryQuote,
                             )
+                            apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
                             scheduleMapSceneRefresh()
                         }
                         is CompanionPushEvent.RoomProposalCreated -> {
@@ -323,11 +326,13 @@ class CompanionRepositoryImpl @Inject constructor(
                             if (event.decision.decision.equals("approved", ignoreCase = true) ||
                                 event.decision.status.equals("approved", ignoreCase = true)
                             ) {
+                                apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
                                 scheduleMapSceneRefresh()
                             }
                         }
                         is CompanionPushEvent.IndoorLayoutUpdated -> {
                             _mapLiveEvents.tryEmit(event)
+                            apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
                             scheduleMapSceneRefresh()
                         }
                         is CompanionPushEvent.PhotoPinned -> {
@@ -364,13 +369,16 @@ class CompanionRepositoryImpl @Inject constructor(
                 networkReconnectMonitor.transitions.collect { transition ->
                     if (transition.isOnline) {
                         val healthy = authRepository.probeAndSwitchHealthyEndpoint()
-                        if (!healthy.isNullOrBlank()) {
+                        val previousWsUrl = eventsSocket.currentBaseUrlSnapshot()
+                        if (!healthy.isNullOrBlank() && !healthy.equals(previousWsUrl, ignoreCase = true)) {
                             eventsSocket.start(
                                 baseUrl = healthy,
                                 onUnauthorizedRecover = ::recoverSessionTokenForSocket,
                                 sessionTokenProvider = { authRepository.getActiveSessionToken() },
                             )
                         } else {
+                            // Even when URL didn't change across Wi-Fi <-> 5G / VPN switch, force
+                            // an immediate reconnect so stale half-open TCP sockets never hang 25s!
                             eventsSocket.triggerReconnectNow()
                         }
                         refreshAll()
@@ -400,6 +408,7 @@ class CompanionRepositoryImpl @Inject constructor(
 
     override fun stopRealtimePush() {
         eventsSocket.stop()
+        networkReconnectMonitor.stopMonitoring()
         eventCollectorJob?.cancel()
         eventCollectorJob = null
         networkCollectorJob?.cancel()
@@ -439,8 +448,8 @@ class CompanionRepositoryImpl @Inject constructor(
             _mapSceneState.value = null
             return GatewayResult.Error("当前为纯陪伴模式，已跳过地图同步", errorCode = "map_disabled")
         }
-        val res = withAutoAuthRetry(baseUrl) { token ->
-            apiClient.fetchMapScene(baseUrl, token)
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.fetchMapScene(activeBase, token)
         }
         if (res is GatewayResult.Success) {
             _mapSceneState.value = res.data
@@ -457,8 +466,8 @@ class CompanionRepositoryImpl @Inject constructor(
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return false
         if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) return false
-        val res = withAutoAuthRetry(baseUrl) { token ->
-            apiClient.fetchMapScene(baseUrl, token, lite = true)
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.fetchMapScene(activeBase, token, lite = true)
         }
         if (res is GatewayResult.Success) {
             val enriched = enrichPresenceWithMapScene(_presence.value, res.data)
@@ -475,8 +484,8 @@ class CompanionRepositoryImpl @Inject constructor(
         if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) {
             return GatewayResult.Error("当前为纯陪伴模式，场景对话未开启", errorCode = "map_disabled")
         }
-        val res = withAutoAuthRetry(baseUrl) { token ->
-            apiClient.sendMapSceneChat(baseUrl, token, message)
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.sendMapSceneChat(activeBase, token, message)
         }
         if (res is GatewayResult.Success) {
             hapticFeedbackEngine.perform(HapticEmotion.COMPANION_REPLY)
@@ -497,8 +506,8 @@ class CompanionRepositoryImpl @Inject constructor(
         if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) {
             return GatewayResult.Error("当前为纯陪伴模式，地图互动未开启", errorCode = "map_disabled")
         }
-        val res = withAutoAuthRetry(baseUrl) { token ->
-            apiClient.triggerMapPresenceAction(baseUrl, token, action, roomId = roomId, placeId = placeId)
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.triggerMapPresenceAction(activeBase, token, action, roomId = roomId, placeId = placeId)
         }
         if (res is GatewayResult.Success) {
             val prev = _mapSceneState.value
@@ -558,11 +567,10 @@ class CompanionRepositoryImpl @Inject constructor(
     override suspend fun buildAuthenticatedMapUrl(isDarkTheme: Boolean): String? {
         val baseUrl = authRepository.getGatewayBaseUrl().trimEnd('/')
         if (baseUrl.isBlank()) return null
-        val token = authRepository.getActiveSessionToken() ?: return null
-        val encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
+        // Confirm an active session exists, but NEVER embed the raw session token in URL query strings!
+        authRepository.getActiveSessionToken()?.takeIf { it.isNotBlank() } ?: return null
         val candidate = SafeWebViewProxyHelper.buildEmbeddedMapUrl(
             baseUrl = baseUrl,
-            encodedToken = encodedToken,
             isDarkTheme = isDarkTheme,
         )
         return hostValidator.validateUrl(candidate).getOrNull()
@@ -576,8 +584,7 @@ class CompanionRepositoryImpl @Inject constructor(
             ?: return@withContext emptyList()
 
         suspend fun executeCookieProbe(activeToken: String): Pair<Int, List<String>> {
-            val encodedTok = URLEncoder.encode(activeToken, StandardCharsets.UTF_8.name())
-            val probeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$baseUrl/map/?token=$encodedTok")
+            val probeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$baseUrl/map/")
             if (hostValidator.validateUrl(probeUrl).isFailure) return 0 to emptyList()
             val headReq = Request.Builder()
                 .url(probeUrl)
@@ -607,13 +614,31 @@ class CompanionRepositoryImpl @Inject constructor(
         var (httpCode, receivedCookies) = executeCookieProbe(token)
         // F-08 self-heal: on HTTP 401 (e.g. server restarted / session rotated), repair session ONCE and retry!
         if (httpCode == 401) {
-            val repaired = runCatching { authRepository.refreshOrRecoverSession() }.getOrNull()
+            val repaired = runCatching { authRepository.refreshOrRecoverSession(failedSessionToken = token) }.getOrNull()
             val refreshedToken = (repaired as? GatewayResult.Success)?.data?.sessionToken?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?: runCatching { authRepository.getActiveSessionToken() }.getOrNull()?.trim()
+            val latestBaseUrl = authRepository.getGatewayBaseUrl().trimEnd('/').ifBlank { baseUrl }
             if (!refreshedToken.isNullOrBlank()) {
                 token = refreshedToken
-                val retry = executeCookieProbe(token)
+                val retry = if (latestBaseUrl != baseUrl) {
+                    val retryProbeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$latestBaseUrl/map/")
+                    if (hostValidator.validateUrl(retryProbeUrl).isFailure) {
+                        0 to emptyList()
+                    } else {
+                        val retryReq = Request.Builder()
+                            .url(retryProbeUrl)
+                            .header("Authorization", "Bearer $token")
+                            .header("X-Companion-Mobile-Token", token)
+                            .head()
+                            .build()
+                        runCatching {
+                            okHttpClient.newCall(retryReq).execute().use { it.code to it.headers("Set-Cookie") }
+                        }.getOrDefault(0 to emptyList())
+                    }
+                } else {
+                    executeCookieProbe(token)
+                }
                 httpCode = retry.first
                 receivedCookies = retry.second
             }
@@ -660,15 +685,16 @@ class CompanionRepositoryImpl @Inject constructor(
 
     private suspend fun <T> withAutoAuthRetry(
         baseUrl: String,
-        call: suspend (token: String) -> GatewayResult<T>,
+        call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
     ): GatewayResult<T> {
         val token = authRepository.getActiveSessionToken()
             ?: return GatewayResult.Error("尚未登录网关，请先配对", httpCode = 401)
-        val first = call(token)
+        val first = call(baseUrl, token)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                return call(refreshed.data.sessionToken)
+                val latestBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
+                return call(latestBaseUrl, refreshed.data.sessionToken)
             }
         }
         return first

@@ -14,6 +14,7 @@ data class HealthFusionInput(
     val hcSteps: Int? = null,
     val hcSleepHours: Double? = null,
     val hcHeartRateBpm: Int? = null,
+    val hcAvgHeartRateBpm: Int? = null,
     val hcSystolicMmHg: Int? = null,
     val hcDiastolicMmHg: Int? = null,
     val hcExerciseType: String? = null,
@@ -110,6 +111,11 @@ object HealthFusionEngine {
         } else {
             null
         }
+        val resolvedAvgHr = if (settings.healthHeartRateEnabled) {
+            input.hcAvgHeartRateBpm ?: validPrev?.avgHeartRateBpm
+        } else {
+            null
+        }
         val resolvedSys = if (settings.healthBloodPressureEnabled) {
             input.hcSystolicMmHg ?: validPrev?.systolicMmHg
         } else {
@@ -139,6 +145,7 @@ object HealthFusionEngine {
         val hasAnyData = resolvedSteps != null ||
             resolvedSleep != null ||
             resolvedHr != null ||
+            resolvedAvgHr != null ||
             (resolvedSys != null && resolvedDia != null) ||
             resolvedExerciseMinutes != null
 
@@ -198,6 +205,7 @@ object HealthFusionEngine {
             todaySteps = resolvedSteps,
             lastNightSleepHours = resolvedSleep,
             restingHeartRateBpm = resolvedHr,
+            avgHeartRateBpm = resolvedAvgHr,
             systolicMmHg = resolvedSys,
             diastolicMmHg = resolvedDia,
             latestExerciseType = resolvedExerciseType,

@@ -6,6 +6,7 @@ import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.request.AggregateRequest
@@ -38,6 +39,7 @@ data class HealthConnectRawRead(
     val todaySteps: Int? = null,
     val sleepHours: Double? = null,
     val restingHeartRateBpm: Int? = null,
+    val avgHeartRateBpm: Int? = null,
     val systolicMmHg: Int? = null,
     val diastolicMmHg: Int? = null,
     val latestExerciseType: String? = null,
@@ -65,7 +67,10 @@ class HealthConnectBridge @Inject constructor(
         HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
     }.getOrDefault(false)
 
-    fun requiredPermissionsFor(settings: PrivacySettings): Set<String> {
+    fun requiredPermissionsFor(
+        settings: PrivacySettings,
+        includeBackground: Boolean = true,
+    ): Set<String> {
         if (!settings.healthConnectEnabled) return emptySet()
         return buildSet {
             if (settings.healthStepsEnabled) {
@@ -76,6 +81,7 @@ class HealthConnectBridge @Inject constructor(
             }
             if (settings.healthHeartRateEnabled) {
                 add(HealthPermission.getReadPermission(HeartRateRecord::class))
+                add(HealthPermission.getReadPermission(RestingHeartRateRecord::class))
             }
             if (settings.healthBloodPressureEnabled) {
                 add(HealthPermission.getReadPermission(BloodPressureRecord::class))
@@ -83,10 +89,28 @@ class HealthConnectBridge @Inject constructor(
             if (settings.healthExerciseEnabled) {
                 add(HealthPermission.getReadPermission(ExerciseSessionRecord::class))
             }
+            if (includeBackground && isNotEmpty()) {
+                add(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
+            }
         }
     }
 
     suspend fun readRawMetrics(settings: PrivacySettings): HealthConnectRawRead =
+        readRawMetricsInternal(settings, isBackgroundCall = false)
+
+    suspend fun readRawMetrics(
+        settings: PrivacySettings,
+        isBackgroundCall: Boolean,
+    ): HealthConnectRawRead = if (!isBackgroundCall) {
+        readRawMetrics(settings)
+    } else {
+        readRawMetricsInternal(settings, isBackgroundCall = true)
+    }
+
+    private suspend fun readRawMetricsInternal(
+        settings: PrivacySettings,
+        isBackgroundCall: Boolean,
+    ): HealthConnectRawRead =
         withContext(Dispatchers.IO) {
             if (!settings.healthConnectEnabled) {
                 return@withContext HealthConnectRawRead(available = isAvailable())
@@ -98,12 +122,21 @@ class HealthConnectBridge @Inject constructor(
             runCatching {
                 val client = HealthConnectClient.getOrCreate(context)
                 val granted = client.permissionController.getGrantedPermissions()
+                if (isBackgroundCall && !canReadInBackground(granted)) {
+                    // Android 14+ / Health Connect enforces READ_HEALTH_DATA_IN_BACKGROUND strictly in
+                    // WorkManager & FGS contexts; return cleanly without triggering SecurityException.
+                    return@withContext HealthConnectRawRead(
+                        available = true,
+                        grantedPermissions = granted,
+                    )
+                }
 
                 val nowInstant = Instant.now()
                 val nowEpochSec = nowInstant.epochSecond.toDouble()
                 val zone = ZoneId.systemDefault()
                 val startOfToday = LocalDate.now(zone).atStartOfDay(zone).toInstant()
                 val last24Hours = nowInstant.minus(Duration.ofHours(24))
+                val last48Hours = nowInstant.minus(Duration.ofHours(48))
 
                 val measurements = mutableListOf<TelemetryMeasurement>()
                 val events = mutableListOf<TelemetryEvent>()
@@ -111,6 +144,7 @@ class HealthConnectBridge @Inject constructor(
                 var todaySteps: Int? = null
                 var sleepHours: Double? = null
                 var restingHr: Int? = null
+                var avgHr: Int? = null
                 var systolic: Int? = null
                 var diastolic: Int? = null
                 var latestExerciseType: String? = null
@@ -133,19 +167,30 @@ class HealthConnectBridge @Inject constructor(
                     }
                 }
 
-                // 2. Sleep (Last 24 hours)
+                // 2. Sleep (Last 24 hours) — deduplicated via OS SLEEP_DURATION_TOTAL aggregate with
+                //    sweep-line interval merge fallback so overlapping phone + watch sessions NEVER double-count.
                 val sleepPerm = HealthPermission.getReadPermission(SleepSessionRecord::class)
                 if (settings.healthSleepEnabled && sleepPerm in granted) {
+                    val sleepRange = TimeRangeFilter.between(last24Hours, nowInstant)
+                    val aggSleepMinutes = runCatching {
+                        client.aggregate(
+                            AggregateRequest(
+                                metrics = setOf(SleepSessionRecord.SLEEP_DURATION_TOTAL),
+                                timeRangeFilter = sleepRange,
+                            ),
+                        )[SleepSessionRecord.SLEEP_DURATION_TOTAL]?.toMinutes()?.coerceAtLeast(0L)
+                    }.getOrNull()
                     val response = client.readRecords(
                         ReadRecordsRequest(
                             recordType = SleepSessionRecord::class,
-                            timeRangeFilter = TimeRangeFilter.between(last24Hours, nowInstant),
+                            timeRangeFilter = sleepRange,
                         ),
                     )
-                    if (response.records.isNotEmpty()) {
-                        val totalMinutes = response.records.sumOf { record ->
-                            Duration.between(record.startTime, record.endTime).toMinutes().coerceAtLeast(0L)
-                        }
+                    if (response.records.isNotEmpty() || (aggSleepMinutes != null && aggSleepMinutes > 0L)) {
+                        val mergedRecordMinutes = mergeOverlappingSleepMinutes(
+                            response.records.map { it.startTime.toEpochMilli() to it.endTime.toEpochMilli() },
+                        )
+                        val totalMinutes = aggSleepMinutes?.takeIf { it > 0L } ?: mergedRecordMinutes
                         val hoursRounded = round((totalMinutes / 60.0) * 10.0) / 10.0
                         sleepHours = hoursRounded
                         measurements += TelemetryMeasurement(
@@ -171,7 +216,30 @@ class HealthConnectBridge @Inject constructor(
                     }
                 }
 
-                // 3. Heart Rate (Last 24 hours)
+                // 3a. True Resting Heart Rate (RestingHeartRateRecord, latest within 48h)
+                val restingHrPerm = HealthPermission.getReadPermission(RestingHeartRateRecord::class)
+                if (settings.healthHeartRateEnabled && restingHrPerm in granted) {
+                    val restingResp = client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = RestingHeartRateRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(last48Hours, nowInstant),
+                        ),
+                    )
+                    val latestResting = restingResp.records.maxByOrNull { it.time }
+                    if (latestResting != null && latestResting.beatsPerMinute > 0L) {
+                        val bpm = latestResting.beatsPerMinute.toInt()
+                        restingHr = bpm
+                        measurements += TelemetryMeasurement(
+                            type = "resting_heart_rate",
+                            value = bpm.toDouble(),
+                            unit = "bpm",
+                            label = "静息心率",
+                            capturedAt = latestResting.time.epochSecond.toDouble(),
+                        )
+                    }
+                }
+
+                // 3b. 24-Hour Average Heart Rate (HeartRateRecord) — kept strictly separate from resting HR!
                 val hrPerm = HealthPermission.getReadPermission(HeartRateRecord::class)
                 if (settings.healthHeartRateEnabled && hrPerm in granted) {
                     val response = client.readRecords(
@@ -182,13 +250,13 @@ class HealthConnectBridge @Inject constructor(
                     )
                     val samples = response.records.flatMap { it.samples }
                     if (samples.isNotEmpty()) {
-                        val avgBpm = samples.map { it.beatsPerMinute }.average().toInt()
-                        restingHr = avgBpm
+                        val computedAvgBpm = samples.map { it.beatsPerMinute }.average().toInt()
+                        avgHr = computedAvgBpm
                         measurements += TelemetryMeasurement(
                             type = "heart_rate",
-                            value = avgBpm.toDouble(),
+                            value = computedAvgBpm.toDouble(),
                             unit = "bpm",
-                            label = "平均心率",
+                            label = "24小时平均心率",
                             capturedAt = nowEpochSec,
                         )
                     }
@@ -281,6 +349,7 @@ class HealthConnectBridge @Inject constructor(
                     todaySteps = todaySteps,
                     sleepHours = sleepHours,
                     restingHeartRateBpm = restingHr,
+                    avgHeartRateBpm = avgHr,
                     systolicMmHg = systolic,
                     diastolicMmHg = diastolic,
                     latestExerciseType = latestExerciseType,
@@ -337,6 +406,7 @@ class HealthConnectBridge @Inject constructor(
                 todaySteps = raw.todaySteps,
                 lastNightSleepHours = raw.sleepHours,
                 restingHeartRateBpm = raw.restingHeartRateBpm,
+                avgHeartRateBpm = raw.avgHeartRateBpm,
                 systolicMmHg = raw.systolicMmHg,
                 diastolicMmHg = raw.diastolicMmHg,
                 latestExerciseType = raw.latestExerciseType,
@@ -359,6 +429,36 @@ class HealthConnectBridge @Inject constructor(
         }
 
     companion object {
+        fun canReadInBackground(grantedPermissions: Set<String>): Boolean =
+            HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in grantedPermissions
+
+        /**
+         * Pure sweep-line interval union deduplicating overlapping sleep sessions written by
+         * multiple sources (e.g., smartwatch + phone sleep tracker).
+         * Returns deduplicated total duration in whole minutes.
+         */
+        fun mergeOverlappingSleepMinutes(intervalsMs: List<Pair<Long, Long>>): Long {
+            val valid = intervalsMs
+                .mapNotNull { (start, end) -> if (end > start) start to end else null }
+                .sortedBy { it.first }
+            if (valid.isEmpty()) return 0L
+            var totalMs = 0L
+            var curStart = valid[0].first
+            var curEnd = valid[0].second
+            for (i in 1 until valid.size) {
+                val (s, e) = valid[i]
+                if (s <= curEnd) {
+                    if (e > curEnd) curEnd = e
+                } else {
+                    totalMs += (curEnd - curStart)
+                    curStart = s
+                    curEnd = e
+                }
+            }
+            totalMs += (curEnd - curStart)
+            return (totalMs / 60_000L).coerceAtLeast(0L)
+        }
+
         fun mapExerciseType(exerciseType: Int): Pair<String, String> = when (exerciseType) {
             ExerciseSessionRecord.EXERCISE_TYPE_RUNNING,
             ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL,

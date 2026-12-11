@@ -99,16 +99,36 @@ object PrivateNetworkPolicy {
         return normalized.isNotEmpty() && userTrustedCleartextHosts.contains(normalized)
     }
 
+    private val HEX_INTEGER_HOST_REGEX = Regex("^0x[0-9a-f]+$", RegexOption.IGNORE_CASE)
+    private val OCTAL_INTEGER_HOST_REGEX = Regex("^0[0-7]+$")
+    private val NUMERIC_IPV4_LABEL_REGEX = Regex("^(?:0x[0-9a-f]+|[0-9]+)$", RegexOption.IGNORE_CASE)
+
     /**
-     * Returns `true` when [rawHost] looks like a numeric IPv4 address typo (digits and dots only)
-     * that is NOT a valid 4-octet 0..255 IPv4 address (e.g. `100.0.9.80.4`, `192.168.1`, `192.168.1.256`).
+     * Returns `true` when [rawHost] looks like a numeric IPv4 address typo OR an ambiguous
+     * non-canonical IPv4 encoding (hex `0x08080808`, octal `01002004010`, decimal uint32
+     * `134744072`, or dotted hex/octal like `0x08.0x08.0x08.0x08` / `010.8.8.8`) that is NOT
+     * a valid canonical 4-octet decimal 0..255 IPv4 address.
      */
     fun isMalformedIpv4Literal(rawHost: String): Boolean {
-        val trimmed = rawHost.trim()
+        val trimmed = normalizeHost(rawHost)
         if (trimmed.isEmpty()) return false
-        if (!trimmed.any { it.isDigit() }) return false
-        if (!trimmed.all { it.isDigit() || it == '.' }) return false
-        return parseIpv4Bytes(trimmed) == null
+        if (HEX_INTEGER_HOST_REGEX.matches(trimmed) || OCTAL_INTEGER_HOST_REGEX.matches(trimmed)) {
+            return true
+        }
+        if (trimmed.contains('.')) {
+            val parts = trimmed.split('.')
+            if (parts.isNotEmpty() && parts.all { it.isNotEmpty() && NUMERIC_IPV4_LABEL_REGEX.matches(it) }) {
+                return parseIpv4Bytes(trimmed) == null
+            }
+            if (trimmed.any { it.isDigit() } && trimmed.all { it.isDigit() || it == '.' }) {
+                return parseIpv4Bytes(trimmed) == null
+            }
+            return false
+        }
+        if (trimmed.all { it.isDigit() }) {
+            return true
+        }
+        return false
     }
 
     fun isLoopbackHost(rawHost: String): Boolean {
@@ -261,6 +281,7 @@ object PrivateNetworkPolicy {
     fun isSingleLabelHostname(rawHost: String): Boolean {
         val host = normalizeHost(rawHost)
         if (host.isEmpty() || host.contains('.') || host.contains(':')) return false
+        if (HEX_INTEGER_HOST_REGEX.matches(host) || OCTAL_INTEGER_HOST_REGEX.matches(host)) return false
         if (!host.any { it.isLetter() }) return false
         return host.all { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '_' }
     }
@@ -289,6 +310,29 @@ object PrivateNetworkPolicy {
         } else {
             authority.substringBefore(':').takeIf { it.isNotBlank() }
         }
+    }
+
+    /**
+     * Extracts the explicit TCP port from [uri], falling back to parsing `rawAuthority` when
+     * `java.net.URI` fails to parse server authority (e.g. underscore LAN hostnames like `my_pc:6322`).
+     * Returns `-1` when no explicit port is specified.
+     */
+    fun extractPort(uri: URI): Int {
+        if (uri.port > 0) return uri.port
+        val authority = uri.rawAuthority?.substringAfter('@') ?: return -1
+        val portCandidate = if (authority.startsWith("[")) {
+            val closeBracket = authority.indexOf(']')
+            if (closeBracket >= 0 && closeBracket + 1 < authority.length && authority[closeBracket + 1] == ':') {
+                authority.substring(closeBracket + 2)
+            } else {
+                null
+            }
+        } else {
+            val colonIdx = authority.lastIndexOf(':')
+            if (colonIdx > 0) authority.substring(colonIdx + 1) else null
+        }
+        val parsed = portCandidate?.toIntOrNull() ?: return -1
+        return if (parsed in 1..65535) parsed else -1
     }
 
     private fun parseIpv4Bytes(host: String): ByteArray? {

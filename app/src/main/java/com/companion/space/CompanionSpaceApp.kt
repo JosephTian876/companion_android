@@ -46,7 +46,7 @@ class CompanionSpaceApp : Application(), Configuration.Provider, ImageLoaderFact
 
     override fun newImageLoader(): ImageLoader {
         val imageClient = okHttpClient.newBuilder()
-            .addInterceptor(
+            .addNetworkInterceptor(
                 GatewayImageAuthInterceptor(
                     gatewayBaseUrlProvider = {
                         authRepository.authState.value.baseUrl.ifBlank {

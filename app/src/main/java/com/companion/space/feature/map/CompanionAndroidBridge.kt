@@ -18,6 +18,8 @@ import android.webkit.JavascriptInterface
 import androidx.core.content.FileProvider
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
+import com.companion.space.core.security.CrossOriginAuthHeaderStripInterceptor
+import com.companion.space.core.security.TrustedAuthOriginTag
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import com.companion.space.ui.components.WebOrigin
 import kotlinx.coroutines.CoroutineScope
@@ -430,11 +432,28 @@ class CompanionAndroidBridge(
     private val currentPageUrlProvider: (() -> String?)? = null,
     private val onRequestSessionRefreshCallback: (suspend () -> Boolean)? = null,
     private val onAuthExpiredCallback: ((String?) -> Unit)? = null,
+    onNavigateToCottageCallback: () -> Unit = {},
+    onCloseMapViewCallback: () -> Unit = {},
 ) {
+    private val safeDownloadClient: OkHttpClient? = okHttpClient?.let {
+        CrossOriginAuthHeaderStripInterceptor.ensureInstalled(it)
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val viewProvider = viewRefProvider
 
     internal var externalNavLauncherForTest: ((Intent) -> Boolean)? = null
+
+    /**
+     * Defense-in-depth top-level origin check for legacy `@JavascriptInterface` invocations:
+     * when a `trustedOrigin` AND a current page URL are known, refuses calls if the WebView's
+     * active top-level URL does not match `trustedOrigin`.
+     */
+    private fun isTrustedTopLevelCaller(): Boolean {
+        val origin = trustedOriginProvider() ?: return true
+        val currentUrl = runCatching { currentPageUrlProvider?.invoke() }.getOrNull()?.trim()
+        if (currentUrl.isNullOrBlank()) return true
+        return SafeWebViewOriginGuard.isSameOrigin(origin, currentUrl)
+    }
 
     @Volatile
     private var onMapReadyListener: () -> Unit = onMapReadyCallback
@@ -463,6 +482,12 @@ class CompanionAndroidBridge(
     @Volatile
     private var onAuthExpiredListener: ((String?) -> Unit)? = onAuthExpiredCallback
 
+    @Volatile
+    private var onNavigateToCottageListener: () -> Unit = onNavigateToCottageCallback
+
+    @Volatile
+    private var onCloseMapViewListener: () -> Unit = onCloseMapViewCallback
+
     fun updateCallbacks(
         onMapReady: () -> Unit,
         onOpenNativeSubView: (CompanionAndroidBridgeHelper.NativeSubViewTarget) -> Unit,
@@ -473,6 +498,8 @@ class CompanionAndroidBridge(
         onOpenQuickChat: (CompanionAndroidBridgeHelper.QuickChatContext) -> Unit = onOpenQuickChatListener,
         onRequestSessionRefresh: (suspend () -> Boolean)? = onRequestSessionRefreshListener,
         onAuthExpired: ((String?) -> Unit)? = onAuthExpiredListener,
+        onNavigateToCottage: () -> Unit = onNavigateToCottageListener,
+        onCloseMapView: () -> Unit = onCloseMapViewListener,
     ) {
         onMapReadyListener = onMapReady
         onOpenSubViewListener = onOpenNativeSubView
@@ -483,6 +510,8 @@ class CompanionAndroidBridge(
         onOpenQuickChatListener = onOpenQuickChat
         onRequestSessionRefreshListener = onRequestSessionRefresh
         onAuthExpiredListener = onAuthExpired
+        onNavigateToCottageListener = onNavigateToCottage
+        onCloseMapViewListener = onCloseMapView
     }
 
     /**
@@ -496,10 +525,25 @@ class CompanionAndroidBridge(
         onViewChangedListener = {}
         onCoBuildEventListener = {}
         onOpenQuickChatListener = {}
+        onNavigateToCottageListener = {}
+        onCloseMapViewListener = {}
+    }
+
+    @JavascriptInterface
+    fun navigateToCottage() {
+        if (!isTrustedTopLevelCaller()) return
+        mainHandler.post { onNavigateToCottageListener() }
+    }
+
+    @JavascriptInterface
+    fun closeMapView() {
+        if (!isTrustedTopLevelCaller()) return
+        mainHandler.post { onCloseMapViewListener() }
     }
 
     @JavascriptInterface
     fun requestSessionRefresh() {
+        if (!isTrustedTopLevelCaller()) return
         val expiredHandler = onAuthExpiredListener
         if (expiredHandler != null) {
             mainHandler.post { expiredHandler("js_request_session_refresh") }
@@ -523,6 +567,7 @@ class CompanionAndroidBridge(
 
     @JavascriptInterface
     fun onAuthExpired(reason: String?) {
+        if (!isTrustedTopLevelCaller()) return
         val handler = onAuthExpiredListener
         if (handler != null) {
             mainHandler.post { handler(reason) }
@@ -594,6 +639,7 @@ class CompanionAndroidBridge(
 
     @JavascriptInterface
     fun saveOrSharePostcard(dataUrl: String?, title: String?) {
+        if (!isTrustedTopLevelCaller()) return
         val decoded = CompanionAndroidBridgeHelper.decodePostcardDataUrl(dataUrl)
         if (decoded == null) {
             mainHandler.post { onPostcardFeedbackListener("明信片图片格式暂不支持保存") }
@@ -640,6 +686,7 @@ class CompanionAndroidBridge(
      */
     @JavascriptInterface
     fun downloadImage(urlOrDataUrl: String?, filename: String?) {
+        if (!isTrustedTopLevelCaller()) return
         scope.launch(Dispatchers.IO) {
             val outcome = downloadImageInternal(urlOrDataUrl, filename)
             val (ok, feedbackText) = when (outcome) {
@@ -715,7 +762,7 @@ class CompanionAndroidBridge(
                 } else {
                     CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedInvalidUrl
                 }
-            val client = okHttpClient
+            val client = safeDownloadClient
                 ?: return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("网络下载通道未就绪")
 
             suspend fun buildAuthRequest(): Request {
@@ -731,6 +778,9 @@ class CompanionAndroidBridge(
                         ?: mapFallbackOriginUrl?.let { cm.getCookie(it) }?.takeIf { it.isNotBlank() }
                 }.getOrNull()
                 val reqBuilder = Request.Builder().url(resolvedUrl).get()
+                if (origin != null) {
+                    reqBuilder.tag(TrustedAuthOriginTag::class.java, TrustedAuthOriginTag(origin))
+                }
                 if (token != null) {
                     reqBuilder.header("Authorization", "Bearer $token")
                     reqBuilder.header("X-Companion-Mobile-Token", token)
@@ -845,6 +895,7 @@ class CompanionAndroidBridge(
      */
     @JavascriptInterface
     fun openQuickChat(contextJson: String?) {
+        if (!isTrustedTopLevelCaller()) return
         val parsed = CompanionAndroidBridgeHelper.parseQuickChatContext(contextJson)
         mainHandler.post { onOpenQuickChatListener(parsed) }
     }
@@ -854,6 +905,7 @@ class CompanionAndroidBridge(
      */
     @JavascriptInterface
     fun openExternalNavigation(lat: Double, lng: Double, label: String?) {
+        if (!isTrustedTopLevelCaller()) return
         val geoUri = CompanionAndroidBridgeHelper.buildSafeExternalNavigationUri(lat, lng, label)
         if (geoUri == null) {
             mainHandler.post { onPostcardFeedbackListener("目标坐标无效，无法发起外部导航") }

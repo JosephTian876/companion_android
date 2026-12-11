@@ -1,5 +1,6 @@
 package com.companion.space.core.network
 
+import com.companion.space.core.security.PrivateNetworkPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +45,6 @@ import java.time.ZoneId
 import java.util.Base64
 import java.util.UUID
 import javax.inject.Inject
-import javax.inject.Singleton
 
 data class WatchMediaStatePayload(
     val paused: Boolean,
@@ -139,7 +139,6 @@ sealed interface TogetherSocketFrame {
  * - Outbound/inbound frames sanitize `<pc_tts>` / `<tts>` XML tags & server placeholders cleanly.
  * - ALL DNS validation & Base64 encoding/decoding runs strictly on `Dispatchers.IO`.
  */
-@Singleton
 class TogetherSocketClient @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val json: Json,
@@ -203,8 +202,16 @@ class TogetherSocketClient @Inject constructor(
 
         val wsUri = URI(validatedWs)
         val originScheme = if (wsUri.scheme.equals("wss", ignoreCase = true)) "https" else "http"
-        val originPort = if (wsUri.port != -1) ":${wsUri.port}" else ""
-        val originHeader = "$originScheme://${wsUri.host}$originPort"
+        val extractedHost = PrivateNetworkPolicy.extractHost(wsUri)
+            ?: return@withContext Result.failure(IllegalArgumentException("房间地址缺少有效主机名"))
+        val formattedHost = if (extractedHost.contains(':') && !extractedHost.startsWith("[")) {
+            "[$extractedHost]"
+        } else {
+            extractedHost
+        }
+        val explicitPort = PrivateNetworkPolicy.extractPort(wsUri)
+        val originPort = if (explicitPort > 0) ":$explicitPort" else ""
+        val originHeader = "$originScheme://$formattedHost$originPort"
 
         val builder = Request.Builder()
             .url(validatedWs)
@@ -268,11 +275,12 @@ class TogetherSocketClient @Inject constructor(
         }
     }
 
-    suspend fun reconnect(): Result<Unit> {
+    suspend fun reconnect(sessionTokenOverride: String? = null): Result<Unit> {
         val roomUrl = lastRoomUrl ?: return Result.failure(IllegalStateException("尚未建立房间连接"))
+        val effectiveToken = sessionTokenOverride?.trim()?.takeIf { it.isNotEmpty() } ?: lastSessionToken
         return connect(
             roomUrl = roomUrl,
-            sessionToken = lastSessionToken,
+            sessionToken = effectiveToken,
             resumeToken = _resumeToken.value,
             nativeClientHeader = lastNativeClientHeader,
         )
@@ -908,14 +916,32 @@ class TogetherSocketClient @Inject constructor(
             "https", "wss" -> "wss"
             else -> "ws"
         }
-        val portPart = if (uri.port != -1) ":${uri.port}" else ""
+        val rawHost = PrivateNetworkPolicy.extractHost(uri)
+            ?: throw IllegalArgumentException("房间地址缺少有效主机名：$roomUrl")
+        val hostPart = if (rawHost.contains(':') && !rawHost.startsWith("[")) "[$rawHost]" else rawHost
+        val explicitPort = PrivateNetworkPolicy.extractPort(uri)
+        val portPart = if (explicitPort > 0) ":$explicitPort" else ""
         val path = uri.rawPath.orEmpty()
 
         val extractedTicket = extractJoinTicket(path)
         val wsPath = when {
             path.endsWith("/ws") -> path
-            path.contains("/room/") || path.contains("/native/") || path.contains("/join/") -> "/ws"
-            else -> "${path.trimEnd('/')}/ws"
+            else -> {
+                // Preserve reverse-proxy mount prefix before `/room/`, `/native/`, or `/join/`
+                // e.g. `/companion/join/abc` -> `/companion/ws`, `/join/abc` -> `/ws`
+                val markerIdx = listOf("/room/", "/native/", "/join/")
+                    .map { marker -> path.indexOf(marker) }
+                    .filter { it >= 0 }
+                    .minOrNull()
+                if (markerIdx != null) {
+                    val prefix = path.substring(0, markerIdx).trimEnd('/')
+                    val isLegacyPluginMobilePrefix = prefix.equals("/astrbot_plugin_reality_companion/mobile", ignoreCase = true) ||
+                        prefix.equals("/astrbot_plugin_private_companion/mobile", ignoreCase = true)
+                    if (prefix.isEmpty() || isLegacyPluginMobilePrefix) "/ws" else "$prefix/ws"
+                } else {
+                    "${path.trimEnd('/')}/ws"
+                }
+            }
         }
 
         val queryParts = mutableListOf<String>()
@@ -941,7 +967,7 @@ class TogetherSocketClient @Inject constructor(
         }
 
         val querySuffix = if (queryParts.isNotEmpty()) "?${queryParts.joinToString("&")}" else ""
-        return "$wsScheme://${uri.host}$portPart$wsPath$querySuffix"
+        return "$wsScheme://$hostPart$portPart$wsPath$querySuffix"
     }
 
     internal fun buildCallIdlePayload(

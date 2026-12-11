@@ -11,7 +11,7 @@ object AppDestination {
     const val PAIRING_PATTERN = "pairing?qr={qr}"
     const val CALL_PATTERN = "call?roomUrl={roomUrl}"
     const val WATCH_PATTERN = "watch?roomUrl={roomUrl}&mediaUrl={mediaUrl}"
-    const val READ_PATTERN = "read?bookId={bookId}"
+    const val READ_PATTERN = "read?bookId={bookId}&roomUrl={roomUrl}"
     const val WORK_PATTERN = "work?roomUrl={roomUrl}"
     const val GAME_ROOM_PATTERN = "game_room?type={type}&title={title}&url={url}"
     const val ABOUT = "about"
@@ -28,8 +28,8 @@ object AppDestination {
     fun watch(roomUrl: String? = null, mediaUrl: String? = null): String =
         "watch?roomUrl=${Uri.encode(roomUrl.orEmpty())}&mediaUrl=${Uri.encode(mediaUrl.orEmpty())}"
 
-    fun read(bookId: Long? = null): String =
-        "read?bookId=${bookId ?: -1L}"
+    fun read(bookId: Long? = null, roomUrl: String? = null): String =
+        "read?bookId=${bookId ?: -1L}&roomUrl=${Uri.encode(roomUrl.orEmpty())}"
 
     fun workRoom(roomUrl: String): String =
         "work?roomUrl=${Uri.encode(roomUrl)}"

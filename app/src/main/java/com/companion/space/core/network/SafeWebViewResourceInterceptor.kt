@@ -1,11 +1,15 @@
 package com.companion.space.core.network
 
 import android.webkit.WebResourceResponse
+import com.companion.space.core.security.CrossOriginAuthHeaderStripInterceptor
+import com.companion.space.core.security.TrustedAuthOriginTag
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import com.companion.space.ui.components.WebOrigin
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URI
 import java.util.Locale
 
@@ -53,6 +57,29 @@ object SafeWebViewProxyHelper {
         return rebuilt.toString()
     }
 
+    /**
+     * Returns `true` for heavy 3D scene models, texture packs, WASM modules, PMTiles archives,
+     * and video/media assets that must NEVER be buffered wholesale into JVM heap inside
+     * `shouldInterceptRequest` (avoids OOM and lets Chromium stream natively over HTTP/2).
+     */
+    fun isHeavyStaticOr3dAsset(url: String): Boolean {
+        val path = extractNormalizedPath(url)
+        if (path.isEmpty()) return false
+        return path.endsWith(".glb") ||
+            path.endsWith(".gltf") ||
+            path.endsWith(".vox") ||
+            path.endsWith(".ktx2") ||
+            path.endsWith(".wasm") ||
+            path.endsWith(".pmtiles") ||
+            path.endsWith(".mp4") ||
+            path.endsWith(".webm") ||
+            path.endsWith(".hdr") ||
+            path.endsWith(".exr") ||
+            path.endsWith(".bin") ||
+            path.contains("/models/") ||
+            path.contains("/packs/")
+    }
+
     fun isCriticalAssetUrl(url: String, isForMainFrame: Boolean = false): Boolean {
         if (isForMainFrame) return true
         val path = extractNormalizedPath(url)
@@ -81,13 +108,48 @@ object SafeWebViewProxyHelper {
     /**
      * Extra HTTP headers passed to `WebView.loadUrl(url, headers)` for `/map/` HTML entries so
      * WebView revalidates with the server after a map frontend update instead of reusing stale HTML.
+     * Optionally attaches same-origin session headers so auth NEVER leaks into URL query strings.
      */
-    fun buildMainDocumentLoadHeaders(url: String): Map<String, String> =
+    fun buildMainDocumentLoadHeaders(
+        url: String,
+        sessionToken: String? = null,
+    ): Map<String, String> =
         if (isMapMainDocumentRequest(url, isForMainFrame = true)) {
-            mapOf("Cache-Control" to "no-cache")
+            buildMap {
+                put("Cache-Control", "no-cache")
+                val cleanToken = sessionToken?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanToken != null) {
+                    put("Authorization", "Bearer $cleanToken")
+                    put("X-Companion-Mobile-Token", cleanToken)
+                }
+            }
         } else {
             emptyMap()
         }
+
+    /**
+     * Removes any sensitive `token=` query parameter from a `/map/` URL while preserving all
+     * non-sensitive query params (`embed`, `theme`, etc.) and `#fragment`.
+     */
+    fun stripTokenQueryParam(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return trimmed
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
+        val rawQuery = uri.rawQuery ?: return trimmed
+        val keptParams = rawQuery.split('&').filter { segment ->
+            val key = segment.substringBefore('=').trim().lowercase(Locale.ROOT)
+            key.isNotEmpty() && key != "token"
+        }
+        val rebuilt = StringBuilder()
+        uri.scheme?.let { rebuilt.append(it).append("://") }
+        uri.rawAuthority?.let { rebuilt.append(it) }
+        rebuilt.append(uri.rawPath.orEmpty())
+        if (keptParams.isNotEmpty()) {
+            rebuilt.append('?').append(keptParams.joinToString("&"))
+        }
+        uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { rebuilt.append('#').append(it) }
+        return normalizeMapProxyUrl(rebuilt.toString())
+    }
 
     /**
      * Returns `true` when [cacheControlHeader] declares the `immutable` directive (e.g.
@@ -254,16 +316,21 @@ object SafeWebViewProxyHelper {
     }
 
     /**
-     * Builds the authenticated embedded Android `/map/` URL with theme & embed hints.
+     * Builds the embedded Android `/map/` URL with theme & embed hints.
+     *
+     * SECURITY INVARIANT:
+     * NEVER places session tokens in URL query strings (`?token=...`), preventing token leakage
+     * into reverse-proxy access logs, WebView history, and `Referer` headers. Authentication is
+     * delivered strictly via primed HttpOnly `mc_map_sid` cookies and same-origin request headers.
      */
     fun buildEmbeddedMapUrl(
         baseUrl: String,
-        encodedToken: String,
+        @Suppress("UNUSED_PARAMETER") encodedToken: String = "",
         isDarkTheme: Boolean,
     ): String {
         val cleanBase = baseUrl.trim().trimEnd('/')
         val theme = if (isDarkTheme) "dark" else "light"
-        return normalizeMapProxyUrl("$cleanBase/map/?token=$encodedToken&embed=android&theme=$theme")
+        return normalizeMapProxyUrl("$cleanBase/map/?embed=android&theme=$theme")
     }
 
     const val STYLESHEET_SANITY_PROBE_JS =
@@ -294,12 +361,14 @@ object SafeWebViewProxyHelper {
  * leaks credentials to third-party origins.
  */
 class SafeWebViewResourceInterceptor(
-    private val okHttpClient: OkHttpClient,
+    okHttpClient: OkHttpClient,
     private val bearerTokenProvider: () -> String?,
     private val cookieHeaderProvider: ((String) -> String?)? = null,
     private val onSetCookieHeader: ((String, String) -> Unit)? = null,
     private val onUnauthorized: ((isForMainFrame: Boolean) -> Unit)? = null,
 ) {
+    private val safeClient: OkHttpClient = CrossOriginAuthHeaderStripInterceptor.ensureInstalled(okHttpClient)
+
     fun fetchSameOriginGet(
         trustedOrigin: WebOrigin?,
         requestUrl: String,
@@ -310,6 +379,11 @@ class SafeWebViewResourceInterceptor(
     ): InterceptedWebResource? {
         if (!method.equals("GET", ignoreCase = true)) return null
         if (!SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, requestUrl)) return null
+        // Bypass heavy 3D models, texture packs, WASM, and media so Chromium streams them natively
+        // without synchronously buffering multi-MB payloads onto the JVM heap (OOM protection).
+        if (!isForMainFrame && SafeWebViewProxyHelper.isHeavyStaticOr3dAsset(requestUrl)) {
+            return null
+        }
         // Skip WebSocket upgrades, SSE streams, and byte-range (PMTiles 206) requests so
         // Chromium handles native streaming & partial-content caching without memory buffering.
         val pathLower = runCatching { URI(requestUrl).rawPath.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
@@ -339,6 +413,9 @@ class SafeWebViewResourceInterceptor(
         val reqBuilder = Request.Builder()
             .url(normalizedUrl)
             .get()
+        if (trustedOrigin != null) {
+            reqBuilder.tag(TrustedAuthOriginTag::class.java, TrustedAuthOriginTag(trustedOrigin))
+        }
 
         val token = bearerTokenProvider()?.trim()?.takeIf { it.isNotEmpty() }
         if (token != null) {
@@ -366,7 +443,7 @@ class SafeWebViewResourceInterceptor(
         }
 
         return try {
-            okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+            safeClient.newCall(reqBuilder.build()).execute().use { response ->
                 val statusCode = response.code
                 val reason = response.message.ifBlank { if (statusCode in 200..299) "OK" else "Error" }
                 val setCookies = response.headers("Set-Cookie")
@@ -384,7 +461,17 @@ class SafeWebViewResourceInterceptor(
                     url = normalizedUrl,
                     contentTypeHeader = response.header("Content-Type"),
                 )
-                val bodyBytes = response.body?.bytes() ?: ByteArray(0)
+                val body = response.body
+                val declaredLen = body?.contentLength() ?: -1L
+                if (!isForMainFrame && declaredLen > MAX_INTERCEPTED_BODY_BYTES) {
+                    return null
+                }
+                val bodyBytes = if (body == null) {
+                    ByteArray(0)
+                } else {
+                    readBoundedBytes(body.byteStream(), MAX_INTERCEPTED_BODY_BYTES)
+                        ?: return null
+                }
                 val isError = statusCode >= 400
                 val responseHeaders = linkedMapOf<String, String>()
                 response.header("Access-Control-Allow-Origin")?.let {
@@ -450,4 +537,22 @@ class SafeWebViewResourceInterceptor(
             intercepted.headers,
             ByteArrayInputStream(intercepted.bodyBytes),
         )
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 16 * 1024))
+        val chunk = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(chunk)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(chunk, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    companion object {
+        const val MAX_INTERCEPTED_BODY_BYTES = 4 * 1024 * 1024 // 4 MiB safety ceiling
+    }
 }

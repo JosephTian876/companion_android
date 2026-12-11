@@ -557,6 +557,7 @@ class Wave2BFlagshipIdeasTest {
         override suspend fun togglePin(id: Long, pinned: Boolean, updatedAtMs: Long) = Unit
         override suspend fun markSynced(id: Long, momentId: String, syncedAtMs: Long) = Unit
         override suspend fun markPendingSync(id: Long, updatedAtMs: Long) = Unit
+        override suspend fun clearPendingSync(id: Long, updatedAtMs: Long) = Unit
         override fun observePendingSync(): Flow<List<DiaryEntryEntity>> = MutableStateFlow(emptyList())
         override suspend fun getPendingSync(): List<DiaryEntryEntity> = emptyList()
         override suspend fun deleteById(id: Long) {

@@ -268,6 +268,7 @@ class Beta5MapHardeningTest {
         try {
             val baseUrl = "http://127.0.0.1:6322"
             val mapUrl = "$baseUrl/map/?token=sess_b5&embed=android&theme=light"
+            val expectedSanitizedUrl = "$baseUrl/map/?embed=android&theme=light"
             host.ensureLoaded(
                 rawUrl = mapUrl,
                 validateUrlOnIo = { Result.success(it) },
@@ -293,7 +294,11 @@ class Beta5MapHardeningTest {
                 "CookieManager.flush() MUST execute strictly before WebView.loadUrl(), events=$events",
                 flushIdx < loadIdx,
             )
-            assertEquals(mapUrl, recordedLoadUrl)
+            assertEquals(expectedSanitizedUrl, recordedLoadUrl)
+            assertFalse(
+                "Session token MUST NEVER be leaked in /map/ URL query string",
+                recordedLoadUrl.orEmpty().contains("token="),
+            )
             assertEquals("no-cache", recordedLoadHeaders?.get("Cache-Control"))
 
             val persistedCookie = listOf(

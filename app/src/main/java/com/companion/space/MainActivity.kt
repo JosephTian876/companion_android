@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
                     WidgetStateStore.updateMapEnabled(this@MainActivity, effectiveMapEnabled)
                 }
                 if (!effectiveMapEnabled && ::retainedMapWebViewHost.isInitialized) {
-                    runCatching { retainedMapWebViewHost.destroy() }
+                    runCatching { retainedMapWebViewHost.releaseWebView() }
                 }
             }
 

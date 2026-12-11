@@ -110,7 +110,10 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
 
     override suspend fun isHealthConnectAvailable(): Boolean = healthConnectBridge.isAvailable()
 
-    override suspend fun syncHealthIfEnabled(): GatewayResult<HealthSummarySnapshot> = syncMutex.withLock {
+    override suspend fun syncHealthIfEnabled(): GatewayResult<HealthSummarySnapshot> =
+        syncHealthIfEnabled(isBackground = false)
+
+    override suspend fun syncHealthIfEnabled(isBackground: Boolean): GatewayResult<HealthSummarySnapshot> = syncMutex.withLock {
         val settings = privacySettingsStore.currentSettings()
         val todayIso = HealthStateStore.currentLocalDateIso()
 
@@ -145,7 +148,11 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
             statusDetail = "正在融合同步本机计步与健康连接…",
         )
 
-        val hcRead = healthConnectBridge.readRawMetrics(settings)
+        val hcRead = if (isBackground) {
+            healthConnectBridge.readRawMetrics(settings, isBackgroundCall = true)
+        } else {
+            healthConnectBridge.readRawMetrics(settings)
+        }
         val shouldReadHwSteps = canTrackHwSteps && settings.allowsHardwareStepTracking
         if (shouldReadHwSteps) {
             hardwareStepCounterEngine.scheduleNextMidnightRollover()
@@ -171,6 +178,7 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
                 hcSteps = hcRead.todaySteps,
                 hcSleepHours = hcRead.sleepHours,
                 hcHeartRateBpm = hcRead.restingHeartRateBpm,
+                hcAvgHeartRateBpm = hcRead.avgHeartRateBpm,
                 hcSystolicMmHg = hcRead.systolicMmHg,
                 hcDiastolicMmHg = hcRead.diastolicMmHg,
                 hcExerciseType = hcRead.latestExerciseType,
@@ -231,9 +239,10 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
 
         var uploadRes = apiClient.uploadTelemetry(baseUrl, token, telemetryReq)
         if (uploadRes is GatewayResult.Error && uploadRes.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                uploadRes = apiClient.uploadTelemetry(baseUrl, refreshed.data.sessionToken, telemetryReq)
+                val latestBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
+                uploadRes = apiClient.uploadTelemetry(latestBaseUrl, refreshed.data.sessionToken, telemetryReq)
             }
         }
 

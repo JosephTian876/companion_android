@@ -314,8 +314,8 @@ class DeviceContextSyncManager @Inject constructor(
             morningUnplug = sysCtx?.morningUnplug,
         )
 
-        val res = withAuthRetry(sessionToken) { tok ->
-            apiClient.uploadDeviceStatus(baseUrl, tok, request)
+        val res = withAuthRetry(baseUrl, sessionToken) { activeBase, tok ->
+            apiClient.uploadDeviceStatus(activeBase, tok, request)
         }
         return when (res) {
             is GatewayResult.Success -> {
@@ -414,8 +414,8 @@ class DeviceContextSyncManager @Inject constructor(
             travelAppCategorySignal.record(null, nowMs)
         }
 
-        val res = withAuthRetry(sessionToken) { tok ->
-            apiClient.uploadDeviceActivity(baseUrl, tok, payload)
+        val res = withAuthRetry(baseUrl, sessionToken) { activeBase, tok ->
+            apiClient.uploadDeviceActivity(activeBase, tok, payload)
         }
         return when (res) {
             is GatewayResult.Success -> {
@@ -434,9 +434,9 @@ class DeviceContextSyncManager @Inject constructor(
         val sessionToken = authRepository.getActiveSessionToken()
             ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
         val clientId = authRepository.authState.value.deviceId.ifBlank { "android_client" }
-        return withAuthRetry(sessionToken) { tok ->
+        return withAuthRetry(baseUrl, sessionToken) { activeBase, tok ->
             apiClient.sendScreenHeartbeat(
-                baseUrl = baseUrl,
+                baseUrl = activeBase,
                 sessionToken = tok,
                 request = ScreenHeartbeatRequest(clientId = clientId, streaming = streaming),
             )
@@ -444,14 +444,16 @@ class DeviceContextSyncManager @Inject constructor(
     }
 
     private suspend fun <T> withAuthRetry(
+        initialBaseUrl: String,
         initialToken: String,
-        call: suspend (String) -> GatewayResult<T>,
+        call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
     ): GatewayResult<T> {
-        val first = call(initialToken)
+        val first = call(initialBaseUrl, initialToken)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = initialToken)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                return call(refreshed.data.sessionToken)
+                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
+                return call(latestBase, refreshed.data.sessionToken)
             }
         }
         return first

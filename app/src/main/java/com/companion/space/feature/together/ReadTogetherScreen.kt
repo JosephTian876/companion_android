@@ -162,6 +162,7 @@ private fun readerPaperColors(theme: ReaderPaperTheme): ReaderPaperColors = when
 @Composable
 fun ReadTogetherScreen(
     initialBookId: Long? = null,
+    initialRoomUrl: String? = null,
     onNavigateBack: () -> Unit,
     viewModel: ReadTogetherViewModel = hiltViewModel(),
 ) {
@@ -207,8 +208,8 @@ fun ReadTogetherScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.startNovelSessionIfNeeded()
+    LaunchedEffect(initialRoomUrl) {
+        viewModel.startNovelSessionIfNeeded(initialRoomUrl)
     }
 
     LaunchedEffect(initialBookId) {

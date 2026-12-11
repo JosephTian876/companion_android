@@ -78,9 +78,10 @@ class MomentRepositoryImpl private constructor(
 
         var result = apiClient.uploadMoment(baseUrl, token, effectiveRequest)
         if (result is GatewayResult.Error && result.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                result = apiClient.uploadMoment(baseUrl, refreshed.data.sessionToken, effectiveRequest)
+                val latestBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
+                result = apiClient.uploadMoment(latestBaseUrl, refreshed.data.sessionToken, effectiveRequest)
             }
         }
 

@@ -3,6 +3,7 @@ package com.companion.space.core.discovery
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.annotation.RequiresApi
 import com.companion.space.core.model.DiscoveredGateway
@@ -15,6 +16,7 @@ import java.net.Inet4Address
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -39,6 +41,20 @@ class LanMdnsDiscovery @Inject constructor(
         val discovered = ConcurrentHashMap<String, DiscoveredGateway>()
         val activeDiscoveryListeners = CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
         val activeInfoCallbacks = CopyOnWriteArrayList<Any>()
+        val legacyResolveQueue = ArrayDeque<NsdServiceInfo>()
+        val legacyResolveLock = Any()
+        val legacyResolving = AtomicBoolean(false)
+        val closed = AtomicBoolean(false)
+
+        // Acquire Wi-Fi MulticastLock while actively discovering mDNS gateways (many domestic ROMs
+        // drop mDNS multicast packets in idle power states unless held). Always released in awaitClose!
+        val multicastLock = runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wm?.createMulticastLock("companion_space_mdns_discovery")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
 
         fun emitSnapshot() {
             val sorted = discovered.values.sortedWith(
@@ -65,6 +81,43 @@ class LanMdnsDiscovery @Inject constructor(
             emitSnapshot()
         }
 
+        fun drainNextLegacyResolve() {
+            if (closed.get()) return
+            val nextInfo = synchronized(legacyResolveLock) {
+                if (!legacyResolving.compareAndSet(false, true)) return
+                val head = legacyResolveQueue.removeFirstOrNull()
+                if (head == null) {
+                    legacyResolving.set(false)
+                    return
+                }
+                head
+            }
+            @Suppress("DEPRECATION")
+            val started = runCatching {
+                nsdManager.resolveService(
+                    nextInfo,
+                    object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                            legacyResolving.set(false)
+                            drainNextLegacyResolve()
+                        }
+
+                        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                            val hostAddr = serviceInfo.host?.hostAddress
+                            recordResolved(serviceInfo.serviceName, hostAddr, serviceInfo.port)
+                            legacyResolving.set(false)
+                            drainNextLegacyResolve()
+                        }
+                    },
+                )
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                legacyResolving.set(false)
+                drainNextLegacyResolve()
+            }
+        }
+
         fun resolveService(info: NsdServiceInfo) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 val cb = Api34NsdHelper.registerCallback(nsdManager, info, executor) { name, host, port ->
@@ -74,19 +127,14 @@ class LanMdnsDiscovery @Inject constructor(
                     activeInfoCallbacks.add(cb)
                 }
             } else {
-                @Suppress("DEPRECATION")
-                runCatching {
-                    nsdManager.resolveService(
-                        info,
-                        object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-                            override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                                val hostAddr = serviceInfo.host?.hostAddress
-                                recordResolved(serviceInfo.serviceName, hostAddr, serviceInfo.port)
-                            }
-                        },
-                    )
+                // On Android < 14, concurrent resolveService() fails with FAILURE_ALREADY_ACTIVE.
+                // Serialize resolutions cleanly through a bounded FIFO queue.
+                synchronized(legacyResolveLock) {
+                    if (legacyResolveQueue.size < 32) {
+                        legacyResolveQueue.addLast(info)
+                    }
                 }
+                drainNextLegacyResolve()
             }
         }
 
@@ -129,12 +177,19 @@ class LanMdnsDiscovery @Inject constructor(
         startDiscoveryFor(SERVICE_TYPE_HTTP)
 
         awaitClose {
+            closed.set(true)
+            synchronized(legacyResolveLock) { legacyResolveQueue.clear() }
             activeDiscoveryListeners.forEach { listener ->
                 runCatching { nsdManager.stopServiceDiscovery(listener) }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 activeInfoCallbacks.forEach { cb ->
                     Api34NsdHelper.unregisterCallback(nsdManager, cb)
+                }
+            }
+            runCatching {
+                if (multicastLock?.isHeld == true) {
+                    multicastLock.release()
                 }
             }
             executor.shutdownNow()

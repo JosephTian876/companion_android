@@ -139,20 +139,72 @@ class CompanionEventsSocket private constructor(
     private var tokenProvider: (suspend () -> String?)? = null
     @Volatile
     private var unauthorizedRecoverProvider: (suspend () -> String?)? = null
+    @Volatile
+    private var lastNetworkFingerprint: String? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            onNetworkRestored()
+            val caps = runCatching { connectivityManager?.getNetworkCapabilities(network) }.getOrNull()
+            val fp = buildNetworkFingerprint(network.toString(), caps)
+            if (lastNetworkFingerprint != fp) {
+                lastNetworkFingerprint = fp
+                onNetworkRestored()
+            }
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
             val hasRoute = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
                 networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-            if (hasRoute) {
+            if (!hasRoute) return
+            // Ignore Wi-Fi RSSI / link-speed jitter on the SAME network handle & transport set!
+            // Only wake & reset backoff when the underlying network handle or route transport changes.
+            val fp = buildNetworkFingerprint(network.toString(), networkCapabilities)
+            if (fp != lastNetworkFingerprint) {
+                lastNetworkFingerprint = fp
                 onNetworkRestored()
             }
         }
+
+        override fun onLost(network: Network) {
+            val lostId = network.toString()
+            if (lastNetworkFingerprint?.startsWith("$lostId|") == true) {
+                lastNetworkFingerprint = null
+            }
+        }
     }
+
+    private fun buildNetworkFingerprint(networkId: String, caps: NetworkCapabilities?): String {
+        if (caps == null) return "$networkId|unknown"
+        var mask = 0
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) mask = mask or 1
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) mask = mask or 2
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) mask = mask or 4
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) mask = mask or 8
+        val internet = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) 1 else 0
+        val validated = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 1 else 0
+        return "$networkId|$mask|$internet|$validated"
+    }
+
+    internal fun onCapabilitiesChangedForTest(
+        networkId: String,
+        hasRoute: Boolean,
+        transportMask: Int,
+        validated: Boolean = true,
+    ): Boolean {
+        if (!hasRoute) return false
+        val fp = "$networkId|$transportMask|1|${if (validated) 1 else 0}"
+        if (fp == lastNetworkFingerprint) return false
+        lastNetworkFingerprint = fp
+        return onNetworkRestored()
+    }
+
+    internal fun onNetworkLostForTest(networkId: String) {
+        if (lastNetworkFingerprint?.startsWith("$networkId|") == true) {
+            lastNetworkFingerprint = null
+        }
+    }
+
+    fun currentBaseUrlSnapshot(): String = currentBaseUrl
 
     fun start(
         baseUrl: String,
@@ -162,7 +214,8 @@ class CompanionEventsSocket private constructor(
         val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
         if (cleanBase.isBlank()) return
 
-        if (cleanBase != currentBaseUrl) {
+        val baseUrlChanged = cleanBase != currentBaseUrl
+        if (baseUrlChanged) {
             disabledForV1.set(false)
         }
         if (disabledForV1.get()) return
@@ -176,6 +229,9 @@ class CompanionEventsSocket private constructor(
         if (running.compareAndSet(false, true)) {
             retryCount.set(0)
             connectAsync()
+        } else if (baseUrlChanged) {
+            // Gateway roamed to a different endpoint (e.g. LAN <-> Tailscale) -> drop stale socket immediately!
+            triggerReconnectNow()
         } else if (activeSocket == null && reconnectJob?.isActive != true) {
             connectAsync()
         }
@@ -276,6 +332,7 @@ class CompanionEventsSocket private constructor(
 
     private val socketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (activeSocket !== webSocket) return
             retryCount.set(0)
             consecutiveAuthFailures.set(0)
             _isConnected.value = true
@@ -284,6 +341,7 @@ class CompanionEventsSocket private constructor(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (activeSocket !== webSocket) return
             scope.launch {
                 parseAndEmit(text)
             }
@@ -291,20 +349,25 @@ class CompanionEventsSocket private constructor(
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(1000, null)
+            if (activeSocket !== webSocket) return
             _isConnected.value = false
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (activeSocket !== webSocket) return
             _isConnected.value = false
-            if (activeSocket === webSocket) activeSocket = null
+            activeSocket = null
             if (running.get() && !disabledForV1.get()) {
                 scheduleReconnect()
             }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            // Stale socket guard: cancelling an obsolete socket during roaming/reconnect MUST NEVER
+            // tear down _isConnected or overwrite the newly-created socket's reconnectJob!
+            if (activeSocket !== webSocket) return
             _isConnected.value = false
-            if (activeSocket === webSocket) activeSocket = null
+            activeSocket = null
 
             val code = response?.code ?: 0
             // Silent disable on v1 servers returning 404/405/501 — zero retry storms.

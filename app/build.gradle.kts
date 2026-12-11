@@ -30,6 +30,10 @@ val hasReleaseSigningConfig = resolvedReleaseStoreFile != null &&
     !releaseStorePassword.isNullOrEmpty() &&
     !releaseKeyAlias.isNullOrEmpty() &&
     !releaseKeyPassword.isNullOrEmpty()
+val allowDebugReleaseSigning = project.findProperty("allowDebugReleaseSigning")
+    ?.toString()
+    ?.trim()
+    ?.equals("true", ignoreCase = true) == true
 
 android {
     namespace = "com.companion.space"
@@ -66,10 +70,10 @@ android {
     }
 
     buildTypes {
-        val activeReleaseSigning = if (hasReleaseSigningConfig) {
-            signingConfigs.getByName("release")
-        } else {
-            signingConfigs.getByName("debug")
+        val activeReleaseSigning = when {
+            hasReleaseSigningConfig -> signingConfigs.getByName("release")
+            allowDebugReleaseSigning -> signingConfigs.getByName("debug")
+            else -> null
         }
 
         debug {
@@ -228,4 +232,20 @@ dependencies {
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.androidx.room.testing)
     testImplementation(libs.turbine)
+}
+
+gradle.taskGraph.whenReady {
+    val requestsReleaseArtifact = allTasks.any { task ->
+        val name = task.name
+        (name.contains("Release", ignoreCase = false) || name.contains("ReleaseLite", ignoreCase = false)) &&
+            (name.startsWith("assemble") || name.startsWith("bundle") || name.startsWith("package"))
+    }
+    if (requestsReleaseArtifact && !hasReleaseSigningConfig && !allowDebugReleaseSigning) {
+        error(
+            "Release build blocked: missing release signing config (keystore.properties or " +
+                "RELEASE_STORE_FILE / RELEASE_STORE_PASSWORD / RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD). " +
+                "Refusing silent debug-key fallback! Supply signing credentials or pass " +
+                "-PallowDebugReleaseSigning=true for explicit local debug-signed release testing.",
+        )
+    }
 }

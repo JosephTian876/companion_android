@@ -145,15 +145,16 @@ class TogetherRepositoryImpl(
             requestId = requestId,
             client = "android_native",
         )
-        var result = withAutoAuthRetry { token ->
-            apiClient.createRoom(baseUrl, token, request)
+        var result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.createRoom(activeBase, token, request)
         }
+        baseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
         if (result is GatewayResult.Error && result.httpCode == 0) {
             val switched = authRepository.probeAndSwitchHealthyEndpoint()
             if (!switched.isNullOrBlank() && switched != baseUrl) {
                 baseUrl = switched
-                result = withAutoAuthRetry { token ->
-                    apiClient.createRoom(baseUrl, token, request)
+                result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                    apiClient.createRoom(activeBase, token, request)
                 }
             }
         }
@@ -173,15 +174,16 @@ class TogetherRepositoryImpl(
             gameType = gameType,
             requestId = requestId,
         )
-        var result = withAutoAuthRetry { token ->
-            apiClient.createGameRoom(baseUrl, token, request)
+        var result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.createGameRoom(activeBase, token, request)
         }
+        baseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
         if (result is GatewayResult.Error && result.httpCode == 0) {
             val switched = authRepository.probeAndSwitchHealthyEndpoint()
             if (!switched.isNullOrBlank() && switched != baseUrl) {
                 baseUrl = switched
-                result = withAutoAuthRetry { token ->
-                    apiClient.createGameRoom(baseUrl, token, request)
+                result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                    apiClient.createGameRoom(activeBase, token, request)
                 }
             }
         }
@@ -198,21 +200,22 @@ class TogetherRepositoryImpl(
         }
         val reqKey = "rematch_${cleanRoomId}_${normalizeGameRequestKey(gameType)}"
         val requestId = requestStore.getOrCreate(reqKey, "rematch")
-        val result = withAutoAuthRetry { token ->
+        val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.rematchGameRoom(
-                baseUrl = baseUrl,
+                baseUrl = activeBase,
                 sessionToken = token,
                 roomId = cleanRoomId,
                 requestId = requestId,
                 gameType = gameType,
             )
         }
+        val effectiveBase = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
         if (result is GatewayResult.Error && result.httpCode in setOf(404, 405, 501)) {
             requestStore.clear(reqKey)
             return createGameRoom(gameType)
         }
         handleRequestIdLifecycle(reqKey, result)
-        return validateRoomResultUrl(baseUrl, result)
+        return validateRoomResultUrl(effectiveBase, result)
     }
 
     override fun clearPendingGameRequestId(gameType: String) {
@@ -265,9 +268,10 @@ class TogetherRepositoryImpl(
             roomUrl = roomUrl,
             requestId = "inv_${UUID.randomUUID().toString().replace("-", "").take(12)}",
         )
-        val res = withAutoAuthRetry { token -> apiClient.inviteRoom(baseUrl, token, req) }
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token -> apiClient.inviteRoom(activeBase, token, req) }
+        val effectiveBase = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
         if (res is GatewayResult.Success && res.data.url.isNotBlank()) {
-            val rewritten = rewriteLoopbackRoomUrl(baseUrl, res.data.url)
+            val rewritten = rewriteLoopbackRoomUrl(effectiveBase, res.data.url)
             val safeUrl = hostValidator.validateUrl(rewritten).getOrElse { return GatewayResult.Error(it.message ?: "房间地址未通过安全校验") }
             return GatewayResult.Success(res.data.copy(url = safeUrl))
         }
@@ -281,15 +285,16 @@ class TogetherRepositoryImpl(
         if (cleanId.isBlank()) return GatewayResult.Error("房间邀请编号无效")
         val reqKey = "join_$cleanId"
         val requestId = requestStore.getOrCreate(reqKey, "join")
-        val res = withAutoAuthRetry { token ->
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.joinRoom(
-                baseUrl = baseUrl,
+                baseUrl = activeBase,
                 sessionToken = token,
                 request = RoomJoinRequest(invitationId = cleanId, requestId = requestId),
             )
         }
+        val effectiveBase = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
         handleRequestIdLifecycle(reqKey, res)
-        return validateRoomResultUrl(baseUrl, res)
+        return validateRoomResultUrl(effectiveBase, res)
     }
 
     override suspend fun saveWatchProgress(record: WatchResumeRecord) {
@@ -329,9 +334,9 @@ class TogetherRepositoryImpl(
     ): GatewayResult<Boolean> {
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        return withAutoAuthRetry { token ->
+        return withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.importNovelToTogether(
-                baseUrl = baseUrl,
+                baseUrl = activeBase,
                 sessionToken = token,
                 roomId = roomId,
                 resumeToken = resumeToken,
@@ -403,15 +408,17 @@ class TogetherRepositoryImpl(
     }
 
     private suspend fun <T> withAutoAuthRetry(
-        call: suspend (token: String) -> GatewayResult<T>,
+        initialBaseUrl: String,
+        call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
     ): GatewayResult<T> {
         val token = authRepository.getActiveSessionToken()
             ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(token)
+        val first = call(initialBaseUrl, token)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                return call(refreshed.data.sessionToken)
+                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
+                return call(latestBase, refreshed.data.sessionToken)
             }
         }
         return first

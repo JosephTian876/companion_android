@@ -165,6 +165,7 @@ data class HealthSummarySnapshot(
     val todaySteps: Int? = null,
     val lastNightSleepHours: Double? = null,
     val restingHeartRateBpm: Int? = null,
+    val avgHeartRateBpm: Int? = null,
     val systolicMmHg: Int? = null,
     val diastolicMmHg: Int? = null,
     val latestExerciseType: String? = null,

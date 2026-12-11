@@ -22,6 +22,7 @@ import android.widget.FrameLayout
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.companion.space.core.model.HapticFeedbackEngine
@@ -42,16 +43,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Collections
@@ -115,10 +119,15 @@ object WebViewRendererRecoveryPolicy {
     fun formatOriginRule(origin: WebOrigin): String {
         val isDefaultPort = (origin.scheme == "https" && origin.port == 443) ||
             (origin.scheme == "http" && origin.port == 80)
-        return if (isDefaultPort) {
-            "${origin.scheme}://${origin.host}"
+        val formattedHost = if (origin.host.contains(':') && !origin.host.startsWith("[")) {
+            "[${origin.host}]"
         } else {
-            "${origin.scheme}://${origin.host}:${origin.port}"
+            origin.host
+        }
+        return if (isDefaultPort) {
+            "${origin.scheme}://$formattedHost"
+        } else {
+            "${origin.scheme}://$formattedHost:${origin.port}"
         }
     }
 }
@@ -378,25 +387,40 @@ object RetainedMapWebViewHelper {
         accentHex: String? = null,
         accentSoftHex: String? = null,
         surfaceHex: String? = null,
+        backgroundHex: String? = null,
+        textPrimaryHex: String? = null,
+        textSecondaryHex: String? = null,
+        embedTheme: String? = null,
     ): String {
         val mode = if (isDark) "dark" else "light"
         val safeAccent = accentHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeSoft = accentSoftHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeSurface = surfaceHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeBackground = backgroundHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeTextPrimary = textPrimaryHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeTextSecondary = textSecondaryHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeEmbedTheme = embedTheme?.trim()?.lowercase()?.takeIf { SAFE_EVENT_TYPE_REGEX.matches(it) } ?: mode
         val paletteParts = buildList {
             safeAccent?.let { add("accent:'$it'") }
             safeSoft?.let { add("accentSoft:'$it'") }
             safeSurface?.let { add("surface:'$it'") }
+            safeBackground?.let { add("background:'$it'") }
+            safeTextPrimary?.let { add("textPrimary:'$it'") }
+            safeTextSecondary?.let { add("textSecondary:'$it'") }
+            add("embedTheme:'$safeEmbedTheme'")
         }
         val paletteObj = "{${paletteParts.joinToString(",")}}"
         return "(function(m,p){try{" +
             "var r=document.documentElement;" +
-            "if(r){r.dataset.theme=m;" +
+            "if(r){r.dataset.theme=m;r.dataset.embedTheme=p.embedTheme||m;" +
             "if(p.accent)r.style.setProperty('--mc-accent',p.accent);" +
             "if(p.accentSoft)r.style.setProperty('--mc-accent-soft',p.accentSoft);" +
-            "if(p.surface)r.style.setProperty('--mc-surface',p.surface);}" +
+            "if(p.surface)r.style.setProperty('--mc-surface',p.surface);" +
+            "if(p.background){r.style.setProperty('--mc-bg',p.background);r.style.setProperty('--mc-canvas',p.background);}" +
+            "if(p.textPrimary)r.style.setProperty('--mc-text',p.textPrimary);" +
+            "if(p.textSecondary)r.style.setProperty('--mc-text-muted',p.textSecondary);}" +
             "if(typeof window.__MC_SET_THEME__==='function'){window.__MC_SET_THEME__(m,p);}" +
-            "var d={theme:m,dark:(m==='dark'),palette:p};" +
+            "var d={theme:m,dark:(m==='dark'),embedTheme:(p.embedTheme||m),palette:p};" +
             "window.dispatchEvent(new CustomEvent('companion:theme-changed',{detail:d}));" +
             "window.dispatchEvent(new CustomEvent('companion:theme-change',{detail:d}));" +
             "}catch(e){}})('$mode',$paletteObj);"
@@ -510,6 +534,8 @@ class RetainedMapWebViewHost(
     private var lastRequestedUrl: String? = null
     private var activeContainer: ViewGroup? = null
     private var webMessageOriginRule: String? = null
+    private var documentStartScriptHandler: ScriptHandler? = null
+    private var legacyJsInterfaceAttached: Boolean = false
 
     @Volatile
     private var isScreenVisible: Boolean = false
@@ -570,6 +596,12 @@ class RetainedMapWebViewHost(
     private var onOpenQuickChat: (CompanionAndroidBridgeHelper.QuickChatContext) -> Unit = {}
 
     @Volatile
+    private var onNavigateToCottage: () -> Unit = {}
+
+    @Volatile
+    private var onCloseMapView: () -> Unit = {}
+
+    @Volatile
     private var onShowFileChooserHandler: ((ValueCallback<Array<Uri>>?, WebChromeClient.FileChooserParams?) -> Boolean)? = null
 
     fun bindScreenCallbacks(
@@ -582,6 +614,8 @@ class RetainedMapWebViewHost(
         onShowFileChooser: ((ValueCallback<Array<Uri>>?, WebChromeClient.FileChooserParams?) -> Boolean)? = null,
         webResourceInterceptor: SafeWebViewResourceInterceptor? = this.webResourceInterceptor,
         onRecoverAuthOnIo: (suspend () -> Pair<String?, List<Pair<String, String>>>)? = this.onRecoverAuthProvider,
+        onNavigateToCottage: () -> Unit = {},
+        onCloseMapView: () -> Unit = {},
     ) {
         this.onOpenSubView = onOpenNativeSubView
         this.onRequestLocationSync = onRequestLocationSync
@@ -592,6 +626,8 @@ class RetainedMapWebViewHost(
         this.onShowFileChooserHandler = onShowFileChooser
         this.webResourceInterceptor = webResourceInterceptor
         this.onRecoverAuthProvider = onRecoverAuthOnIo
+        this.onNavigateToCottage = onNavigateToCottage
+        this.onCloseMapView = onCloseMapView
         bridge?.updateCallbacks(
             onMapReady = ::markMapReadyFromJs,
             onOpenNativeSubView = onOpenNativeSubView,
@@ -602,6 +638,8 @@ class RetainedMapWebViewHost(
             onOpenQuickChat = onOpenQuickChat,
             onRequestSessionRefresh = ::recoverAuthAndPrimeCookiesSyncOnIo,
             onAuthExpired = { triggerAuthRecoveryOn401(isMainFrame = false, allowResetOnSilentSuccess = true) },
+            onNavigateToCottage = onNavigateToCottage,
+            onCloseMapView = onCloseMapView,
         )
     }
 
@@ -616,6 +654,8 @@ class RetainedMapWebViewHost(
         onViewChanged = {}
         onCoBuildEvent = {}
         onOpenQuickChat = {}
+        onNavigateToCottage = {}
+        onCloseMapView = {}
         onShowFileChooserHandler = null
         webResourceInterceptor = null
         onRecoverAuthProvider = null
@@ -631,6 +671,10 @@ class RetainedMapWebViewHost(
         accentHex: String? = null,
         accentSoftHex: String? = null,
         surfaceHex: String? = null,
+        backgroundHex: String? = null,
+        textPrimaryHex: String? = null,
+        textSecondaryHex: String? = null,
+        embedTheme: String? = null,
     ) {
         val wv = webView ?: return
         val script = RetainedMapWebViewHelper.buildSetThemeScript(
@@ -638,6 +682,10 @@ class RetainedMapWebViewHost(
             accentHex = accentHex,
             accentSoftHex = accentSoftHex,
             surfaceHex = surfaceHex,
+            backgroundHex = backgroundHex,
+            textPrimaryHex = textPrimaryHex,
+            textSecondaryHex = textSecondaryHex,
+            embedTheme = embedTheme,
         )
         runCatching { wv.evaluateJavascript(script, null) }
     }
@@ -948,7 +996,9 @@ class RetainedMapWebViewHost(
         forceReload: Boolean,
         resetAuth401Counter: Boolean,
     ) {
-        val normalized = SafeWebViewProxyHelper.normalizeMapProxyUrl(rawUrl)
+        val normalized = SafeWebViewProxyHelper.stripTokenQueryParam(
+            SafeWebViewProxyHelper.normalizeMapProxyUrl(rawUrl),
+        )
         if (normalized.isBlank()) return
         lastRequestedUrl = normalized
         validateUrlProvider = validateUrlOnIo
@@ -1035,7 +1085,9 @@ class RetainedMapWebViewHost(
                 }
                 return@launch
             }
-            val finalUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl(safeUrl)
+            val finalUrl = SafeWebViewProxyHelper.stripTokenQueryParam(
+                SafeWebViewProxyHelper.normalizeMapProxyUrl(safeUrl),
+            )
             val origin = SafeWebViewOriginGuard.extractOrigin(finalUrl)
             trustedOrigin = origin
             preApprovedLogicalUrls.add(SafeWebViewProxyHelper.stripUrlFragment(finalUrl))
@@ -1044,6 +1096,9 @@ class RetainedMapWebViewHost(
             val cookiePairs = runCatching {
                 withContext(Dispatchers.IO) { primeCookiesOnIo() }
             }.getOrDefault(emptyList())
+            val activeSessionToken = runCatching {
+                sessionTokenProvider?.let { provider -> withContext(Dispatchers.IO) { provider() } }
+            }.getOrNull()
 
             val wv = getOrCreateWebView()
             applyCookies(cookiePairs, flush = false)
@@ -1064,7 +1119,10 @@ class RetainedMapWebViewHost(
             // Explicitly flush Chromium's cookie store right before loadUrl so MapLibre's isolated
             // `blob:` Web Worker carries a valid `mc_map_sid` cookie on its first tile batch.
             flushCookieStore()
-            val loadHeaders = SafeWebViewProxyHelper.buildMainDocumentLoadHeaders(finalUrl)
+            val loadHeaders = SafeWebViewProxyHelper.buildMainDocumentLoadHeaders(
+                url = finalUrl,
+                sessionToken = activeSessionToken,
+            )
             if (loadHeaders.isEmpty()) {
                 wv.loadUrl(finalUrl)
             } else {
@@ -1149,24 +1207,46 @@ class RetainedMapWebViewHost(
         }
     }
 
-    fun destroy() {
+    /**
+     * Releases the WebView instance and cancels active child jobs WITHOUT cancelling the
+     * Activity-scoped [scope]. Safe to invoke when `effectiveMapEnabled` starts `false` or flips
+     * `true -> false -> true` so the 3D map initializes 100% reliably once `/status` enables it!
+     */
+    fun releaseWebView() {
         isScreenVisible = false
-        isAppBackgrounded = false
         isGpuPaused = false
         webglCapabilityProbed = false
         cachedWebGlCapability = null
         criticalAssetFailed = false
         lastCriticalHttpErrorStatus = null
         activeContainer = null
-        onShowFileChooserHandler = null
         activeLoadJob?.cancel()
+        activeLoadJob = null
         fallbackReadyJob?.cancel()
+        fallbackReadyJob = null
         autoRecoveryJob?.cancel()
+        autoRecoveryJob = null
+        scope.coroutineContext.cancelChildren()
+        if (webView != null) {
+            tearDownWebViewInstance(webView)
+            webView = null
+            bridge = null
+            webMessageOriginRule = null
+            documentStartScriptHandler = null
+            legacyJsInterfaceAttached = false
+        }
+        _state.value = RetainedMapWebState()
+    }
+
+    /**
+     * Permanent Activity teardown (`MainActivity.onDestroy()` ONLY): releases WebView resources
+     * and cancels the Activity-scoped [scope].
+     */
+    fun destroy() {
+        isAppBackgrounded = false
+        onShowFileChooserHandler = null
+        releaseWebView()
         scope.cancel()
-        tearDownWebViewInstance(webView)
-        webView = null
-        bridge = null
-        webMessageOriginRule = null
     }
 
     /**
@@ -1192,6 +1272,8 @@ class RetainedMapWebViewHost(
         webView = null
         bridge = null
         webMessageOriginRule = null
+        documentStartScriptHandler = null
+        legacyJsInterfaceAttached = false
         isGpuPaused = false
         webglCapabilityProbed = false
         cachedWebGlCapability = null
@@ -1252,7 +1334,12 @@ class RetainedMapWebViewHost(
         runCatching {
             wv.setOnTouchListener(null)
             (wv.parent as? ViewGroup)?.removeView(wv)
-            wv.removeJavascriptInterface(CompanionAndroidBridge.INTERFACE_NAME)
+            runCatching { documentStartScriptHandler?.remove() }
+            documentStartScriptHandler = null
+            if (legacyJsInterfaceAttached) {
+                wv.removeJavascriptInterface(CompanionAndroidBridge.INTERFACE_NAME)
+                legacyJsInterfaceAttached = false
+            }
             if (webMessageOriginRule != null &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
             ) {
@@ -1268,10 +1355,27 @@ class RetainedMapWebViewHost(
         val originRule = WebViewRendererRecoveryPolicy.formatOriginRule(origin)
         if (webMessageOriginRule == originRule) return
         runCatching {
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return@runCatching
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                // Legacy pre-Chromium-83 WebView fallback: attach JS interface only when
+                // origin-scoped WebMessageListener is unavailable on the OS WebView.
+                if (!legacyJsInterfaceAttached) {
+                    bridge?.let { jsBridge ->
+                        wv.addJavascriptInterface(jsBridge, CompanionAndroidBridge.INTERFACE_NAME)
+                        legacyJsInterfaceAttached = true
+                    }
+                }
+                return@runCatching
+            }
+            if (legacyJsInterfaceAttached) {
+                wv.removeJavascriptInterface(CompanionAndroidBridge.INTERFACE_NAME)
+                legacyJsInterfaceAttached = false
+            }
             if (webMessageOriginRule != null) {
                 WebViewCompat.removeWebMessageListener(wv, WEB_MESSAGE_CHANNEL_NAME)
             }
+            runCatching { documentStartScriptHandler?.remove() }
+            documentStartScriptHandler = null
+
             WebViewCompat.addWebMessageListener(
                 wv,
                 WEB_MESSAGE_CHANNEL_NAME,
@@ -1283,6 +1387,15 @@ class RetainedMapWebViewHost(
                 }
                 dispatchOriginScopedWebMessage(message.data)
             }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                documentStartScriptHandler = runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        TOP_FRAME_BRIDGE_SHIM_JS,
+                        setOf(originRule),
+                    )
+                }.getOrNull()
+            }
             webMessageOriginRule = originRule
         }
     }
@@ -1292,47 +1405,104 @@ class RetainedMapWebViewHost(
         if (raw.isBlank()) return false
         val root = runCatching { webMessageJson.parseToJsonElement(raw).jsonObject }.getOrNull()
             ?: return false
-        val action = root["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+        val rawAction = (root["action"] ?: root["type"])?.jsonPrimitive?.contentOrNull?.trim()
             ?: return false
+        // Normalize both snake_case ("navigate_to_cottage") and camelCase ("navigateToCottage")
+        val action = rawAction
+            .replace(Regex("([a-z0-9])([A-Z])"), "$1_$2")
+            .lowercase()
         return when (action) {
-            "map_ready" -> {
+            "map_ready", "on_map_ready" -> {
                 markMapReadyFromJs()
                 true
             }
-            "view_changed" -> {
+            "view_changed", "on_view_changed" -> {
                 val view = CompanionAndroidBridgeHelper.normalizeViewName(
                     root["view"]?.jsonPrimitive?.contentOrNull,
                 ) ?: return false
                 onViewChanged(view)
                 true
             }
-            "open_sub_view" -> {
+            "open_sub_view", "open_native_sub_view" -> {
                 val target = CompanionAndroidBridgeHelper.resolveSubViewTarget(
                     root["target"]?.jsonPrimitive?.contentOrNull,
                 ) ?: return false
                 onOpenSubView(target)
                 true
             }
+            "open_native_privacy" -> {
+                onOpenSubView(CompanionAndroidBridgeHelper.NativeSubViewTarget.PRIVACY_PLACES)
+                true
+            }
+            "open_native_radar" -> {
+                onOpenSubView(CompanionAndroidBridgeHelper.NativeSubViewTarget.LOCAL_RADAR)
+                true
+            }
             "request_location_sync" -> {
                 onRequestLocationSync()
                 true
             }
-            "cobuild_event" -> {
-                onCoBuildEvent(root["detail"]?.toString())
+            "cobuild_event", "on_co_build_event", "on_cobuild_event", "room_updated", "on_room_updated" -> {
+                onCoBuildEvent(root["detail"]?.jsonPrimitive?.contentOrNull ?: root["detail"]?.toString())
                 true
             }
-            "haptic", "perform_haptic" -> {
+            "haptic", "perform_haptic", "trigger_haptic" -> {
                 val style = root["style"]?.jsonPrimitive?.contentOrNull
                 bridge?.performHaptic(style)
                 true
             }
-            "auth_expired" -> {
+            "auth_expired", "on_auth_expired" -> {
                 triggerAuthRecoveryOn401(isMainFrame = false, allowResetOnSilentSuccess = true)
+                true
+            }
+            "request_session_refresh" -> {
+                bridge?.requestSessionRefresh()
+                true
+            }
+            "download_image" -> {
+                val url = root["url"]?.jsonPrimitive?.contentOrNull
+                    ?: root["urlOrDataUrl"]?.jsonPrimitive?.contentOrNull
+                val filename = root["filename"]?.jsonPrimitive?.contentOrNull
+                bridge?.downloadImage(url, filename)
+                true
+            }
+            "save_or_share_postcard", "save_postcard_png" -> {
+                val dataUrl = root["dataUrl"]?.jsonPrimitive?.contentOrNull
+                    ?: root["data_url"]?.jsonPrimitive?.contentOrNull
+                val title = root["title"]?.jsonPrimitive?.contentOrNull
+                    ?: root["filename"]?.jsonPrimitive?.contentOrNull
+                bridge?.saveOrSharePostcard(dataUrl, title)
+                true
+            }
+            "open_quick_chat" -> {
+                val ctx = root["contextJson"]?.jsonPrimitive?.contentOrNull
+                    ?: root["context_json"]?.jsonPrimitive?.contentOrNull
+                    ?: root["context"]?.toString()
+                bridge?.openQuickChat(ctx)
+                true
+            }
+            "open_external_navigation" -> {
+                val lat = root["lat"]?.jsonPrimitive?.doubleOrNull ?: return false
+                val lng = root["lng"]?.jsonPrimitive?.doubleOrNull ?: return false
+                val label = root["label"]?.jsonPrimitive?.contentOrNull
+                bridge?.openExternalNavigation(lat, lng, label)
+                true
+            }
+            "navigate_to_cottage" -> {
+                onNavigateToCottage()
+                true
+            }
+            "close_map_view" -> {
+                onCloseMapView()
                 true
             }
             else -> false
         }
     }
+
+    internal fun isScopeActiveForTest(): Boolean = scope.isActive
+
+    internal fun isLegacyJsInterfaceAttachedForTest(): Boolean = legacyJsInterfaceAttached
 
     internal fun hasActiveWebViewForTest(): Boolean = webView != null
 
@@ -1543,6 +1713,13 @@ class RetainedMapWebViewHost(
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     criticalAssetFailed = false
                     lastCriticalHttpErrorStatus = null
+                    if (view != null &&
+                        SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, url) &&
+                        documentStartScriptHandler == null &&
+                        webMessageOriginRule != null
+                    ) {
+                        runCatching { view.evaluateJavascript(TOP_FRAME_BRIDGE_SHIM_JS, null) }
+                    }
                     _state.update {
                         it.copy(
                             isWarming = true,
@@ -1555,6 +1732,12 @@ class RetainedMapWebViewHost(
                 override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                     if (view == null || finishedUrl.isNullOrBlank() || finishedUrl == "about:blank") return
                     if (webView !== view) return
+                    // 0. Ensure top-frame-only bridge facade is installed on trusted main-frame origin
+                    if (SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, finishedUrl) &&
+                        webMessageOriginRule != null
+                    ) {
+                        runCatching { view.evaluateJavascript(TOP_FRAME_BRIDGE_SHIM_JS, null) }
+                    }
                     // 1. Install lightweight view-sync fallback hook
                     runCatching { view.evaluateJavascript(RetainedMapWebViewHelper.VIEW_SYNC_FALLBACK_JS, null) }
                     // 2. Probe WebGL2/WebGL capability AT MOST ONCE per WebView session to avoid leaking contexts
@@ -1725,6 +1908,8 @@ class RetainedMapWebViewHost(
             currentPageUrlProvider = { webView?.url ?: lastRequestedUrl },
             onRequestSessionRefreshCallback = ::recoverAuthAndPrimeCookiesSyncOnIo,
             onAuthExpiredCallback = { triggerAuthRecoveryOn401(isMainFrame = false, allowResetOnSilentSuccess = true) },
+            onNavigateToCottageCallback = { onNavigateToCottage() },
+            onCloseMapViewCallback = { onCloseMapView() },
         )
         created.setDownloadListener { downloadUrl, _, contentDisposition, mimetype, _ ->
             val rawDl = downloadUrl?.trim().orEmpty()
@@ -1736,7 +1921,13 @@ class RetainedMapWebViewHost(
             }.getOrNull()
             jsBridge.downloadImage(rawDl, guessedName)
         }
-        created.addJavascriptInterface(jsBridge, CompanionAndroidBridge.INTERFACE_NAME)
+        // SECURITY INVARIANT: Do NOT globally attach `addJavascriptInterface` (which exposes Java
+        // methods to every cross-origin iframe!). On Chromium 83+ (`WEB_MESSAGE_LISTENER`), all
+        // bridge calls flow through origin- & main-frame-scoped `CompanionAndroidChannel` +
+        // top-frame-only `TOP_FRAME_BRIDGE_SHIM_JS`. Only legacy WebViews without
+        // `WEB_MESSAGE_LISTENER` fall back to `addJavascriptInterface` inside
+        // `installOriginScopedWebMessageChannel`.
+        legacyJsInterfaceAttached = false
         bridge = jsBridge
         webView = created
         return created
@@ -1750,6 +1941,42 @@ class RetainedMapWebViewHost(
         private const val MAX_401_RECOVERIES_PER_WINDOW = Auth401RecoveryTracker.DEFAULT_MAX_ATTEMPTS_PER_WINDOW
         const val WEB_MESSAGE_CHANNEL_NAME = "CompanionAndroidChannel"
         private val webMessageJson = Json { ignoreUnknownKeys = true }
+
+        /**
+         * Top-frame-only JS facade bridging legacy `window.CompanionAndroidBridge.*` calls onto
+         * Chromium's origin-scoped & main-frame-only `WebMessageListener` (`CompanionAndroidChannel`).
+         * Refuses execution in any `<iframe>` (`window !== window.top`), eliminating iframe bridge abuse.
+         */
+        internal const val TOP_FRAME_BRIDGE_SHIM_JS =
+            "(function(){try{" +
+                "if(window!==window.top)return;" +
+                "var ch=window.$WEB_MESSAGE_CHANNEL_NAME;" +
+                "if(!ch||typeof ch.postMessage!=='function')return;" +
+                "if(window.CompanionAndroidBridge&&window.CompanionAndroidBridge.__mcOriginScoped)return;" +
+                "function send(payload){try{ch.postMessage(JSON.stringify(payload));}catch(_){}}" +
+                "window.CompanionAndroidBridge=Object.freeze({" +
+                "__mcOriginScoped:true," +
+                "onMapReady:function(d){send({action:'map_ready',detail:d||''});}," +
+                "onViewChanged:function(v){send({action:'view_changed',view:v||''});}," +
+                "onCoBuildEvent:function(d){send({action:'cobuild_event',detail:d||''});}," +
+                "onRoomUpdated:function(d){send({action:'room_updated',detail:d||''});}," +
+                "performHaptic:function(s){send({action:'perform_haptic',style:s||'tick'});}," +
+                "triggerHaptic:function(s){send({action:'trigger_haptic',style:s||'tick'});}," +
+                "saveOrSharePostcard:function(u,t){send({action:'save_or_share_postcard',dataUrl:u||'',title:t||''});}," +
+                "savePostcardPng:function(u,f){send({action:'save_postcard_png',dataUrl:u||'',filename:f||''});}," +
+                "downloadImage:function(u,f){send({action:'download_image',url:u||'',filename:f||''});}," +
+                "openNativePrivacy:function(){send({action:'open_sub_view',target:'privacy'});}," +
+                "openNativeRadar:function(){send({action:'open_sub_view',target:'radar'});}," +
+                "openNativeSubView:function(t){send({action:'open_sub_view',target:t||''});}," +
+                "requestLocationSync:function(){send({action:'request_location_sync'});}," +
+                "openQuickChat:function(c){send({action:'open_quick_chat',contextJson:typeof c==='string'?c:JSON.stringify(c||{})});}," +
+                "openExternalNavigation:function(lat,lng,label){send({action:'open_external_navigation',lat:Number(lat),lng:Number(lng),label:label||''});}," +
+                "requestSessionRefresh:function(){send({action:'request_session_refresh'});}," +
+                "onAuthExpired:function(r){send({action:'auth_expired',reason:r||''});}," +
+                "navigateToCottage:function(){send({action:'navigate_to_cottage'});}," +
+                "closeMapView:function(){send({action:'close_map_view'});}" +
+                "});" +
+                "}catch(_){}})();"
     }
 }
 

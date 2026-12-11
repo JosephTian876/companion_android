@@ -104,6 +104,12 @@ interface DiaryEntryDao {
     suspend fun markPendingSync(id: Long, updatedAtMs: Long)
 
     @Query(
+        "UPDATE diary_entries SET sync_moment_id = '', synced_at_ms = 0, " +
+            "updated_at_ms = :updatedAtMs WHERE id = :id"
+    )
+    suspend fun clearPendingSync(id: Long, updatedAtMs: Long)
+
+    @Query(
         "SELECT * FROM diary_entries WHERE sync_moment_id = 'pending' AND synced_at_ms = 0 " +
             "ORDER BY updated_at_ms DESC"
     )

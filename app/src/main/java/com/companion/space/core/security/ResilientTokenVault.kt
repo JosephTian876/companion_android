@@ -17,12 +17,16 @@ import kotlinx.serialization.json.Json
 import java.security.KeyStore
 import java.util.Base64
 import java.util.UUID
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Thrown when the AndroidKeyStore secret key alias no longer exists for stored ciphertext. */
+class VaultKeyMissingException(message: String) : IllegalStateException(message)
 
 @Serializable
 data class VaultTokens(
@@ -73,15 +77,17 @@ class SharedPreferencesVaultStorage(
     override fun readString(key: String): String? = prefs.getString(key, null)
 
     override fun writeString(key: String, value: String) {
-        prefs.edit().putString(key, value).apply()
+        // Synchronous commit on Dispatchers.IO guarantees newly rotated refresh_token survives
+        // immediate process kills (preventing RFC 6819 replay revocation on next cold start).
+        prefs.edit().putString(key, value).commit()
     }
 
     override fun remove(key: String) {
-        prefs.edit().remove(key).apply()
+        prefs.edit().remove(key).commit()
     }
 
     override fun clear() {
-        prefs.edit().clear().apply()
+        prefs.edit().clear().commit()
     }
 
     companion object {
@@ -139,7 +145,7 @@ class AndroidKeyStoreCryptoBackend(
         val iv = ciphertext.copyOfRange(1, 1 + ivLen)
         val encrypted = ciphertext.copyOfRange(1 + ivLen, ciphertext.size)
         val secretKey = getExistingSecretKey()
-            ?: throw IllegalStateException("Keystore key missing for alias $keyAlias")
+            ?: throw VaultKeyMissingException("Keystore key missing for alias $keyAlias")
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
         return cipher.doFinal(encrypted)
@@ -258,6 +264,18 @@ class ResilientTokenVault(
                 runCatching { storageBackend.remove(BLOB_KEY) }
                 cryptoBackend.deleteKeyQuietly()
                 return@withContext VaultReadResult.PermanentlyInvalidated(invalidated)
+            } catch (badTag: AEADBadTagException) {
+                // Permanent GCM authentication tag mismatch (key regenerated or blob corrupted):
+                // transition cleanly to PermanentlyInvalidated so user can re-pair instead of looping forever.
+                cachedTokens = null
+                runCatching { storageBackend.remove(BLOB_KEY) }
+                cryptoBackend.deleteKeyQuietly()
+                return@withContext VaultReadResult.PermanentlyInvalidated(badTag)
+            } catch (missingKey: VaultKeyMissingException) {
+                cachedTokens = null
+                runCatching { storageBackend.remove(BLOB_KEY) }
+                cryptoBackend.deleteKeyQuietly()
+                return@withContext VaultReadResult.PermanentlyInvalidated(missingKey)
             } catch (t: Throwable) {
                 lastError = t
                 if (attempt < retryDelaysMs.size) {

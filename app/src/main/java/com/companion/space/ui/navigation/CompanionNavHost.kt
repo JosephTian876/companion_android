@@ -150,10 +150,11 @@ fun CompanionNavHost(
         }
     }
 
-    // Safely release residual Map WebView & guard hidden routes whenever map or games mode flips OFF
+    // Safely release residual Map WebView (WITHOUT cancelling Activity-scoped coroutines!)
+    // & guard hidden routes whenever map or games mode flips OFF
     LaunchedEffect(effectiveMapEnabled, effectiveGamesEnabled, currentRoute) {
         if (!effectiveMapEnabled) {
-            runCatching { retainedMapHost?.destroy() }
+            runCatching { retainedMapHost?.releaseWebView() }
         }
         val redirectRoute = CompanionNavTab.resolveGuardRedirectRoute(
             currentRoute = currentRoute,
@@ -169,7 +170,7 @@ fun CompanionNavHost(
         when (kind.lowercase()) {
             "call" -> navigateSingleTop(AppDestination.call(resolvedUrl))
             "watch" -> navigateSingleTop(AppDestination.watch(roomUrl = resolvedUrl))
-            "read", "novel" -> navigateSingleTop(AppDestination.read())
+            "read", "novel" -> navigateSingleTop(AppDestination.read(roomUrl = resolvedUrl))
             "game" -> navigateSingleTop(
                 AppDestination.gameRoom("handoff", title.ifBlank { "接力对局" }, resolvedUrl),
             )
@@ -440,7 +441,10 @@ fun CompanionNavHost(
 
                 composable(MainTab.MAP.route) {
                     if (effectiveMapEnabled) {
-                        MapStageScreen()
+                        MapStageScreen(
+                            onNavigateToCottage = { navigateToTab(MainTab.HOME) },
+                            onCloseMapView = { navigateToTab(MainTab.HOME) },
+                        )
                     } else {
                         LaunchedEffect(Unit) {
                             navigateToTab(MainTab.HOME)
@@ -535,11 +539,16 @@ fun CompanionNavHost(
 
                 composable(
                     route = AppDestination.READ_PATTERN,
-                    arguments = listOf(navArgument("bookId") { type = NavType.LongType; defaultValue = -1L }),
+                    arguments = listOf(
+                        navArgument("bookId") { type = NavType.LongType; defaultValue = -1L },
+                        navArgument("roomUrl") { type = NavType.StringType; defaultValue = "" },
+                    ),
                 ) { entry ->
                     val bookId = entry.arguments?.getLong("bookId")?.takeIf { it > 0L }
+                    val roomUrl = Uri.decode(entry.arguments?.getString("roomUrl").orEmpty()).ifBlank { null }
                     ReadTogetherScreen(
                         initialBookId = bookId,
+                        initialRoomUrl = roomUrl,
                         onNavigateBack = { popRoomOrReturnTo(AppDestination.READ_PATTERN, MainTab.TOGETHER.route) },
                     )
                 }

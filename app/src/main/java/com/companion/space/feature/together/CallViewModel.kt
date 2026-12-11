@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -32,6 +34,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
+
+data class CallAudioLevels(
+    val inputLevel: Float = 0f,
+    val outputLevel: Float = 0f,
+)
 
 data class CallUiState(
     val roleName: String = "伙伴",
@@ -75,8 +82,25 @@ class CallViewModel @Inject constructor(
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var elapsedTimerJob: Job? = null
 
+    /**
+     * High-frequency (25 Hz) mic/speaker RMS levels isolated from [uiState] so [CallScreen]
+     * reads audio levels exclusively inside the Canvas draw phase with ZERO screen recompositions.
+     */
+    val audioLevels: StateFlow<CallAudioLevels> = callSessionController.state
+        .map { CallAudioLevels(inputLevel = it.inputLevel, outputLevel = it.outputLevel) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = CallAudioLevels(),
+        )
+
+    private val discreteAudioState = callSessionController.state
+        .map { it.copy(inputLevel = 0f, outputLevel = 0f) }
+        .distinctUntilChanged()
+
     val uiState: StateFlow<CallUiState> = combine(
-        callSessionController.state,
+        discreteAudioState,
         companionRepository.presence,
         privacySettingsRepository.settings,
         meta,

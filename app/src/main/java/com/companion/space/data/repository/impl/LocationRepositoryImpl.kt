@@ -407,8 +407,8 @@ class LocationRepositoryImpl private constructor(
         travelCompanionCoordinator.onLocationRevoked()
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val result = withAutoAuthRetry { token ->
-            apiClient.revokeLocation(baseUrl, token)
+        val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.revokeLocation(activeBase, token)
         }
         if (result is GatewayResult.Success) {
             _latestSnapshot.value = null
@@ -758,8 +758,8 @@ class LocationRepositoryImpl private constructor(
         places: List<SavedPlace>,
         decision: MotionGeofenceDecision,
     ): GatewayResult<LocationSnapshot> {
-        val result = withAutoAuthRetry { token ->
-            apiClient.uploadLocation(baseUrl, token, request)
+        val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.uploadLocation(activeBase, token, request)
         }
         if (result is GatewayResult.Error && (result.httpCode == 0 || result.httpCode >= 500)) {
             travelCompanionCoordinator.enqueueFailedLocationUpload(request)
@@ -888,8 +888,8 @@ class LocationRepositoryImpl private constructor(
     override suspend fun sendHeartbeat(): GatewayResult<LocationSnapshot> {
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val result = withAutoAuthRetry { token ->
-            apiClient.sendLocationHeartbeat(baseUrl, token)
+        val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.sendLocationHeartbeat(activeBase, token)
         }
         if (result is GatewayResult.Success) {
             _latestSnapshot.value = result.data
@@ -951,15 +951,18 @@ class LocationRepositoryImpl private constructor(
     }
 
     private suspend fun <T> withAutoAuthRetry(
-        call: suspend (token: String) -> GatewayResult<T>,
+        initialBaseUrl: String,
+        call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
     ): GatewayResult<T> {
+        val currentBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
         val token = authRepository.getActiveSessionToken()
             ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(token)
+        val first = call(currentBase, token)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession()
+            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
             if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                return call(refreshed.data.sessionToken)
+                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { currentBase }
+                return call(latestBase, refreshed.data.sessionToken)
             }
         }
         return first

@@ -24,6 +24,7 @@ import com.companion.space.core.security.UntrustedCleartextPublicHostException
 import com.companion.space.core.security.VaultReadResult
 import com.companion.space.core.security.VaultTokens
 import com.companion.space.data.repository.AuthRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -104,6 +105,7 @@ class AuthRepositoryImpl internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshMutex = Mutex()
     private val failoverMutex = Mutex()
+    private val initialStateReady = CompletableDeferred<Unit>()
 
     @Volatile
     private var lastFailoverSuccessAtMs: Long = 0L
@@ -116,8 +118,16 @@ class AuthRepositoryImpl internal constructor(
 
     init {
         scope.launch {
-            restoreInitialAuthState()
+            try {
+                restoreInitialAuthState()
+            } finally {
+                initialStateReady.complete(Unit)
+            }
         }
+    }
+
+    internal suspend fun awaitInitialStateReady() {
+        initialStateReady.await()
     }
 
     override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? {
@@ -173,6 +183,7 @@ class AuthRepositoryImpl internal constructor(
         pairingToken: String,
         userId: String,
     ): GatewayResult<AuthSessionData> {
+        initialStateReady.await()
         val normalizedUrl = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
         val validated = hostValidator.validateUrl(normalizedUrl).getOrElse { err ->
             return mapUrlValidationError(err)
@@ -213,6 +224,7 @@ class AuthRepositoryImpl internal constructor(
     }
 
     override suspend fun pairWithQr(uri: ParsedQrPairingUri): GatewayResult<AuthSessionData> {
+        initialStateReady.await()
         val orderedCandidates = (listOf(uri.baseUrl) + uri.fallbackUrls)
             .map { PrivateNetworkPolicy.normalizeBaseUrl(it) }
             .filter { it.isNotBlank() }
@@ -321,7 +333,12 @@ class AuthRepositoryImpl internal constructor(
         else -> GatewayResult.Error(err.message ?: "网关地址未通过安全校验")
     }
 
-    override suspend fun refreshOrRecoverSession(): GatewayResult<AuthSessionData> = refreshMutex.withLock {
+    override suspend fun refreshOrRecoverSession(): GatewayResult<AuthSessionData> =
+        refreshOrRecoverSession(failedSessionToken = null)
+
+    override suspend fun refreshOrRecoverSession(failedSessionToken: String?): GatewayResult<AuthSessionData> {
+        initialStateReady.await()
+        return refreshMutex.withLock {
         val baseUrl = getGatewayBaseUrl()
         if (baseUrl.isBlank()) {
             _authState.value = AuthState(connectionState = ConnectionState.UNPAIRED)
@@ -356,6 +373,25 @@ class AuthRepositoryImpl internal constructor(
             }
             is VaultReadResult.Success -> {
                 val tokens = read.value
+                // Single-flight 401 deduplication: if another concurrent coroutine already rotated
+                // the session while we waited on refreshMutex, immediately reuse the fresh token
+                // instead of triggering a duplicate /auth/refresh rotation storm!
+                val cleanFailed = failedSessionToken?.trim()?.takeIf { it.isNotEmpty() }
+                val currentSession = tokens.sessionToken?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanFailed != null && currentSession != null && currentSession != cleanFailed) {
+                    val hasRefresh = !tokens.refreshToken.isNullOrBlank()
+                    return@withLock GatewayResult.Success(
+                        AuthSessionData(
+                            sessionToken = currentSession,
+                            refreshToken = tokens.refreshToken,
+                            deviceId = tokens.deviceId,
+                            sessionExpiresAt = tokens.sessionExpiresAt,
+                            refreshExpiresAt = tokens.refreshExpiresAt.takeIf { it > 0.0 },
+                            apiVersion = if (hasRefresh) "2.0" else "1.0",
+                        ),
+                    )
+                }
+
                 val deviceId = tokens.deviceId?.takeIf { it.isNotBlank() } ?: tokenVault.getOrCreateDeviceId()
                 val deviceName = resolveDeviceName()
                 // Single-use retry_nonce bound to this recovery attempt so a weak-network
@@ -425,9 +461,11 @@ class AuthRepositoryImpl internal constructor(
                 )
             }
         }
+        }
     }
 
     override suspend fun getActiveSessionToken(): String? {
+        initialStateReady.await()
         val read = tokenVault.readTokens(useCache = true)
         if (read is VaultReadResult.Success) {
             val tokens = read.value
@@ -437,7 +475,7 @@ class AuthRepositoryImpl internal constructor(
                 return tokens.sessionToken
             }
             if (!tokens.refreshToken.isNullOrBlank() || !tokens.pairingToken.isNullOrBlank()) {
-                val refreshed = refreshOrRecoverSession()
+                val refreshed = refreshOrRecoverSession(failedSessionToken = tokens.sessionToken)
                 if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
                     return refreshed.data.sessionToken
                 }
@@ -447,8 +485,10 @@ class AuthRepositoryImpl internal constructor(
         return null
     }
 
-    override suspend fun getGatewayBaseUrl(): String =
-        privacySettingsStore.currentSettings().gatewayBaseUrl.trim()
+    override suspend fun getGatewayBaseUrl(): String {
+        initialStateReady.await()
+        return privacySettingsStore.currentSettings().gatewayBaseUrl.trim()
+    }
 
     /**
      * Hedged Parallel Race multi-endpoint roaming (Wi-Fi LAN <-> Tailscale/5G WAN):
@@ -593,9 +633,10 @@ class AuthRepositoryImpl internal constructor(
             ?: return GatewayResult.Error("尚未登录网关", httpCode = 401)
         val first = apiClient.listPairedDevices(baseUrl, token)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val repaired = refreshOrRecoverSession()
+            val repaired = refreshOrRecoverSession(failedSessionToken = token)
             if (repaired is GatewayResult.Success && repaired.data.sessionToken.isNotBlank()) {
-                return apiClient.listPairedDevices(baseUrl, repaired.data.sessionToken)
+                val latestBaseUrl = getGatewayBaseUrl().ifBlank { baseUrl }
+                return apiClient.listPairedDevices(latestBaseUrl, repaired.data.sessionToken)
             }
         }
         return first
@@ -607,9 +648,10 @@ class AuthRepositoryImpl internal constructor(
             ?: return GatewayResult.Error("尚未登录网关", httpCode = 401)
         val first = apiClient.revokeDevice(baseUrl, token, deviceId)
         if (first is GatewayResult.Error && first.httpCode == 401) {
-            val repaired = refreshOrRecoverSession()
+            val repaired = refreshOrRecoverSession(failedSessionToken = token)
             if (repaired is GatewayResult.Success && repaired.data.sessionToken.isNotBlank()) {
-                return apiClient.revokeDevice(baseUrl, repaired.data.sessionToken, deviceId)
+                val latestBaseUrl = getGatewayBaseUrl().ifBlank { baseUrl }
+                return apiClient.revokeDevice(latestBaseUrl, repaired.data.sessionToken, deviceId)
             }
         }
         return first
