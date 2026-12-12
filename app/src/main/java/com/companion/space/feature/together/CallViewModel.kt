@@ -212,6 +212,11 @@ class CallViewModel @Inject constructor(
         hapticEngine.perform(HapticEmotion.TAB_TICK)
     }
 
+    fun refreshAudioRouting() {
+        val currentSpeaker = callSessionController.state.value.isSpeakerOn
+        callSessionController.setSpeaker(currentSpeaker)
+    }
+
     fun setTalkMode(mode: CallTalkMode) {
         callSessionController.setTalkMode(mode)
         hapticEngine.perform(HapticEmotion.TAB_TICK)

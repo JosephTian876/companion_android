@@ -1,11 +1,5 @@
 package com.companion.space.feature.home
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,12 +45,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.companion.space.core.model.AnniversaryItem
 import com.companion.space.core.model.NowPlayingInfo
+import com.companion.space.ui.components.BreathingDotHalo
 import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.CompactCircleIconButton
 import com.companion.space.ui.components.CompanionBottomSheet
@@ -220,31 +214,15 @@ fun PresencePulsePill(
             contentAlignment = Alignment.Center,
         ) {
             if (isPaired && isOnline) {
-                val transition = rememberInfiniteTransition(label = "presence_pill_breath")
-                val haloScale by transition.animateFloat(
-                    initialValue = 1.0f,
-                    targetValue = 1.6f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "presence_halo_scale",
-                )
-                val haloAlpha by transition.animateFloat(
-                    initialValue = 0.40f,
-                    targetValue = 0.08f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "presence_halo_alpha",
-                )
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .scale(haloScale)
-                        .clip(CircleShape)
-                        .background(dotColor.copy(alpha = haloAlpha)),
+                BreathingDotHalo(
+                    color = dotColor,
+                    size = 10.dp,
+                    minScale = 1.0f,
+                    maxScale = 1.6f,
+                    maxAlpha = 0.40f,
+                    minAlpha = 0.08f,
+                    durationMillis = 2200,
+                    label = "presence_pill_breath",
                 )
             }
             Box(

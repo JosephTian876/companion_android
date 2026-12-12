@@ -113,6 +113,12 @@ class AuthRepositoryImpl internal constructor(
     @Volatile
     private var lastFailoverWinner: String? = null
 
+    @Volatile
+    private var cachedSessionToken: String? = null
+
+    @Volatile
+    private var cachedGatewayBaseUrl: String = ""
+
     private val _authState = MutableStateFlow(AuthState())
     override val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
@@ -472,22 +478,37 @@ class AuthRepositoryImpl internal constructor(
             val nowSec = System.currentTimeMillis() / 1000.0
             val expiresSoon = tokens.sessionExpiresAt > 0.0 && (tokens.sessionExpiresAt - nowSec) < 300.0
             if (!tokens.sessionToken.isNullOrBlank() && !expiresSoon) {
+                cachedSessionToken = tokens.sessionToken
                 return tokens.sessionToken
             }
             if (!tokens.refreshToken.isNullOrBlank() || !tokens.pairingToken.isNullOrBlank()) {
                 val refreshed = refreshOrRecoverSession(failedSessionToken = tokens.sessionToken)
                 if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
+                    cachedSessionToken = refreshed.data.sessionToken
                     return refreshed.data.sessionToken
                 }
             }
-            return tokens.sessionToken?.takeIf { it.isNotBlank() }
+            val fallback = tokens.sessionToken?.takeIf { it.isNotBlank() }
+            if (fallback != null) {
+                cachedSessionToken = fallback
+            }
+            return fallback
         }
         return null
     }
 
+    override fun peekCachedSessionToken(): String? = cachedSessionToken
+
+    override fun peekCachedGatewayBaseUrl(): String =
+        cachedGatewayBaseUrl.ifBlank { _authState.value.baseUrl }
+
     override suspend fun getGatewayBaseUrl(): String {
         initialStateReady.await()
-        return privacySettingsStore.currentSettings().gatewayBaseUrl.trim()
+        val resolved = privacySettingsStore.currentSettings().gatewayBaseUrl.trim()
+        if (resolved.isNotBlank()) {
+            cachedGatewayBaseUrl = resolved
+        }
+        return resolved
     }
 
     /**
@@ -563,6 +584,7 @@ class AuthRepositoryImpl internal constructor(
                 baseUrl = winner,
                 statusMessage = "已自动切换至更通畅的网络线路",
             )
+            cachedGatewayBaseUrl = winner
             apiClient.clearMapBundleCache(primary)
         }
         serverCapabilityCache.setActiveServer(winner)
@@ -666,6 +688,7 @@ class AuthRepositoryImpl internal constructor(
             GatewayResult.Success(true)
         }
         tokenVault.clearAll()
+        cachedSessionToken = null
         serverCapabilityCache.resetForServer(baseUrl)
         _authState.value = AuthState(
             connectionState = ConnectionState.UNPAIRED,
@@ -682,6 +705,7 @@ class AuthRepositoryImpl internal constructor(
         val settings = privacySettingsStore.currentSettings()
         PrivateNetworkPolicy.setTrustedCleartextHosts(settings.trustedCleartextHosts)
         val baseUrl = settings.gatewayBaseUrl.trim()
+        cachedGatewayBaseUrl = baseUrl
         serverCapabilityCache.setActiveServer(baseUrl)
         if (baseUrl.isBlank()) {
             _authState.value = AuthState(connectionState = ConnectionState.UNPAIRED)
@@ -712,8 +736,10 @@ class AuthRepositoryImpl internal constructor(
             is VaultReadResult.Success -> {
                 val tokens = read.value
                 if (!tokens.hasAnyCredential) {
+                    cachedSessionToken = null
                     _authState.value = AuthState(connectionState = ConnectionState.UNPAIRED, baseUrl = baseUrl)
                 } else {
+                    cachedSessionToken = tokens.sessionToken?.takeIf { it.isNotBlank() }
                     val isV2 = !tokens.refreshToken.isNullOrBlank()
                     _authState.value = AuthState(
                         connectionState = if (isV2) ConnectionState.CONNECTED_V2 else ConnectionState.CONNECTED_V1,
@@ -770,6 +796,8 @@ class AuthRepositoryImpl internal constructor(
                     refreshExpiresAt = data.refreshExpiresAt ?: 0.0,
                 )
                 tokenVault.saveTokens(tokensToStore)
+                cachedSessionToken = data.sessionToken.takeIf { it.isNotBlank() }
+                cachedGatewayBaseUrl = baseUrl
 
                 privacySettingsStore.update { current ->
                     val mergedFallbacks = if (fallbackUrls != null) {

@@ -4,6 +4,7 @@ import android.content.Context
 import com.companion.space.core.activity.NowPlayingListenerService
 import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.discovery.NetworkReconnectMonitor
+import com.companion.space.core.model.CompanionMemorySummary
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.GameDescriptor
 import com.companion.space.core.model.GatewayResult
@@ -145,6 +146,9 @@ class CompanionRepositoryImpl @Inject constructor(
     private val _handoffOffer = MutableStateFlow<HandoffOffer?>(null)
     override val handoffOffer: StateFlow<HandoffOffer?> = _handoffOffer.asStateFlow()
 
+    private val _memorySummary = MutableStateFlow<CompanionMemorySummary?>(null)
+    override val memorySummary: StateFlow<CompanionMemorySummary?> = _memorySummary.asStateFlow()
+
     override val nowPlaying: StateFlow<NowPlayingInfo?> = NowPlayingListenerService.nowPlaying
 
     private var eventCollectorJob: Job? = null
@@ -225,6 +229,7 @@ class CompanionRepositoryImpl @Inject constructor(
             val resolved = normalizePresence(baseUrl, enriched).copy(mapAvailable = canQueryMapBackend)
             _presence.value = resolved
             WidgetStateStore.updateFromPresence(context, resolved)
+            scope.launch { runCatching { refreshMemorySummary() } }
             return GatewayResult.Success(resolved)
         }
         if (fetchedScene != null) {
@@ -256,7 +261,7 @@ class CompanionRepositoryImpl @Inject constructor(
     }
 
     override fun startRealtimePush() {
-        networkReconnectMonitor.startMonitoring()
+        networkReconnectMonitor.acquireMonitoring(NetworkReconnectMonitor.OWNER_REALTIME_PUSH_UI)
 
         if (eventCollectorJob?.isActive != true) {
             eventCollectorJob = scope.launch {
@@ -408,7 +413,9 @@ class CompanionRepositoryImpl @Inject constructor(
 
     override fun stopRealtimePush() {
         eventsSocket.stop()
-        networkReconnectMonitor.stopMonitoring()
+        // Release ONLY the foreground UI subscription so TravelCompanionCoordinator and
+        // LocationShareService keep Tailscale VPN / Wi-Fi <-> 5G transition callbacks live!
+        networkReconnectMonitor.releaseMonitoring(NetworkReconnectMonitor.OWNER_REALTIME_PUSH_UI)
         eventCollectorJob?.cancel()
         eventCollectorJob = null
         networkCollectorJob?.cancel()
@@ -435,6 +442,22 @@ class CompanionRepositoryImpl @Inject constructor(
 
     companion object {
         private const val MAP_EVENT_REFRESH_DEBOUNCE_MS = 180L
+    }
+
+    override suspend fun refreshMemorySummary(): GatewayResult<CompanionMemorySummary?> {
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) return GatewayResult.Success(null)
+        if (!serverCapabilityCache.get(baseUrl).memorySummarySupported) {
+            _memorySummary.value = null
+            return GatewayResult.Success(null)
+        }
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.fetchMemorySummary(activeBase, token)
+        }
+        if (res is GatewayResult.Success) {
+            _memorySummary.value = res.data
+        }
+        return res
     }
 
     override fun dismissHandoff() {

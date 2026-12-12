@@ -286,9 +286,11 @@ fun LocalCompanionRadarCard(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Silky 60fps sweeping radar beam + concentric sonar pulse animation
+        // Silky 60/120fps sweeping radar beam + concentric sonar pulse animation.
+        // Keep State<Float> references and read `.value` EXCLUSIVELY inside Canvas DrawScope
+        // -> 0 recompositions/frame for the enclosing radar card and segmented controls!
         val radarTransition = rememberInfiniteTransition(label = "nearby_radar_sweep")
-        val sweepAngleDeg by radarTransition.animateFloat(
+        val sweepAngleState = radarTransition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
@@ -297,7 +299,7 @@ fun LocalCompanionRadarCard(
             ),
             label = "radar_sweep_angle",
         )
-        val sonarPulse by radarTransition.animateFloat(
+        val sonarPulseState = radarTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -317,6 +319,8 @@ fun LocalCompanionRadarCard(
             contentAlignment = Alignment.Center,
         ) {
             Canvas(modifier = Modifier.matchParentSize()) {
+                val sweepAngleDeg = sweepAngleState.value
+                val sonarPulse = sonarPulseState.value
                 val cx = size.width / 2f
                 val cy = size.height / 2f
                 val maxR = min(cx, cy) * 0.76f

@@ -1,11 +1,5 @@
 package com.companion.space.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,11 +16,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,7 +28,8 @@ import java.util.Locale
 
 /**
  * Clickable dual-city distance badge with a softly glowing breathing presence dot.
- * Shows a clean universal invitation label before pairing or before cities are synced.
+ * Shows a clean universal invitation label before pairing or before cities are synced,
+ * and gates the zero-recomposition [BreathingDotHalo] strictly on [isPaired].
  */
 @Composable
 fun DistancePill(
@@ -49,25 +42,6 @@ fun DistancePill(
 ) {
     val colors = BotanicalTheme.colors
     val shape = CircleShape
-    val transition = rememberInfiniteTransition(label = "distance_pill_breath")
-    val haloScale by transition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.65f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "dot_halo_scale",
-    )
-    val haloAlpha by transition.animateFloat(
-        initialValue = 0.42f,
-        targetValue = 0.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "dot_halo_alpha",
-    )
 
     val formattedDistance = distanceKm?.let { km ->
         if (km >= 100.0 || kotlin.math.abs(km - kotlin.math.round(km)) < 0.05) {
@@ -107,12 +81,15 @@ fun DistancePill(
             contentAlignment = Alignment.Center,
         ) {
             if (isPaired) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .scale(haloScale)
-                        .clip(CircleShape)
-                        .background(colors.accentPrimary.copy(alpha = haloAlpha)),
+                BreathingDotHalo(
+                    color = colors.accentPrimary,
+                    size = 10.dp,
+                    minScale = 1.0f,
+                    maxScale = 1.65f,
+                    maxAlpha = 0.42f,
+                    minAlpha = 0.08f,
+                    durationMillis = 2200,
+                    label = "distance_pill_breath",
                 )
             }
             Box(

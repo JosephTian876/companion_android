@@ -347,27 +347,30 @@ class MomentViewModel private constructor(
             }
 
             val voiceDurationMs = if (kind == "voice") current.voiceDurationMs else 0L
+            val voiceDurationSec = if (kind == "voice" && voiceDurationMs > 0L) {
+                kotlin.math.round((voiceDurationMs / 1000.0) * 10.0) / 10.0
+            } else {
+                null
+            }
             val request = MomentUploadRequest(
                 kind = kind,
                 caption = current.caption.trim(),
                 mediaBase64 = encodedMedia,
                 mimeType = mimeType,
                 durationMs = voiceDurationMs,
+                durationSeconds = voiceDurationSec,
                 capturedAt = System.currentTimeMillis() / 1000.0,
                 location = locPayload,
                 weatherHint = currentUi.weatherTag,
                 pinToMap = effectivePinToMap,
+                deliverToChat = true,
                 mediaType = when (kind) {
                     "voice" -> "audio"
                     "photo" -> "image"
                     else -> null
                 },
                 audioBase64 = if (kind == "voice") encodedMedia else null,
-                audioDurationSec = if (kind == "voice" && voiceDurationMs > 0L) {
-                    kotlin.math.round((voiceDurationMs / 1000.0) * 10.0) / 10.0
-                } else {
-                    null
-                },
+                audioDurationSec = voiceDurationSec,
             )
 
             when (val result = momentRepository.sendMoment(request)) {

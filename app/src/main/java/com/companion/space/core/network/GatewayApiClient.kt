@@ -1,6 +1,7 @@
 package com.companion.space.core.network
 
 import com.companion.space.core.model.AuthSessionData
+import com.companion.space.core.model.CompanionMemorySummary
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.DeviceActivityRequest
 import com.companion.space.core.model.DeviceActivitySnapshot
@@ -11,6 +12,8 @@ import com.companion.space.core.model.GatewayHealthData
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.GatewayStatusData
 import com.companion.space.core.model.GeoPoint
+import com.companion.space.core.model.HealthSnapshotUploadReceipt
+import com.companion.space.core.model.HealthSnapshotUploadRequest
 import com.companion.space.core.model.IndoorDoorwaySpec
 import com.companion.space.core.model.IndoorFloorLayout
 import com.companion.space.core.model.IndoorFurnitureItem
@@ -651,6 +654,92 @@ class GatewayApiClient(
     }
 
     /**
+     * Persisted daily health snapshot upload (`POST /health/snapshot`, v1 schema).
+     * Persists steps, sleep, resting heart rate (even measured up to 48h earlier), and workouts
+     * in gateway SQLite without being dropped by `/telemetry`'s 600s ephemeral window.
+     * Degrades cleanly with `serverUnsupported = true` on legacy gateways returning 404/405/501.
+     */
+    suspend fun uploadHealthSnapshot(
+        baseUrl: String,
+        sessionToken: String,
+        request: HealthSnapshotUploadRequest,
+    ): GatewayResult<HealthSnapshotUploadReceipt> {
+        if (capabilityCache != null && !capabilityCache.get(baseUrl).healthSnapshotSupported) {
+            return GatewayResult.Success(
+                HealthSnapshotUploadReceipt(
+                    accepted = false,
+                    daysWritten = 0,
+                    serverUnsupported = true,
+                ),
+            )
+        }
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/health/snapshot",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = json.encodeToString(request),
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                if (raw.code in setOf(404, 405, 501)) {
+                    capabilityCache?.markHealthSnapshotUnsupported(baseUrl)
+                    return GatewayResult.Success(
+                        HealthSnapshotUploadReceipt(
+                            accepted = false,
+                            daysWritten = 0,
+                            serverUnsupported = true,
+                        ),
+                    )
+                }
+                val decoded = raw.decodeEnvelopeData(HealthSnapshotUploadReceipt.serializer())
+                if (decoded is GatewayResult.Success) {
+                    capabilityCache?.markHealthSnapshotSupported(baseUrl)
+                }
+                decoded
+            }
+        }
+    }
+
+    /**
+     * Optional read-only `memory_companion` summary fetched strictly via the paired gateway's
+     * authenticated CEP route `GET /ext/memory/summary` (NEVER direct port 18765!).
+     * Returns `Success(null)` cleanly when the extension is not installed or unavailable.
+     */
+    suspend fun fetchMemorySummary(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<CompanionMemorySummary?> {
+        if (capabilityCache != null && !capabilityCache.get(baseUrl).memorySummarySupported) {
+            return GatewayResult.Success(null)
+        }
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/ext/memory/summary",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        return when (raw) {
+            is RawResponse.Failure -> raw.toError()
+            is RawResponse.Http -> {
+                if (raw.code in setOf(404, 405, 501, 503)) {
+                    capabilityCache?.markMemorySummaryUnsupported(baseUrl)
+                    return GatewayResult.Success(null)
+                }
+                val decoded = raw.decodeEnvelopeData(CompanionMemorySummary.serializer())
+                if (decoded is GatewayResult.Success) {
+                    capabilityCache?.markMemorySummarySupported(baseUrl)
+                    GatewayResult.Success(decoded.data.takeIf { it.hasVisibleContent })
+                } else {
+                    decoded
+                }
+            }
+        }
+    }
+
+    /**
      * Uploads throttled structured life-signal cards and/or system native context (`POST /device/life-signals`).
      * Gracefully degrades with `serverUnsupported = true` when connected to older gateways returning 404/405!
      */
@@ -936,7 +1025,16 @@ class GatewayApiClient(
         if (capabilityCache != null && !capabilityCache.get(baseUrl).momentSupported) {
             return GatewayResult.Success(MomentUploadResult.savedLocalOnly(kind = request.kind))
         }
+        val resolvedDurationSec = request.durationSeconds
+            ?: request.audioDurationSec
+            ?: if (request.durationMs > 0L) {
+                kotlin.math.round((request.durationMs / 1000.0) * 10.0) / 10.0
+            } else {
+                null
+            }
         val sanitizedRequest = request.copy(
+            durationSeconds = resolvedDurationSec,
+            audioDurationSec = request.audioDurationSec ?: resolvedDurationSec,
             location = request.location?.copy(
                 latitude = roundToSixDecimals(request.location.latitude),
                 longitude = roundToSixDecimals(request.location.longitude),

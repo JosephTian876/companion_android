@@ -1,6 +1,7 @@
 package com.companion.space.feature.together
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -9,7 +10,10 @@ import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.YuvImage
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -190,6 +194,37 @@ fun CallScreen(
         }
     }
 
+    var hasBluetoothConnectPermission by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var bluetoothPromptAttempted by remember { mutableStateOf(false) }
+    val bluetoothConnectLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasBluetoothConnectPermission = granted
+        if (granted) {
+            viewModel.refreshAudioRouting()
+        }
+    }
+
+    fun hasConnectedBluetoothAudioDevice(): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+            }
+        }.getOrDefault(false)
+    }
+
     LaunchedEffect(roomUrl) {
         val hasAudio = ContextCompat.checkSelfPermission(
             context,
@@ -198,6 +233,14 @@ fun CallScreen(
         hasMicPermission = hasAudio
         if (hasAudio) {
             viewModel.startCallIfNeeded(roomUrl)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                !hasBluetoothConnectPermission &&
+                !bluetoothPromptAttempted &&
+                hasConnectedBluetoothAudioDevice()
+            ) {
+                bluetoothPromptAttempted = true
+                bluetoothConnectLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            }
         } else {
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -724,7 +767,16 @@ fun CallScreen(
                         icon = Icons.Rounded.VolumeUp,
                         label = if (state.audioState.isSpeakerOn) "扬声器" else "听筒",
                         active = state.audioState.isSpeakerOn,
-                        onClick = viewModel::toggleSpeaker,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                !hasBluetoothConnectPermission &&
+                                state.audioState.isSpeakerOn &&
+                                hasConnectedBluetoothAudioDevice()
+                            ) {
+                                bluetoothConnectLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                            }
+                            viewModel.toggleSpeaker()
+                        },
                     )
                     CallCircleControl(
                         icon = if (state.isCameraEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,

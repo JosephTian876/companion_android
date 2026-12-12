@@ -12,6 +12,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.model.DeviceActivityRequest
@@ -93,6 +94,9 @@ class DeviceContextSyncManager @Inject constructor(
     private var lastRoutineScreenActivityAtMs: Long = 0L
 
     @Volatile
+    private var lastUnlockLocationHeartbeatElapsedMs: Long = 0L
+
+    @Volatile
     private var latestOptInCategory: String? = null
 
     @Volatile
@@ -129,12 +133,16 @@ class DeviceContextSyncManager @Inject constructor(
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     val wasOffAt = screenOffSinceMs
                     screenOffSinceMs = 0L
+                    val isUnlock = action == Intent.ACTION_USER_PRESENT
                     scope.launch {
                         syncDeviceStatus(force = false)
                         syncRoutineScreenTransitionActivity(
-                            isUnlockEvent = action == Intent.ACTION_USER_PRESENT,
+                            isUnlockEvent = isUnlock,
                             previousScreenOffAtMs = wasOffAt,
                         )
+                        if (isUnlock) {
+                            pulseLocationHeartbeatOnUnlock()
+                        }
                     }
                 }
             }
@@ -165,6 +173,39 @@ class DeviceContextSyncManager @Inject constructor(
             syncDeviceActivity(force = false)
             lastRoutineScreenActivityAtMs = nowMs
         }
+    }
+
+    /**
+     * Tier (b) zero-GPS unlock pulse (`ACTION_USER_PRESENT`):
+     * When background location sharing is enabled and the last successful upload/heartbeat is
+     * stale (>= 10 min), fires a single ~100-byte pure-network `/location/heartbeat` so the
+     * companion map refreshes within seconds of unlocking the phone.
+     */
+    internal suspend fun pulseLocationHeartbeatOnUnlock(
+        nowMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+    ): Boolean {
+        val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull() ?: return false
+        val elapsedSinceLastAttempt = if (lastUnlockLocationHeartbeatElapsedMs > 0L) {
+            (nowElapsedMs - lastUnlockLocationHeartbeatElapsedMs).coerceAtLeast(0L)
+        } else {
+            Long.MAX_VALUE
+        }
+        if (!shouldTriggerUnlockLocationHeartbeat(
+                allowsBackgroundLocation = settings.allowsBackgroundLocationWork(),
+                lastSuccessfulUploadAtMs = locationRepository.lastSuccessfulUploadAtMs.value,
+                nowWallMs = nowMs,
+                elapsedSinceLastAttemptMs = elapsedSinceLastAttempt,
+            )
+        ) {
+            return false
+        }
+        lastUnlockLocationHeartbeatElapsedMs = nowElapsedMs
+        val hb = runCatching { locationRepository.sendHeartbeat() }.getOrNull()
+        if (hb is GatewayResult.Error && hb.reacquireLocation) {
+            runCatching { locationRepository.uploadCurrentLocationNow() }
+        }
+        return true
     }
 
     fun startMonitoring() {
@@ -462,6 +503,8 @@ class DeviceContextSyncManager @Inject constructor(
     companion object {
         private const val CRITICAL_STATUS_DEBOUNCE_MS = 5_000L
         const val ROUTINE_SCREEN_STATUS_THROTTLE_MS = 6L * 60L * 1000L // 6 min (5–10m radio-friendly window)
+        const val UNLOCK_LOCATION_HEARTBEAT_STALE_MS = 10L * 60L * 1000L
+        const val UNLOCK_LOCATION_HEARTBEAT_COOLDOWN_MS = 2L * 60L * 1000L
         private const val ACTIVITY_MIN_INTERVAL_MS = 20_000L
         private const val NOW_PLAYING_DEBOUNCE_MS = 5_000L
         private const val USAGE_QUERY_WINDOW_MS = 2L * 60L * 1000L
@@ -500,6 +543,22 @@ class DeviceContextSyncManager @Inject constructor(
             settings.foregroundActivityEnabled ||
                 settings.nowPlayingEnabled ||
                 settings.gentleRoutineEnabled
+
+        /**
+         * Pure JVM-testable policy for Tier (b) `ACTION_USER_PRESENT` zero-GPS heartbeat pulse.
+         * Never fires when location sharing is disabled or stealth mode is active.
+         */
+        fun shouldTriggerUnlockLocationHeartbeat(
+            allowsBackgroundLocation: Boolean,
+            lastSuccessfulUploadAtMs: Long,
+            nowWallMs: Long,
+            elapsedSinceLastAttemptMs: Long,
+        ): Boolean {
+            if (!allowsBackgroundLocation) return false
+            if (elapsedSinceLastAttemptMs < UNLOCK_LOCATION_HEARTBEAT_COOLDOWN_MS) return false
+            if (lastSuccessfulUploadAtMs <= 0L) return true
+            return (nowWallMs - lastSuccessfulUploadAtMs) >= UNLOCK_LOCATION_HEARTBEAT_STALE_MS
+        }
 
         /**
          * Pure, unit-testable builder enforcing ALL privacy opt-in gates:

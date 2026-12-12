@@ -430,6 +430,7 @@ class CompanionAndroidBridge(
     private val trustedOriginProvider: () -> WebOrigin? = { null },
     private val sessionTokenProvider: (suspend () -> String?)? = null,
     private val currentPageUrlProvider: (() -> String?)? = null,
+    private val enforceOriginCheck: Boolean = false,
     private val onRequestSessionRefreshCallback: (suspend () -> Boolean)? = null,
     private val onAuthExpiredCallback: ((String?) -> Unit)? = null,
     onNavigateToCottageCallback: () -> Unit = {},
@@ -444,14 +445,16 @@ class CompanionAndroidBridge(
     internal var externalNavLauncherForTest: ((Intent) -> Boolean)? = null
 
     /**
-     * Defense-in-depth top-level origin check for legacy `@JavascriptInterface` invocations:
-     * when a `trustedOrigin` AND a current page URL are known, refuses calls if the WebView's
-     * active top-level URL does not match `trustedOrigin`.
+     * Defense-in-depth fail-closed top-level origin check for legacy `@JavascriptInterface` invocations:
+     * - Reads ONLY thread-safe cached URL from [currentPageUrlProvider] (never calling `WebView.getUrl()`
+     *   from the `JavaBridge` thread, which threw `RuntimeException` and previously degraded to open!).
+     * - Fails CLOSED (`false`) whenever a trusted origin is configured (or [enforceOriginCheck] is true)
+     *   and the cached top-level page URL is missing, blank, or cross-origin.
      */
-    private fun isTrustedTopLevelCaller(): Boolean {
-        val origin = trustedOriginProvider() ?: return true
+    internal fun isTrustedTopLevelCaller(): Boolean {
+        val origin = trustedOriginProvider() ?: return !enforceOriginCheck
         val currentUrl = runCatching { currentPageUrlProvider?.invoke() }.getOrNull()?.trim()
-        if (currentUrl.isNullOrBlank()) return true
+        if (currentUrl.isNullOrBlank()) return false
         return SafeWebViewOriginGuard.isSameOrigin(origin, currentUrl)
     }
 

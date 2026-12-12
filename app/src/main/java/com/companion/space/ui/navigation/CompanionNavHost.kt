@@ -1,6 +1,8 @@
 package com.companion.space.ui.navigation
 
 import android.net.Uri
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
@@ -35,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -59,6 +62,8 @@ import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.TogetherRepository
 import com.companion.space.feature.games.GameRoomScreen
 import com.companion.space.feature.games.GamesScreen
+import com.companion.space.feature.home.AvatarZoomOverlay
+import com.companion.space.feature.home.AvatarZoomPayload
 import com.companion.space.feature.home.HomeScreen
 import com.companion.space.feature.map.LocalRetainedMapWebViewHost
 import com.companion.space.feature.map.MapStageScreen
@@ -114,6 +119,7 @@ fun CompanionNavHost(
 
     var showMomentSnapSheet by remember { mutableStateOf(false) }
     var showGlobalSearchOverlay by remember { mutableStateOf(false) }
+    var avatarZoomPayload by remember { mutableStateOf<AvatarZoomPayload?>(null) }
     var openHomePrivacySheetSignal by remember { mutableIntStateOf(0) }
     var signalSeq by remember { mutableIntStateOf(0) }
     var homeQuickSignal by remember { mutableStateOf<Pair<Int, HomeQuickSignal>?>(null) }
@@ -122,6 +128,7 @@ fun CompanionNavHost(
     var aboutFocusSignal by remember { mutableStateOf<Pair<Int, AboutFocusTarget>?>(null) }
     val settingsFocusCoordinator = rememberSettingsFocusCoordinator()
     val navScope = rememberCoroutineScope()
+    val navContext = LocalContext.current
 
     fun navigateToTabRoute(route: String) {
         navController.navigate(route) {
@@ -181,15 +188,36 @@ fun CompanionNavHost(
     }
 
     fun handleHandoff(offer: HandoffOffer) {
-        if (offer.url.isNotBlank() || offer.invitationId.isBlank() || togetherRepository == null) {
+        if (offer.url.isNotBlank()) {
             openResolvedHandoff(offer.kind, offer.title, offer.url)
             return
         }
+        if (offer.invitationId.isBlank() || togetherRepository == null) {
+            runCatching {
+                Toast.makeText(navContext, "房间连接信息不完整，请从一起做页面重新发起", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         navScope.launch {
-            val res = togetherRepository.joinRoomInvitation(offer.invitationId)
-            val resolvedUrl = (res as? GatewayResult.Success)?.data?.url.orEmpty()
-            val resolvedKind = (res as? GatewayResult.Success)?.data?.mode?.ifBlank { offer.kind } ?: offer.kind
-            openResolvedHandoff(resolvedKind, offer.title, resolvedUrl)
+            when (val res = togetherRepository.joinRoomInvitation(offer.invitationId)) {
+                is GatewayResult.Success -> {
+                    val resolvedUrl = res.data.resolvedUrl
+                    if (resolvedUrl.isBlank()) {
+                        runCatching {
+                            Toast.makeText(navContext, "未能获取房间链接，请稍后重试", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        val resolvedKind = res.data.mode.ifBlank { offer.kind }
+                        openResolvedHandoff(resolvedKind, offer.title, resolvedUrl)
+                    }
+                }
+                is GatewayResult.Error -> {
+                    val msg = res.message.ifBlank { "加入房间失败，请检查网络连接或重试" }
+                    runCatching {
+                        Toast.makeText(navContext, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
         }
     }
 
@@ -390,6 +418,9 @@ fun CompanionNavHost(
                         onConsumeOpenPrivacySheet = { openHomePrivacySheetSignal = 0 },
                         homeQuickSignal = homeQuickSignal,
                         onConsumeHomeQuickSignal = { homeQuickSignal = null },
+                        sharedTransitionScope = sharedScope,
+                        isAvatarZoomOpen = avatarZoomPayload != null,
+                        onOpenAvatarZoom = { avatarZoomPayload = it },
                     )
                 }
 
@@ -604,6 +635,32 @@ fun CompanionNavHost(
                     enableBackdropBlur = enableNavBackdropSource,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
+            }
+
+            // Top-level SharedTransitionLayout AvatarZoomOverlay strictly ABOVE GoldenNavIsland!
+            var lastZoomPayload by remember { mutableStateOf<AvatarZoomPayload?>(null) }
+            if (avatarZoomPayload != null) {
+                lastZoomPayload = avatarZoomPayload
+            }
+            AnimatedVisibility(
+                visible = avatarZoomPayload != null,
+                enter = fadeIn(BotanicalMotion.effectsDefault()),
+                exit = fadeOut(BotanicalMotion.effectsDefault()),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                lastZoomPayload?.let { zoom ->
+                    AvatarZoomOverlay(
+                        roleName = zoom.roleName,
+                        avatarUrl = zoom.avatarUrl,
+                        isPaired = zoom.isPaired,
+                        moodLabel = zoom.moodLabel,
+                        moodEmoji = zoom.moodEmoji,
+                        quote = zoom.quote,
+                        sharedTransitionScope = sharedScope,
+                        animatedVisibilityScope = this,
+                        onDismiss = { avatarZoomPayload = null },
+                    )
+                }
             }
 
             if (showMomentSnapSheet) {

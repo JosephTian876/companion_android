@@ -5,6 +5,7 @@ import com.companion.space.core.location.MotionGeofenceDecision
 import com.companion.space.core.location.RawLocationFix
 import com.companion.space.core.model.AuthSessionData
 import com.companion.space.core.model.AuthState
+import com.companion.space.core.model.CompanionMemorySummary
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.DiagnosticCheckItem
 import com.companion.space.core.model.DiaryEntry
@@ -70,6 +71,10 @@ interface AuthRepository {
         refreshOrRecoverSession()
     suspend fun getActiveSessionToken(): String?
     suspend fun getGatewayBaseUrl(): String
+    /** Non-blocking memory snapshot of the latest active session token for Coil/OkHttp interceptors. */
+    fun peekCachedSessionToken(): String? = null
+    /** Non-blocking memory snapshot of the active gateway base URL for Coil/OkHttp interceptors. */
+    fun peekCachedGatewayBaseUrl(): String = authState.value.baseUrl
     suspend fun probeAndSwitchHealthyEndpoint(): String? = null
     suspend fun listPairedDevices(): GatewayResult<List<PairedDeviceInfo>>
     suspend fun revokeDevice(deviceId: String): GatewayResult<Boolean>
@@ -145,8 +150,11 @@ interface CompanionRepository {
         get() = emptyFlow()
     val handoffOffer: StateFlow<HandoffOffer?>
     val nowPlaying: StateFlow<NowPlayingInfo?>
+    val memorySummary: StateFlow<CompanionMemorySummary?>
+        get() = MutableStateFlow(null)
 
     suspend fun refreshAll(): GatewayResult<CompanionPresence>
+    suspend fun refreshMemorySummary(): GatewayResult<CompanionMemorySummary?> = GatewayResult.Success(null)
     suspend fun updateRoleAlias(alias: String): GatewayResult<String>
     fun startRealtimePush()
     fun stopRealtimePush()

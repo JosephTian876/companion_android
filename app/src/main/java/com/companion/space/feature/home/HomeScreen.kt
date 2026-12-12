@@ -7,14 +7,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -74,9 +70,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -116,12 +112,7 @@ import com.companion.space.ui.theme.BotanicalAtmosphereCanvas
 import com.companion.space.ui.theme.BotanicalMotion
 import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
-import com.companion.space.ui.theme.CompanionPredictiveBackHandler
-import com.companion.space.ui.theme.predictiveBackGraphics
 import com.companion.space.ui.theme.rememberBreathingPulseScale
-import com.companion.space.ui.theme.rememberPredictiveBackState
-import com.companion.space.ui.theme.rememberPredictiveBackTransform
-import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -145,6 +136,9 @@ fun HomeScreen(
     onConsumeOpenPrivacySheet: () -> Unit = {},
     homeQuickSignal: Pair<Int, HomeQuickSignal>? = null,
     onConsumeHomeQuickSignal: () -> Unit = {},
+    sharedTransitionScope: SharedTransitionScope? = null,
+    isAvatarZoomOpen: Boolean = false,
+    onOpenAvatarZoom: ((AvatarZoomPayload) -> Unit)? = null,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -152,7 +146,8 @@ fun HomeScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var showAvatarZoom by remember { mutableStateOf(false) }
+    var localAvatarZoom by remember { mutableStateOf(false) }
+    val avatarZoomActive = if (onOpenAvatarZoom != null) isAvatarZoomOpen else localAvatarZoom
     var showHealthQuickSheet by remember { mutableStateOf(false) }
     var showTravelPlanSheet by remember { mutableStateOf(false) }
     var showAnniversarySheet by remember { mutableStateOf(false) }
@@ -224,7 +219,8 @@ fun HomeScreen(
 
     val primaryRhythmHighlight = state.todayRhythmItems.firstOrNull()?.let { "${it.emoji} ${it.title}" }
 
-    SharedTransitionLayout(
+    // Reuse CompanionNavHost's single top-level SharedTransitionLayout (no redundant nesting!)
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
@@ -233,7 +229,6 @@ fun HomeScreen(
                 ),
             ),
     ) {
-        val sharedScope = this
 
         // Asynchronous Coil wallpaper loading (zero main-thread file decoding)
         val activeWallpaperFile = wallpaperFile
@@ -279,7 +274,9 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (state.authState.connectionState == ConnectionState.UNPAIRED ||
-                    state.authState.connectionState == ConnectionState.AUTH_EXPIRED
+                    state.authState.connectionState == ConnectionState.AUTH_EXPIRED ||
+                    state.authState.connectionState == ConnectionState.KEYSTORE_RETRY ||
+                    state.authState.connectionState == ConnectionState.OFFLINE
                 ) {
                     item(key = "pairing_banner") {
                         ConnectionAlertCard(
@@ -287,6 +284,8 @@ fun HomeScreen(
                             statusMessage = state.authState.statusMessage,
                             effectiveMapEnabled = effectiveMapEnabled,
                             onOpenPairing = onOpenPairing,
+                            onRetryConnection = viewModel::retryConnection,
+                            onOpenSettings = onOpenSettingsTab,
                         )
                     }
                 }
@@ -305,9 +304,27 @@ fun HomeScreen(
                         nearestAnniversary = state.nearestAnniversary,
                         nowPlaying = state.nowPlaying,
                         rhythmHighlight = primaryRhythmHighlight,
-                        showAvatarInHero = !showAvatarZoom,
-                        sharedTransitionScope = sharedScope,
-                        onAvatarClick = { if (isPaired) showAvatarZoom = true else onOpenPairing() },
+                        showAvatarInHero = !avatarZoomActive,
+                        sharedTransitionScope = sharedTransitionScope,
+                        onAvatarClick = {
+                            if (isPaired) {
+                                val payload = AvatarZoomPayload(
+                                    roleName = state.displayRoleName,
+                                    avatarUrl = effectiveAvatarUrl,
+                                    isPaired = isPaired,
+                                    moodLabel = state.presence.moodLabel,
+                                    moodEmoji = state.presence.moodEmoji,
+                                    quote = state.presence.shortQuote,
+                                )
+                                if (onOpenAvatarZoom != null) {
+                                    onOpenAvatarZoom(payload)
+                                } else {
+                                    localAvatarZoom = true
+                                }
+                            } else {
+                                onOpenPairing()
+                            }
+                        },
                         onDistanceClick = if (isPaired) onOpenMapTab else onOpenPairing,
                         onPresencePillClick = {
                             if (isPaired) showAnniversarySheet = true else onOpenPairing()
@@ -450,24 +467,26 @@ fun HomeScreen(
             }
         }
 
-        // One-shot SharedTransitionLayout avatar appreciation overlay
-        AnimatedVisibility(
-            visible = showAvatarZoom,
-            enter = fadeIn(BotanicalMotion.effectsDefault()),
-            exit = fadeOut(BotanicalMotion.effectsDefault()),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            AvatarZoomOverlay(
-                roleName = state.displayRoleName,
-                avatarUrl = effectiveAvatarUrl,
-                isPaired = isPaired,
-                moodLabel = state.presence.moodLabel,
-                moodEmoji = state.presence.moodEmoji,
-                quote = state.presence.shortQuote,
-                sharedTransitionScope = sharedScope,
-                animatedVisibilityScope = this,
-                onDismiss = { showAvatarZoom = false },
-            )
+        // Fallback overlay ONLY for standalone previews without CompanionNavHost's top-level host.
+        if (onOpenAvatarZoom == null) {
+            AnimatedVisibility(
+                visible = localAvatarZoom,
+                enter = fadeIn(BotanicalMotion.effectsDefault()),
+                exit = fadeOut(BotanicalMotion.effectsDefault()),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                AvatarZoomOverlay(
+                    roleName = state.displayRoleName,
+                    avatarUrl = effectiveAvatarUrl,
+                    isPaired = isPaired,
+                    moodLabel = state.presence.moodLabel,
+                    moodEmoji = state.presence.moodEmoji,
+                    quote = state.presence.shortQuote,
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = this,
+                    onDismiss = { localAvatarZoom = false },
+                )
+            }
         }
     }
 
@@ -587,7 +606,7 @@ private fun LivingCharacterHeroCard(
     nowPlaying: NowPlayingInfo?,
     rhythmHighlight: String?,
     showAvatarInHero: Boolean,
-    sharedTransitionScope: SharedTransitionScope,
+    sharedTransitionScope: SharedTransitionScope?,
     onAvatarClick: () -> Unit,
     onDistanceClick: () -> Unit,
     onPresencePillClick: () -> Unit,
@@ -637,22 +656,27 @@ private fun LivingCharacterHeroCard(
                             exit = fadeOut(BotanicalMotion.effectsDefault()),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            with(sharedTransitionScope) {
-                                CompanionAvatar(
-                                    avatarUrl = presence.avatarUrl,
-                                    roleName = roleName,
-                                    isPaired = isPaired,
-                                    modifier = Modifier
+                            val heroAvatarMod = if (sharedTransitionScope != null) {
+                                with(sharedTransitionScope) {
+                                    Modifier
                                         .fillMaxSize()
                                         .sharedBounds(
                                             sharedContentState = rememberSharedContentState(HERO_AVATAR_SHARED_KEY),
                                             animatedVisibilityScope = this@AnimatedVisibility,
-                                        ),
-                                )
+                                        )
+                                }
+                            } else {
+                                Modifier.fillMaxSize()
                             }
+                            CompanionAvatar(
+                                avatarUrl = presence.avatarUrl,
+                                roleName = roleName,
+                                isPaired = isPaired,
+                                modifier = heroAvatarMod,
+                            )
                         }
 
-                        // Online breathing status dot (animation ONLY active when online!)
+                        // Online breathing status dot (zero-recomposition draw-phase halo ONLY when online!)
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -660,11 +684,20 @@ private fun LivingCharacterHeroCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (isOnline) {
-                                val pulseScale by rememberBreathingPulseScale(active = true)
+                                val pulseScaleState = rememberBreathingPulseScale(
+                                    active = true,
+                                    minScale = 1.0f,
+                                    maxScale = 1.38f,
+                                    durationMillis = 2000,
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(14.dp)
-                                        .scale(pulseScale)
+                                        .graphicsLayer {
+                                            val s = pulseScaleState.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
                                         .clip(CircleShape)
                                         .background(colors.success.copy(alpha = 0.32f)),
                                 )

@@ -245,7 +245,7 @@ object UniversalDeviceKeepAliveTips {
         ),
         DeviceKeepAliveTip(
             brands = "vivo / iQOO",
-            steps = "i 管家 → 应用管理 → 权限管理 → 开启自启动，并在电池 → 后台耗电管理中选「允许后台高耗电」。",
+            steps = "电池 → 后台耗电管理选「允许后台高耗电」；权限管理 → 位置信息选「始终允许」并开启自启动与关联启动；多任务界面下滑卡片锁定。",
         ),
         DeviceKeepAliveTip(
             brands = "三星 / Pixel 及其他机型",

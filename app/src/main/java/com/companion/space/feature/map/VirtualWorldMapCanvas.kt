@@ -260,8 +260,9 @@ fun VirtualWorldMapCanvas(
         ?: nodes.firstOrNull { currentPlaceId.isNotBlank() && it.placeId == currentPlaceId }
         ?: nodes.firstOrNull()
 
+    // Keep State<Float> references and read `.value` EXCLUSIVELY inside Canvas DrawScope -> 0 recompositions/frame!
     val transition = rememberInfiniteTransition(label = "virtual_world_pulse")
-    val routeFlow by transition.animateFloat(
+    val routeFlowState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -270,7 +271,7 @@ fun VirtualWorldMapCanvas(
         ),
         label = "virtual_route_flow",
     )
-    val avatarHalo by transition.animateFloat(
+    val avatarHaloState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -370,6 +371,8 @@ fun VirtualWorldMapCanvas(
                 }
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val routeFlow = routeFlowState.value
+                    val avatarHalo = avatarHaloState.value
                     val w = size.width
                     val h = size.height
                     if (w <= 0f || h <= 0f) return@Canvas

@@ -9,6 +9,7 @@ import com.companion.space.core.location.LocationLiveTelemetry
 import com.companion.space.core.model.AnniversaryItem
 import com.companion.space.core.model.AuthState
 import com.companion.space.core.model.CompanionPresence
+import com.companion.space.core.model.ConnectionState
 import com.companion.space.core.model.DiaryEntry
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.GatewayStatusData
@@ -407,6 +408,43 @@ class HomeViewModel private constructor(
                 runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
             }
             runCatching { travelCompanionController.refreshTripPlan() }
+            statusBundle.update { it.copy(isRefreshing = false) }
+        }
+    }
+
+    /**
+     * Explicit 1-tap recovery for `KEYSTORE_RETRY` and `OFFLINE` banner states:
+     * attempts Keystore/session recovery, races healthy LAN/Tailscale endpoints, restarts
+     * realtime push, and refreshes companion presence without forcing re-pairing.
+     */
+    fun retryConnection() {
+        if (statusBundle.value.isRefreshing) return
+        viewModelScope.launch {
+            statusBundle.update { it.copy(isRefreshing = true, feedbackMessage = null) }
+            hapticEngine.perform(HapticEmotion.TAB_TICK)
+            val currentConn = authRepository.authState.value.connectionState
+            val recoveryErr = if (currentConn == ConnectionState.KEYSTORE_RETRY || currentConn == ConnectionState.OFFLINE) {
+                runCatching { authRepository.probeAndSwitchHealthyEndpoint() }
+                when (val recovered = runCatching { authRepository.refreshOrRecoverSession() }.getOrNull()) {
+                    is GatewayResult.Error -> recovered.message
+                    else -> null
+                }
+            } else {
+                null
+            }
+            companionRepository.startRealtimePush()
+            when (val result = companionRepository.refreshAll()) {
+                is GatewayResult.Success -> {
+                    hapticEngine.perform(HapticEmotion.COMPANION_REPLY)
+                    _toastEvents.tryEmit("已重新连上电脑端小屋")
+                }
+                is GatewayResult.Error -> {
+                    val msg = result.message.ifBlank { recoveryErr.orEmpty() }
+                        .ifBlank { "暂未连上电脑端，请检查 Wi-Fi 或 Tailscale 后再试" }
+                    statusBundle.update { it.copy(feedbackMessage = msg) }
+                }
+            }
+            refreshSystemPermissions()
             statusBundle.update { it.copy(isRefreshing = false) }
         }
     }

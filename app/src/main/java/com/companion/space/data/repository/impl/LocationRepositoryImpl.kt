@@ -184,11 +184,8 @@ class LocationRepositoryImpl private constructor(
         _latestSnapshot,
         combine(_lastSuccessfulUploadAtMs, _isUploadingNow) { syncedAt, uploading -> syncedAt to uploading },
     ) { gnss, vpnUp, online, snap, (syncedAt, uploading) ->
-        val fallbackSyncedAt = if (syncedAt > 0L) {
-            syncedAt
-        } else {
-            snap?.takeIf { it.available && it.capturedAt > 0.0 }?.let { (it.capturedAt * 1000.0).toLong() } ?: 0L
-        }
+        val snapSyncedAt = snap?.takeIf { it.available }?.effectiveSyncedAtMs ?: 0L
+        val fallbackSyncedAt = maxOf(syncedAt, snapSyncedAt)
         LocationLiveTelemetry(
             accuracyMeters = snap?.accuracyM?.toFloat()?.takeIf { it > 0f },
             satellitesUsed = gnss.satellitesUsed,
@@ -355,6 +352,7 @@ class LocationRepositoryImpl private constructor(
             bypassCoalesceWindow = true,
             useHighPrecisionBurst = true,
             resetKalmanFilter = true,
+            isManualUserAction = true,
         )
     }
 
@@ -381,6 +379,7 @@ class LocationRepositoryImpl private constructor(
         }
         _isSharingActive.value = false
         LocationShareService.stopServiceSafely(context)
+        dozeHeartbeatScheduler.cancelLegacyDozeAlarm()
         revokeServerLocation()
     }
 
@@ -461,6 +460,7 @@ class LocationRepositoryImpl private constructor(
         bypassCoalesceWindow: Boolean,
         useHighPrecisionBurst: Boolean = bypassCoalesceWindow,
         resetKalmanFilter: Boolean = bypassCoalesceWindow,
+        isManualUserAction: Boolean = false,
     ): GatewayResult<LocationSnapshot> = uploadCoalescer.execute(
         bypassCoalesceWindow = bypassCoalesceWindow,
     ) {
@@ -472,6 +472,7 @@ class LocationRepositoryImpl private constructor(
                 useHighPrecisionBurst = useHighPrecisionBurst,
                 resetKalmanFilter = resetKalmanFilter,
                 inertialOverride = null,
+                isManualUserAction = isManualUserAction,
             )
             outcome.uploadResult
                 ?: _latestSnapshot.value?.let { GatewayResult.Success(it) }
@@ -487,6 +488,7 @@ class LocationRepositoryImpl private constructor(
         useHighPrecisionBurst: Boolean,
         resetKalmanFilter: Boolean,
         inertialOverride: InertialMotionSnapshot?,
+        isManualUserAction: Boolean = false,
     ): BackgroundLocationResult {
         refreshDayBoundary()
         val settings = privacySettingsStore.currentSettings()
@@ -496,14 +498,24 @@ class LocationRepositoryImpl private constructor(
             )
         }
 
+        val isWifiAnchored = adaptiveLocationEngine.isAnchoredAtHomeOrWorkWifi()
         val rawFix = providedFix ?: if (useHighPrecisionBurst) {
-            if (forceUpload) {
+            if (isManualUserAction) {
                 adaptiveLocationEngine.requestHighPrecisionBurstFix()
             } else {
                 adaptiveLocationEngine.requestBackgroundHighPrecisionBurstFix()
+                    ?: adaptiveLocationEngine.requestSingleFix(
+                        timeoutMs = AdaptiveLocationEngine.WIFI_ANCHOR_NETWORK_TIMEOUT_MS,
+                        allowHardwareGps = false,
+                    )
             }
         } else {
-            adaptiveLocationEngine.requestSingleFix()
+            val allowGps = isManualUserAction || !isWifiAnchored
+            val timeoutMs = if (allowGps) 10_000L else AdaptiveLocationEngine.WIFI_ANCHOR_NETWORK_TIMEOUT_MS
+            adaptiveLocationEngine.requestSingleFix(
+                timeoutMs = timeoutMs,
+                allowHardwareGps = allowGps,
+            )
         } ?: return BackgroundLocationResult(
             uploadResult = GatewayResult.Error("未能获取当前定位，请确认已授予定位权限并开启定位服务"),
         )
@@ -893,6 +905,7 @@ class LocationRepositoryImpl private constructor(
         }
         if (result is GatewayResult.Success) {
             _latestSnapshot.value = result.data
+            _lastSuccessfulUploadAtMs.value = System.currentTimeMillis()
         }
         return result
     }

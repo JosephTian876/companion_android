@@ -2,11 +2,6 @@ package com.companion.space.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,7 +29,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -85,17 +79,7 @@ fun LiveGpsStatusChip(
         animationSpec = tween(220),
         label = "gps_hud_dot_color",
     )
-
-    val pulseTransition = rememberInfiniteTransition(label = "gps_hud_pulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "gps_hud_pulse_scale",
-    )
+    val shouldPulseDot = telemetry.isUploading || (isFresh && telemetry.isVpnConnected)
 
     FlowRow(
         modifier = modifier
@@ -124,6 +108,11 @@ fun LiveGpsStatusChip(
                 } else {
                     Triple(colors.surfaceElevated, colors.hairlineRim, colors.textSecondary)
                 }
+                LocationHudTokenKind.STAY_MODE -> Triple(
+                    colors.warmLampSoft,
+                    colors.warmLampBorder,
+                    colors.warmLamp,
+                )
                 LocationHudTokenKind.VPN -> when {
                     token.highlighted -> Triple(colors.accentSoft, colors.accentBorder, colors.accentPrimary)
                     token.warning -> Triple(colors.coralAlertSoft, colors.coralAlertBorder, colors.coralAlert)
@@ -138,8 +127,7 @@ fun LiveGpsStatusChip(
                 textColor = textColor,
                 showPulseDot = token.kind == LocationHudTokenKind.ACCURACY,
                 dotColor = dotColor,
-                dotPulsing = telemetry.isUploading || (isFresh && telemetry.isVpnConnected),
-                pulseScale = pulseScale,
+                dotPulsing = shouldPulseDot,
             )
         }
     }
@@ -154,7 +142,6 @@ private fun LiveGpsTokenBadge(
     showPulseDot: Boolean,
     dotColor: Color,
     dotPulsing: Boolean,
-    pulseScale: Float,
 ) {
     val shape = CircleShape
     Row(
@@ -172,12 +159,15 @@ private fun LiveGpsTokenBadge(
                 contentAlignment = Alignment.Center,
             ) {
                 if (dotPulsing) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .scale(pulseScale)
-                            .clip(CircleShape)
-                            .background(dotColor.copy(alpha = 0.28f)),
+                    BreathingDotHalo(
+                        color = dotColor,
+                        size = 8.dp,
+                        minScale = 0.9f,
+                        maxScale = 1.35f,
+                        maxAlpha = 0.34f,
+                        minAlpha = 0.14f,
+                        durationMillis = 1200,
+                        label = "gps_hud_pulse",
                     )
                 }
                 Box(

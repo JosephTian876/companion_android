@@ -12,6 +12,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import com.companion.space.core.model.HealthSnapshotWorkoutPayload
 import com.companion.space.core.model.HealthSummarySnapshot
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.model.TelemetryEvent
@@ -38,6 +39,9 @@ data class HealthConnectRawRead(
     val grantedPermissions: Set<String> = emptySet(),
     val todaySteps: Int? = null,
     val sleepHours: Double? = null,
+    val sleepMinutes: Int? = null,
+    val sleepBedtimeSec: Double? = null,
+    val sleepWaketimeSec: Double? = null,
     val restingHeartRateBpm: Int? = null,
     val avgHeartRateBpm: Int? = null,
     val systolicMmHg: Int? = null,
@@ -45,6 +49,7 @@ data class HealthConnectRawRead(
     val latestExerciseType: String? = null,
     val latestExerciseMinutes: Int? = null,
     val latestExerciseTitle: String? = null,
+    val workouts: List<HealthSnapshotWorkoutPayload> = emptyList(),
     val measurements: List<TelemetryMeasurement> = emptyList(),
     val events: List<TelemetryEvent> = emptyList(),
     val errorMessage: String? = null,
@@ -140,9 +145,13 @@ class HealthConnectBridge @Inject constructor(
 
                 val measurements = mutableListOf<TelemetryMeasurement>()
                 val events = mutableListOf<TelemetryEvent>()
+                val workouts = mutableListOf<HealthSnapshotWorkoutPayload>()
 
                 var todaySteps: Int? = null
                 var sleepHours: Double? = null
+                var sleepMinutes: Int? = null
+                var sleepBedtimeSec: Double? = null
+                var sleepWaketimeSec: Double? = null
                 var restingHr: Int? = null
                 var avgHr: Int? = null
                 var systolic: Int? = null
@@ -193,6 +202,7 @@ class HealthConnectBridge @Inject constructor(
                         val totalMinutes = aggSleepMinutes?.takeIf { it > 0L } ?: mergedRecordMinutes
                         val hoursRounded = round((totalMinutes / 60.0) * 10.0) / 10.0
                         sleepHours = hoursRounded
+                        sleepMinutes = totalMinutes.toInt().coerceIn(0, 1440)
                         measurements += TelemetryMeasurement(
                             type = "sleep_duration",
                             value = hoursRounded,
@@ -202,6 +212,8 @@ class HealthConnectBridge @Inject constructor(
                         )
                         val latestSleep = response.records.maxByOrNull { it.endTime }
                         if (latestSleep != null) {
+                            sleepBedtimeSec = latestSleep.startTime.epochSecond.toDouble()
+                            sleepWaketimeSec = latestSleep.endTime.epochSecond.toDouble()
                             events += TelemetryEvent(
                                 eventId = "sleep_${latestSleep.endTime.epochSecond}",
                                 type = "sleep_session",
@@ -229,12 +241,14 @@ class HealthConnectBridge @Inject constructor(
                     if (latestResting != null && latestResting.beatsPerMinute > 0L) {
                         val bpm = latestResting.beatsPerMinute.toInt()
                         restingHr = bpm
+                        // Use sync timestamp (`nowEpochSec`) so legacy `/telemetry` 600s window never
+                        // silently drops a valid resting heart rate measured up to 48 hours ago!
                         measurements += TelemetryMeasurement(
                             type = "resting_heart_rate",
                             value = bpm.toDouble(),
                             unit = "bpm",
                             label = "静息心率",
-                            capturedAt = latestResting.time.epochSecond.toDouble(),
+                            capturedAt = nowEpochSec,
                         )
                     }
                 }
@@ -314,6 +328,20 @@ class HealthConnectBridge @Inject constructor(
                         ),
                     )
                     val latestExercise = response.records.maxByOrNull { it.endTime }
+                    response.records
+                        .sortedByDescending { it.endTime }
+                        .take(20)
+                        .forEach { record ->
+                            val durSec = Duration.between(record.startTime, record.endTime)
+                                .seconds
+                                .coerceIn(1L, 86_400L)
+                                .toInt()
+                            workouts += HealthSnapshotWorkoutPayload(
+                                type = mapExerciseTypeToUnifiedWorkout(record.exerciseType),
+                                start = record.startTime.epochSecond.toDouble(),
+                                durationSec = durSec,
+                            )
+                        }
                     if (latestExercise != null) {
                         val durMin = Duration.between(latestExercise.startTime, latestExercise.endTime)
                             .toMinutes()
@@ -348,6 +376,9 @@ class HealthConnectBridge @Inject constructor(
                     grantedPermissions = granted,
                     todaySteps = todaySteps,
                     sleepHours = sleepHours,
+                    sleepMinutes = sleepMinutes,
+                    sleepBedtimeSec = sleepBedtimeSec,
+                    sleepWaketimeSec = sleepWaketimeSec,
                     restingHeartRateBpm = restingHr,
                     avgHeartRateBpm = avgHr,
                     systolicMmHg = systolic,
@@ -355,6 +386,7 @@ class HealthConnectBridge @Inject constructor(
                     latestExerciseType = latestExerciseType,
                     latestExerciseMinutes = latestExerciseMinutes,
                     latestExerciseTitle = latestExerciseTitle,
+                    workouts = workouts,
                     measurements = measurements,
                     events = events,
                 )
@@ -457,6 +489,26 @@ class HealthConnectBridge @Inject constructor(
             }
             totalMs += (curEnd - curStart)
             return (totalMs / 60_000L).coerceAtLeast(0L)
+        }
+
+        fun mapExerciseTypeToUnifiedWorkout(exerciseType: Int): String = when (exerciseType) {
+            ExerciseSessionRecord.EXERCISE_TYPE_RUNNING,
+            ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL,
+            -> "running"
+            ExerciseSessionRecord.EXERCISE_TYPE_WALKING,
+            ExerciseSessionRecord.EXERCISE_TYPE_HIKING,
+            -> "walking"
+            ExerciseSessionRecord.EXERCISE_TYPE_BIKING,
+            ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY,
+            -> "cycling"
+            ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL,
+            ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER,
+            -> "swimming"
+            ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING,
+            ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING,
+            ExerciseSessionRecord.EXERCISE_TYPE_CALISTHENICS,
+            -> "strength"
+            else -> "other"
         }
 
         fun mapExerciseType(exerciseType: Int): Pair<String, String> = when (exerciseType) {

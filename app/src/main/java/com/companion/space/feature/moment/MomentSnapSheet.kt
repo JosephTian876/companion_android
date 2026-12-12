@@ -76,7 +76,9 @@ import com.companion.space.ui.components.CompanionSegmentedBar
 import com.companion.space.ui.components.CompanionSwitch
 import com.companion.space.ui.components.SegmentedTabItem
 import com.companion.space.ui.theme.BotanicalTheme
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,6 +103,8 @@ fun MomentSnapSheet(
     var activeVoiceFile by remember { mutableStateOf<File?>(null) }
     var recordStartMs by remember { mutableLongStateOf(0L) }
     var permissionHint by remember { mutableStateOf<String?>(null) }
+    val recordedVoicePathRef = androidx.compose.runtime.rememberUpdatedState(state.recordedVoicePath)
+    val sentSuccessRef = androidx.compose.runtime.rememberUpdatedState(state.sentSuccess)
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -220,11 +224,26 @@ fun MomentSnapSheet(
 
     DisposableEffect(Unit) {
         onDispose {
-            recorder?.let { mr ->
-                runCatching { mr.stop() }
-                runCatching { mr.release() }
-            }
+            val pendingRecorder = recorder
+            val pendingFile = activeVoiceFile
+            val keepFilePath = if (sentSuccessRef.value) null else recordedVoicePathRef.value
             recorder = null
+            activeVoiceFile = null
+            if (pendingRecorder != null || pendingFile != null) {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    if (pendingRecorder != null) {
+                        runCatching { pendingRecorder.stop() }
+                        runCatching { pendingRecorder.release() }
+                    }
+                    // Immediately remove cancelled/abandoned voice-moment-*.m4a temp recordings off UI thread
+                    if (pendingFile != null &&
+                        pendingFile.name.startsWith("voice-moment-") &&
+                        pendingFile.absolutePath != keepFilePath
+                    ) {
+                        runCatching { pendingFile.delete() }
+                    }
+                }
+            }
         }
     }
 
@@ -413,7 +432,19 @@ fun MomentSnapSheet(
 
                     if (!state.recordedVoicePath.isNullOrBlank() && !state.isRecordingVoice) {
                         OutlinedButton(
-                            onClick = { viewModel.setRecordedVoice(null, 0L) },
+                            onClick = {
+                                val discardedPath = state.recordedVoicePath
+                                viewModel.setRecordedVoice(null, 0L)
+                                activeVoiceFile = null
+                                if (!discardedPath.isNullOrBlank()) {
+                                    scope.launch(Dispatchers.IO) {
+                                        val f = File(discardedPath)
+                                        if (f.name.startsWith("voice-moment-")) {
+                                            runCatching { f.delete() }
+                                        }
+                                    }
+                                }
+                            },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         ) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))

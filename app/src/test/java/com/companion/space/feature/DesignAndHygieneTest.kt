@@ -137,14 +137,16 @@ class DesignAndHygieneTest {
             BackgroundKeepAliveCopy.CARD_SUBTITLE,
             BackgroundKeepAliveCopy.ADAPTED_CHIP,
             BackgroundKeepAliveCopy.STEP_BATTERY_TITLE,
+            BackgroundKeepAliveCopy.STEP_BATTERY_OK,
+            BackgroundKeepAliveCopy.STEP_BATTERY_HINT,
             BackgroundKeepAliveCopy.STEP_NOTIFY_TITLE,
-            BackgroundKeepAliveCopy.STEP_LOCATION_ALARM_TITLE,
+            BackgroundKeepAliveCopy.STEP_LOCATION_TITLE,
+            BackgroundKeepAliveCopy.STEP_LOCATION_OK,
             BackgroundKeepAliveCopy.STEP_LOCATION_HINT,
-            BackgroundKeepAliveCopy.STEP_ALARM_HINT,
         ).joinToString(" ")
 
         assertTrue(allKeepAlive.contains("后台常驻与系统权限体检"))
-        assertTrue(allKeepAlive.contains("后台定位与定时保活权限"))
+        assertTrue(allKeepAlive.contains("始终允许"))
         assertFalse(allKeepAlive.contains("Doze", ignoreCase = true))
 
         // Map tabs have concise 4-char labels with zero emojis
