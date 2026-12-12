@@ -71,8 +71,17 @@ class MomentRepositoryImpl private constructor(
 
         val mapEnabled = mapFeatureGate?.currentEffectiveMapEnabled(baseUrl) ?: false
         val idempotencyKey = request.idempotencyKey?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val resolvedDurationSec = request.durationSeconds
+            ?: request.audioDurationSec
+            ?: if (request.durationMs > 0L) {
+                kotlin.math.round((request.durationMs / 1000.0) * 10.0) / 10.0
+            } else {
+                null
+            }
         val effectiveRequest = request.copy(
             pinToMap = if (!mapEnabled && request.pinToMap) false else request.pinToMap,
+            durationSeconds = resolvedDurationSec,
+            audioDurationSec = request.audioDurationSec ?: resolvedDurationSec,
             idempotencyKey = idempotencyKey,
         )
 
@@ -92,10 +101,11 @@ class MomentRepositoryImpl private constructor(
                 if (data.isSavedLocalOnly) "local_mom_$nowMs" else "mom_$nowMs"
             }
             val resolvedPinned = if (data.isSavedLocalOnly || !mapEnabled) false else data.pinnedToMap
+            val resolvedKind = data.resolvedKind(effectiveRequest.kind)
             momentHistoryDao.insert(
                 MomentHistoryEntity(
                     momentId = resolvedId,
-                    kind = data.kind.ifBlank { effectiveRequest.kind },
+                    kind = resolvedKind,
                     caption = effectiveRequest.caption.take(300),
                     locationLabel = effectiveRequest.location?.label.orEmpty(),
                     pinnedToMap = resolvedPinned,
@@ -106,7 +116,7 @@ class MomentRepositoryImpl private constructor(
             return GatewayResult.Success(
                 data.copy(
                     momentId = resolvedId,
-                    kind = data.kind.ifBlank { effectiveRequest.kind },
+                    kind = resolvedKind,
                     pinnedToMap = resolvedPinned,
                 ),
             )

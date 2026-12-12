@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.companion.space.core.database.AnniversaryDao
 import com.companion.space.core.database.AnniversaryEntity
 import com.companion.space.core.model.AnniversaryItem
+import com.companion.space.core.model.CompanionMemorySummary
 import com.companion.space.core.model.ConnectionState
 import com.companion.space.core.model.DiaryEntry
 import com.companion.space.core.model.GatewayResult
@@ -52,6 +53,7 @@ data class NotebookUiState(
     val anniversaries: List<AnniversaryItem> = emptyList(),
     val nearestAnniversary: AnniversaryCountdown? = null,
     val recentMoments: List<MomentHistoryRecord> = emptyList(),
+    val memorySummary: CompanionMemorySummary? = null,
     val pendingSyncCount: Int = 0,
     val isBatchSyncing: Boolean = false,
     val feedbackMessage: String? = null,
@@ -75,6 +77,7 @@ private data class NotebookContextBundle(
     val pendingCount: Int,
     val anniversaries: List<AnniversaryItem>,
     val recentMoments: List<MomentHistoryRecord>,
+    val memorySummary: CompanionMemorySummary?,
 )
 
 @HiltViewModel
@@ -164,14 +167,22 @@ class NotebookViewModel private constructor(
         baseContextFlow,
         anniversariesFlow.onStart { emit(emptyList()) },
         momentRepository.recentMoments.onStart { emit(emptyList()) },
-    ) { (role, online, pendingCount), anniversaries, recentMoments ->
+        companionRepository.memorySummary,
+    ) { (role, online, pendingCount), anniversaries, recentMoments, memSummary ->
         NotebookContextBundle(
             roleName = role,
             isOnline = online,
             pendingCount = pendingCount,
             anniversaries = anniversaries,
             recentMoments = recentMoments,
+            memorySummary = memSummary,
         )
+    }
+
+    init {
+        viewModelScope.launch {
+            runCatching { companionRepository.refreshMemorySummary() }
+        }
     }
 
     val uiState: StateFlow<NotebookUiState> = combine(
@@ -206,6 +217,7 @@ class NotebookViewModel private constructor(
             anniversaries = ctx.anniversaries,
             nearestAnniversary = nearestAnniversary,
             recentMoments = ctx.recentMoments,
+            memorySummary = ctx.memorySummary,
             pendingSyncCount = ctx.pendingCount,
             isBatchSyncing = filter.isBatchSyncing,
             feedbackMessage = filter.feedbackMessage,

@@ -2,9 +2,11 @@ package com.companion.space.feature.settings
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -158,6 +160,7 @@ fun SettingsScreen(
     var openCustomAppPickerSignal by remember { mutableIntStateOf(0) }
     var expandKeepAliveGuideSignal by remember { mutableIntStateOf(0) }
     var pendingLocationMode by remember { mutableStateOf<LocationShareMode?>(null) }
+    var showBackgroundLocationDialog by remember { mutableStateOf(false) }
     val iconViewModel: AppIconViewModel = hiltViewModel()
     val iconState by iconViewModel.uiState.collectAsStateWithLifecycle()
 
@@ -298,6 +301,17 @@ fun SettingsScreen(
         }
     }
 
+    val backgroundLocationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.refreshSystemPermissions()
+        if (granted) {
+            viewModel.showStatusHint("已开启「始终允许」后台定位，锁屏与重启后均可低功耗稳定守护")
+        } else {
+            viewModel.showStatusHint("可随时在系统权限 → 位置信息中设为「始终允许」以防止锁屏中断")
+        }
+    }
+
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { grantMap ->
@@ -306,6 +320,18 @@ fun SettingsScreen(
         val mode = pendingLocationMode
         pendingLocationMode = null
         viewModel.onLocationPermissionResult(granted = granted, pendingMode = mode)
+        // Android 10–16 strictly requires requesting ACCESS_BACKGROUND_LOCATION in a second step
+        // AFTER foreground location is granted!
+        if (granted &&
+            mode == LocationShareMode.CONTINUOUS_BACKGROUND &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            showBackgroundLocationDialog = true
+        }
     }
 
     fun requestLocationModeWithPermissionCheck(targetMode: LocationShareMode) {
@@ -318,6 +344,11 @@ fun SettingsScreen(
                     Manifest.permission.ACCESS_COARSE_LOCATION,
                 ),
             )
+        } else if (targetMode == LocationShareMode.CONTINUOUS_BACKGROUND &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            !state.permissions.hasBackgroundLocationPermission
+        ) {
+            showBackgroundLocationDialog = true
         }
     }
 
@@ -956,6 +987,42 @@ fun SettingsScreen(
             confirmButton = {
                 Button(onClick = { showWidgetGuideDialog = false }) {
                     Text("知道了", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            },
+        )
+    }
+
+    if (showBackgroundLocationDialog) {
+        AlertDialog(
+            onDismissRequest = { showBackgroundLocationDialog = false },
+            title = { Text("再完成一步：允许后台持续位置守护") },
+            text = {
+                Text(
+                    "已获得前台定位权限。为了让你锁屏、切到后台或重启手机后依然能安静同步位置（在家连 Wi-Fi 时不会唤醒 GPS 耗电），建议在接下来的系统权限页将位置信息设为「始终允许」。",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBackgroundLocationDialog = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            runCatching {
+                                backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                            }.onFailure {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                runCatching { context.startActivity(intent) }
+                            }
+                        }
+                    },
+                ) {
+                    Text("前往设为始终允许", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBackgroundLocationDialog = false }) {
+                    Text("稍后再说", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             },
         )

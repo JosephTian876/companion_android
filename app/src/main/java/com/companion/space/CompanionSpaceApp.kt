@@ -7,7 +7,9 @@ import androidx.work.Configuration
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.companion.space.core.activity.DeviceContextSyncManager
+import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.network.GatewayImageAuthInterceptor
+import com.companion.space.core.network.GatewayImageTokenAuthenticator
 import com.companion.space.core.notifications.LiveUpdateNotificationManager
 import com.companion.space.core.security.CrashReportStore
 import com.companion.space.core.signals.SystemContextSignalManager
@@ -20,9 +22,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -45,16 +49,34 @@ class CompanionSpaceApp : Application(), Configuration.Provider, ImageLoaderFact
             .build()
 
     override fun newImageLoader(): ImageLoader {
+        // Dedicated Dispatcher isolates Coil image fetches from the shared API OkHttp pool,
+        // and GatewayImageAuthInterceptor reads ONLY non-blocking cached token snapshots (0 runBlocking!).
+        val imageDispatcher = Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 6
+        }
         val imageClient = okHttpClient.newBuilder()
+            .dispatcher(imageDispatcher)
             .addNetworkInterceptor(
                 GatewayImageAuthInterceptor(
-                    gatewayBaseUrlProvider = {
-                        authRepository.authState.value.baseUrl.ifBlank {
-                            runCatching { runBlocking { authRepository.getGatewayBaseUrl() } }.getOrDefault("")
+                    gatewayBaseUrlProvider = { authRepository.peekCachedGatewayBaseUrl() },
+                    bearerTokenProvider = { authRepository.peekCachedSessionToken() },
+                ),
+            )
+            .authenticator(
+                GatewayImageTokenAuthenticator(
+                    gatewayBaseUrlProvider = { authRepository.peekCachedGatewayBaseUrl() },
+                    cachedTokenProvider = { authRepository.peekCachedSessionToken() },
+                    refreshSessionToken = { failedToken ->
+                        val future = CompletableFuture<String?>()
+                        appScope.launch {
+                            val recovered = runCatching {
+                                val res = authRepository.refreshOrRecoverSession(failedSessionToken = failedToken)
+                                (res as? GatewayResult.Success)?.data?.sessionToken?.takeIf { it.isNotBlank() }
+                            }.getOrNull()
+                            future.complete(recovered)
                         }
-                    },
-                    bearerTokenProvider = {
-                        runCatching { runBlocking { authRepository.getActiveSessionToken() } }.getOrNull()
+                        runCatching { future.get(4L, TimeUnit.SECONDS) }.getOrNull()
                     },
                 ),
             )

@@ -30,9 +30,10 @@ class LocationHeartbeatWorker @AssistedInject constructor(
             return Result.success()
         }
 
-        // Safely recover Foreground Service after 1-hour stealth expires (degrades gracefully on API 34+ FGS blocks).
+        // Safely recover Foreground Service after 1-hour stealth expires, strictly passing
+        // `fromBackground = true` so Android 12–16 background FGS permission gates are honored.
         if (!LocationShareService.isServiceRunning) {
-            LocationShareService.startServiceSafely(applicationContext)
+            LocationShareService.startServiceSafely(applicationContext, fromBackground = true)
         }
 
         val heartbeat = locationRepository.sendHeartbeat()

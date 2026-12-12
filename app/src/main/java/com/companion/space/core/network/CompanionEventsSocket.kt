@@ -435,9 +435,9 @@ class CompanionEventsSocket private constructor(
         val type = root["type"]?.jsonPrimitive?.contentOrNull
             ?: root["event"]?.jsonPrimitive?.contentOrNull
             ?: return null
-        val dataObj = root["data"] as? JsonObject
+        val dataObj = (root["data"] as? JsonObject) ?: (root["payload"] as? JsonObject)
 
-        return when (type.trim().lowercase()) {
+        return when (normalizeEventType(type)) {
             "hello" -> {
                 val apiVer = root["api_version"]?.jsonPrimitive?.contentOrNull ?: "2.0"
                 val serverTime = root["server_time"]?.jsonPrimitive?.doubleOrNull ?: 0.0
@@ -633,6 +633,19 @@ class CompanionEventsSocket private constructor(
             val unit = randomUnit.coerceIn(0.0, 1.0)
             val jitterFactor = 1.0 + (unit * 2.0 - 1.0) * JITTER_RATIO
             return round(baseMs * jitterFactor).toLong().coerceAtLeast(500L)
+        }
+
+        /**
+         * Strips CEP extension namespace prefixes (such as `ext.map.`) so both direct and
+         * CEP-routed `map_companion` WebSocket events normalize to canonical event names.
+         */
+        fun normalizeEventType(rawType: String): String {
+            val clean = rawType.trim().lowercase()
+            return if (clean.startsWith("ext.map.")) {
+                clean.removePrefix("ext.map.")
+            } else {
+                clean
+            }
         }
 
         val CANONICAL_MAP_EVENT_TYPES: Set<String> = setOf(

@@ -580,13 +580,27 @@ class AdaptiveLocationEngine private constructor(
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun requestSingleFix(timeoutMs: Long = 10_000L): RawLocationFix? {
+    suspend fun requestSingleFix(
+        timeoutMs: Long = 10_000L,
+        allowHardwareGps: Boolean = !isAnchoredAtHomeOrWorkWifi(),
+    ): RawLocationFix? {
         if (!hasLocationPermission()) return null
         val lm = locationManager ?: return null
 
-        val preferredProvider = selectBestEnabledProvider(lm)
+        val anchored = isAnchoredAtHomeOrWorkWifi()
+        val effectiveAllowGps = allowHardwareGps && !anchored
+        val effectiveTimeoutMs = if (!effectiveAllowGps) {
+            minOf(timeoutMs, WIFI_ANCHOR_NETWORK_TIMEOUT_MS)
+        } else {
+            timeoutMs
+        }
+        val preferredProvider = selectBestEnabledProvider(
+            lm = lm,
+            isAnchoredAtHomeOrWorkWifi = anchored,
+            allowHardwareGps = effectiveAllowGps,
+        )
         val liveFix = if (preferredProvider != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            withTimeoutOrNull(timeoutMs) {
+            withTimeoutOrNull(effectiveTimeoutMs) {
                 suspendCancellableCoroutine<RawLocationFix?> { cont ->
                     val signal = CancellationSignal()
                     cont.invokeOnCancellation { signal.cancel() }
@@ -760,18 +774,27 @@ class AdaptiveLocationEngine private constructor(
         }
     }
 
-    private fun selectBestEnabledProvider(lm: LocationManager): String? {
-        // Always prefer explicit hardware GPS_PROVIDER (guaranteed WGS-84) before FUSED / NETWORK
-        val candidates = buildList {
+    private fun selectBestEnabledProvider(
+        lm: LocationManager,
+        isAnchoredAtHomeOrWorkWifi: Boolean = isAnchoredAtHomeOrWorkWifi(),
+        allowHardwareGps: Boolean = !isAnchoredAtHomeOrWorkWifi,
+    ): String? {
+        val allCandidates = buildList {
             add(LocationManager.GPS_PROVIDER)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(LocationManager.FUSED_PROVIDER)
             }
             add(LocationManager.NETWORK_PROVIDER)
+            add(LocationManager.PASSIVE_PROVIDER)
         }
-        return candidates.firstOrNull { provider ->
+        val enabled = allCandidates.filterTo(LinkedHashSet()) { provider ->
             runCatching { lm.isProviderEnabled(provider) }.getOrDefault(false)
         }
+        return selectPreferredSingleFixProvider(
+            enabledProviders = enabled,
+            isAnchoredAtHomeOrWorkWifi = isAnchoredAtHomeOrWorkWifi,
+            allowHardwareGps = allowHardwareGps,
+        )
     }
 
     @SuppressLint("MissingPermission")
@@ -901,6 +924,7 @@ class AdaptiveLocationEngine private constructor(
     companion object {
         const val DEFAULT_BURST_WINDOW_MS = 3_800L
         const val DEFAULT_BURST_HARD_TIMEOUT_MS = 5_000L
+        const val WIFI_ANCHOR_NETWORK_TIMEOUT_MS = 2_500L
         const val BURST_SAMPLE_INTERVAL_MS = 500L
         const val MIN_BURST_EARLY_EXIT_MS = 1_500L
         const val EARLY_EXIT_GPS_ACCURACY_M = 8f
@@ -927,6 +951,37 @@ class AdaptiveLocationEngine private constructor(
 
         fun isHomeOrWorkWifiAnchor(matchedAnchor: String?): Boolean =
             matchedAnchor == "home" || matchedAnchor == "work"
+
+        /**
+         * Pure JVM-testable provider selector for `requestSingleFix`:
+         * - When anchored on Home/Work Wi-Fi OR [allowHardwareGps] is `false`, strictly skips
+         *   `GPS_PROVIDER` (and `FUSED_PROVIDER`) so indoor devices NEVER spin up GNSS hardware
+         *   for 10s on 409 heartbeat fallback; picks fast zero-GPS `NETWORK_PROVIDER` / `PASSIVE_PROVIDER`.
+         * - Otherwise prefers explicit hardware `GPS_PROVIDER` (guaranteed WGS-84) before `FUSED` / `NETWORK`.
+         */
+        fun selectPreferredSingleFixProvider(
+            enabledProviders: Set<String>,
+            isAnchoredAtHomeOrWorkWifi: Boolean,
+            allowHardwareGps: Boolean = !isAnchoredAtHomeOrWorkWifi,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+        ): String? {
+            val orderedCandidates = if (isAnchoredAtHomeOrWorkWifi || !allowHardwareGps) {
+                listOf(
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.PASSIVE_PROVIDER,
+                )
+            } else {
+                buildList {
+                    add(LocationManager.GPS_PROVIDER)
+                    if (sdkInt >= Build.VERSION_CODES.S) {
+                        add(LocationManager.FUSED_PROVIDER)
+                    }
+                    add(LocationManager.NETWORK_PROVIDER)
+                    add(LocationManager.PASSIVE_PROVIDER)
+                }
+            }
+            return orderedCandidates.firstOrNull { it in enabledProviders }
+        }
 
         /**
          * Home/Work Wi-Fi Anchor iron gate: suppresses background indoor GNSS bursts & GPS wakes

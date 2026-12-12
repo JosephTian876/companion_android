@@ -31,6 +31,8 @@ data class ServerCapabilities(
     val momentSupported: Boolean = true,
     val qrPairingSupported: Boolean = true,
     val presenceSupported: Boolean = true,
+    val healthSnapshotSupported: Boolean = true,
+    val memorySummarySupported: Boolean = true,
     val statusProbed: Boolean = false,
 ) {
     fun isMapEffective(mode: MapFeatureMode): Boolean =
@@ -245,6 +247,22 @@ class ServerCapabilityCache @Inject constructor() {
 
     fun markPresenceSupported(serverUrl: String) {
         updateServer(normalizeServerKey(serverUrl)) { it.copy(presenceSupported = true) }
+    }
+
+    fun markHealthSnapshotUnsupported(serverUrl: String) {
+        updateServer(normalizeServerKey(serverUrl)) { it.copy(healthSnapshotSupported = false) }
+    }
+
+    fun markHealthSnapshotSupported(serverUrl: String) {
+        updateServer(normalizeServerKey(serverUrl)) { it.copy(healthSnapshotSupported = true) }
+    }
+
+    fun markMemorySummaryUnsupported(serverUrl: String) {
+        updateServer(normalizeServerKey(serverUrl)) { it.copy(memorySummarySupported = false) }
+    }
+
+    fun markMemorySummarySupported(serverUrl: String) {
+        updateServer(normalizeServerKey(serverUrl)) { it.copy(memorySummarySupported = true) }
     }
 
     fun markMapAvailability(serverUrl: String, available: Boolean) {

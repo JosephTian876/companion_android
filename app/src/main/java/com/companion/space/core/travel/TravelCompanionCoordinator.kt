@@ -198,7 +198,7 @@ class TravelCompanionCoordinator private constructor(
     fun startMonitoring() {
         if (!started.compareAndSet(false, true)) return
         airplaneModeMonitor.startMonitoring()
-        networkReconnectMonitor.startMonitoring()
+        networkReconnectMonitor.acquireMonitoring(NetworkReconnectMonitor.OWNER_TRAVEL_COORDINATOR)
 
         // Hydrate persisted TripPlan + reaction mode
         scope.launch {

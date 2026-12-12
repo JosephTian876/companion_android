@@ -142,8 +142,9 @@ fun DualCityTileMapCanvas(
         }
     }
 
+    // Keep State<Float> references and read `.value` EXCLUSIVELY inside Canvas DrawScope -> 0 recompositions/frame!
     val transition = rememberInfiniteTransition(label = "dual_city_tile_arc")
-    val pulseT by transition.animateFloat(
+    val pulseTState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -152,7 +153,7 @@ fun DualCityTileMapCanvas(
         ),
         label = "arc_traveler",
     )
-    val pinPulse by transition.animateFloat(
+    val pinPulseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -199,6 +200,8 @@ fun DualCityTileMapCanvas(
                 ),
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val pulseT = pulseTState.value
+                val pinPulse = pinPulseState.value
                 val w = size.width
                 val h = size.height
                 if (w <= 0f || h <= 0f) return@Canvas

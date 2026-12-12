@@ -77,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.companion.space.core.model.AnniversaryItem
+import com.companion.space.core.model.CompanionMemorySummary
 import com.companion.space.core.model.DiaryEntry
 import com.companion.space.core.model.MomentHistoryRecord
 import com.companion.space.core.model.NoteSyncStatus
@@ -388,6 +389,15 @@ fun NotebookScreen(
                             )
                         }
                     }
+
+                    state.memorySummary?.takeIf { it.hasVisibleContent }?.let { memSummary ->
+                        item(key = "companion_memory_summary") {
+                            CompanionMemorySummaryCard(
+                                roleName = state.roleName,
+                                summary = memSummary,
+                            )
+                        }
+                    }
                 }
 
                 if (state.visibleCount == 0) {
@@ -609,6 +619,101 @@ private fun AnniversaryStripSection(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CompanionMemorySummaryCard(
+    roleName: String,
+    summary: CompanionMemorySummary,
+) {
+    val colors = BotanicalTheme.colors
+    GlassCard(
+        containerColor = colors.frostedCard,
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoStories,
+                        contentDescription = null,
+                        tint = colors.warmLamp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "${roleName}记得的小事",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                    )
+                }
+                if (summary.totalMemories > 0) {
+                    Text(
+                        text = "共 ${summary.totalMemories} 条记忆",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textTertiary,
+                    )
+                }
+            }
+
+            if (summary.summary.isNotBlank()) {
+                Text(
+                    text = summary.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            summary.highlights
+                .filter { it.displayText.isNotBlank() }
+                .take(3)
+                .forEach { item ->
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.hairlineRim),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (item.title.isNotBlank() && item.content.isNotBlank()) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = item.displayText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (item.dateLabel.isNotBlank()) {
+                                Text(
+                                    text = item.dateLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textTertiary,
+                                )
+                            }
+                        }
+                    }
+                }
         }
     }
 }

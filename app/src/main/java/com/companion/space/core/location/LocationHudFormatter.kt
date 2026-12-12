@@ -25,6 +25,7 @@ enum class LocationHudTokenKind {
     SATELLITES,
     SYNC,
     VPN,
+    STAY_MODE,
 }
 
 data class LocationHudToken(
@@ -82,10 +83,11 @@ object LocationHudFormatter {
             }
         }
 
-        val syncText = if (telemetry.isUploading) {
-            "正在上报…"
-        } else {
-            formatSyncAge(
+        val syncText = when {
+            telemetry.isUploading -> "正在上报…"
+            snapshot?.isInGracePeriod == true ->
+                "静止保活 · ${formatSyncAge(resolveEffectiveSyncAtMs(telemetry, snapshot), nowMs)}"
+            else -> formatSyncAge(
                 lastSyncedAtMs = resolveEffectiveSyncAtMs(telemetry, snapshot),
                 nowMs = nowMs,
             )
@@ -95,6 +97,16 @@ object LocationHudFormatter {
             text = syncText,
             highlighted = telemetry.isUploading,
         )
+
+        if (snapshot?.isTravelingAway == true) {
+            val currentCity = snapshot.resolvedAmap?.city?.trim().orEmpty()
+            val travelLabel = if (currentCity.isNotBlank()) "旅途中 · $currentCity" else "旅途中"
+            tokens += LocationHudToken(
+                kind = LocationHudTokenKind.STAY_MODE,
+                text = travelLabel,
+                highlighted = true,
+            )
+        }
 
         tokens += LocationHudToken(
             kind = LocationHudTokenKind.VPN,
@@ -133,12 +145,18 @@ object LocationHudFormatter {
 
         val syncPart = when {
             telemetry.isUploading -> "正在上报…"
+            snapshot?.isInGracePeriod == true ->
+                "静止保活 · ${formatSyncAge(resolveEffectiveSyncAtMs(telemetry, snapshot), nowMs)}"
             else -> formatSyncAge(
                 lastSyncedAtMs = resolveEffectiveSyncAtMs(telemetry, snapshot),
                 nowMs = nowMs,
             )
         }
         parts += syncPart
+
+        if (snapshot?.isTravelingAway == true) {
+            parts += "旅途中"
+        }
 
         parts += if (telemetry.isVpnConnected) "Tailscale 已连" else "Tailscale 未连"
 
@@ -160,8 +178,7 @@ object LocationHudFormatter {
         telemetry: LocationLiveTelemetry,
         snapshot: LocationSnapshot?,
     ): Long {
-        if (telemetry.lastSyncedAtMs > 0L) return telemetry.lastSyncedAtMs
-        val snapSec = snapshot?.takeIf { it.available }?.capturedAt ?: 0.0
-        return if (snapSec > 0.0) (snapSec * 1000.0).toLong() else 0L
+        val snapMs = snapshot?.takeIf { it.available }?.effectiveSyncedAtMs ?: 0L
+        return maxOf(telemetry.lastSyncedAtMs, snapMs)
     }
 }

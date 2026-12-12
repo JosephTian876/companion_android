@@ -1,7 +1,6 @@
 package com.companion.space.feature.settings
 
 import android.Manifest
-import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -67,23 +66,22 @@ import androidx.compose.foundation.shape.CircleShape
  */
 object BackgroundKeepAliveCopy {
     const val CARD_TITLE = "后台常驻与系统权限体检"
-    const val CARD_SUBTITLE = "完成以下 3 项检查，锁屏或切后台时也能稳定保持连接与提醒"
-    const val PURE_COMPANION_SUBTITLE = "纯净陪伴模式无需后台定位与精确闹钟，只需完成以下 2 项轻量检查"
+    const val CARD_SUBTITLE = "完成以下 3 项检查，锁屏或切后台时也能低功耗稳定保活（无需额外精确闹钟权限）"
+    const val PURE_COMPANION_SUBTITLE = "纯净陪伴模式无需后台定位，只需完成以下 2 项轻量检查"
     const val ADAPTED_CHIP = "已自动适配当前系统"
     const val PURE_COMPANION_CHIP = "纯净陪伴 · 免定位省电"
 
     const val STEP_BATTERY_TITLE = "1. 电池优化与后台运行权限"
-    const val STEP_BATTERY_OK = "已允许不受限制地在后台运行"
-    const val STEP_BATTERY_HINT = "建议在电池设置中设为「不受限制 / 允许后台运行」"
+    const val STEP_BATTERY_OK = "已允许不受限制地在后台运行，低功耗心跳可穿透省电休眠"
+    const val STEP_BATTERY_HINT = "建议在电池设置中设为「不受限制 / 允许后台高耗电」，避免锁屏后被系统冻结"
 
     const val STEP_NOTIFY_TITLE = "2. 通知与锁屏实时状态权限"
     const val STEP_NOTIFY_OK = "通知权限已就绪"
     const val STEP_NOTIFY_HINT = "开启通知后可在锁屏与状态栏接收实时陪伴提醒"
 
-    const val STEP_LOCATION_ALARM_TITLE = "3. 后台定位与定时保活权限"
-    const val STEP_LOCATION_ALARM_OK = "后台定位与定时保活均已就绪"
-    const val STEP_LOCATION_HINT = "仅在开启位置共享时需要，防止锁屏后中断同步"
-    const val STEP_ALARM_HINT = "仅在开启位置共享时需要，建议允许「闹钟和提醒」防止锁屏后中断同步"
+    const val STEP_LOCATION_TITLE = "3. 后台「始终允许」定位权限"
+    const val STEP_LOCATION_OK = "后台定位已设为始终允许，免精确闹钟权限即可低功耗保活"
+    const val STEP_LOCATION_HINT = "仅在开启持续位置共享时需要，在系统权限中设为「始终允许」防止锁屏中断"
 }
 
 /**
@@ -142,30 +140,23 @@ fun BackgroundKeepAliveCard(
         if (!showLocationAndAlarmStep) {
             true
         } else {
-            val fine = ContextCompat.checkSelfPermission(
+            val fg = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.ACCESS_FINE_LOCATION,
-            ) == PackageManager.PERMISSION_GRANTED
+            ) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
             val bg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.ACCESS_BACKGROUND_LOCATION,
                 ) == PackageManager.PERMISSION_GRANTED
             } else {
-                fine
+                fg
             }
-            fine && bg
-        }
-    }
-
-    val exactAlarmReady = remember(refreshTick, showLocationAndAlarmStep) {
-        if (!showLocationAndAlarmStep) {
-            true
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            am?.canScheduleExactAlarms() == true
-        } else {
-            true
+            fg && bg
         }
     }
 
@@ -267,26 +258,15 @@ fun BackgroundKeepAliveCard(
 
             if (showLocationAndAlarmStep) {
                 KeepAliveCheckRow(
-                    stepLabel = BackgroundKeepAliveCopy.STEP_LOCATION_ALARM_TITLE,
-                    detail = when {
-                        backgroundLocationReady && exactAlarmReady -> BackgroundKeepAliveCopy.STEP_LOCATION_ALARM_OK
-                        !backgroundLocationReady -> BackgroundKeepAliveCopy.STEP_LOCATION_HINT
-                        else -> BackgroundKeepAliveCopy.STEP_ALARM_HINT
+                    stepLabel = BackgroundKeepAliveCopy.STEP_LOCATION_TITLE,
+                    detail = if (backgroundLocationReady) {
+                        BackgroundKeepAliveCopy.STEP_LOCATION_OK
+                    } else {
+                        BackgroundKeepAliveCopy.STEP_LOCATION_HINT
                     },
-                    passed = backgroundLocationReady && exactAlarmReady,
-                    actionText = if (!exactAlarmReady && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "定时权限" else "去设置",
-                    onAction = {
-                        if (!exactAlarmReady && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                                data = Uri.parse("package:${context.packageName}")
-                            }
-                            runCatching { context.startActivity(intent) }.onFailure {
-                                openAppDetailsSettings(context)
-                            }
-                        } else {
-                            openAppDetailsSettings(context)
-                        }
-                    },
+                    passed = backgroundLocationReady,
+                    actionText = "去设置",
+                    onAction = { openAppDetailsSettings(context) },
                     modifier = Modifier.settingAnchor(SettingAnchorKey.PRIV_KEEP_ALIVE_LOC_ALARM, focusCoordinator),
                 )
             }

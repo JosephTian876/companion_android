@@ -99,16 +99,23 @@ object NotebookFormatter {
                 label = entry.locationLabel.ifBlank { it.resolvedPreview },
             )
         }
+        val audioDurationSec = if (isAudio && durationMs > 0L) {
+            kotlin.math.round((durationMs / 1000.0) * 10.0) / 10.0
+        } else {
+            null
+        }
         return MomentUploadRequest(
             kind = resolvedKind,
             caption = buildMomentCaption(entry),
             mediaBase64 = mediaBase64,
             mimeType = mimeType,
             durationMs = if (isAudio) durationMs.coerceAtLeast(0L) else 0L,
+            durationSeconds = audioDurationSec,
             capturedAt = (entry.effectiveUpdatedAtMs.takeIf { it > 0L } ?: nowMs) / 1000.0,
             location = locationPayload,
             weatherHint = entry.weatherLabel.trim(),
             pinToMap = false,
+            deliverToChat = true,
             idempotencyKey = idempotencyKey?.takeIf { it.isNotBlank() },
             mediaType = when {
                 isImage -> "image"
@@ -116,11 +123,7 @@ object NotebookFormatter {
                 else -> null
             },
             audioBase64 = if (isAudio) mediaBase64 else null,
-            audioDurationSec = if (isAudio && durationMs > 0L) {
-                kotlin.math.round((durationMs / 1000.0) * 10.0) / 10.0
-            } else {
-                null
-            },
+            audioDurationSec = audioDurationSec,
             transcript = if (isAudio) entry.content.trim().takeIf { it.isNotBlank() } else null,
         )
     }

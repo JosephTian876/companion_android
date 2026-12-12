@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -74,6 +75,7 @@ class LocationShareService : LifecycleService() {
     private var trackingBootstrapJob: Job? = null
     private val trackingGate = AtomicBoolean(false)
     private var lastHealthSyncAtMs: Long = 0L
+    private var lastHeartbeatPiggybackElapsedMs: Long = 0L
     private var wasOnWifi: Boolean = false
     private var wasAnchoredAtHomeOrWork: Boolean = false
     private var lastProcessedFix: RawLocationFix? = null
@@ -171,6 +173,8 @@ class LocationShareService : LifecycleService() {
 
             val initiallyAnchored = wifiAnchorDetector.isAnchoredAtHomeOrWork()
             wasAnchoredAtHomeOrWork = initiallyAnchored
+            networkReconnectMonitor.acquireMonitoring(NetworkReconnectMonitor.OWNER_LOCATION_SERVICE)
+            lastHeartbeatPiggybackElapsedMs = SystemClock.elapsedRealtime()
             adaptiveLocationEngine.start(
                 if (initiallyAnchored) LocationPowerMode.LOW_POWER_GEOFENCE else LocationPowerMode.BALANCED_MOTION,
             )
@@ -255,7 +259,8 @@ class LocationShareService : LifecycleService() {
             }
         }
 
-        // Piggyback /device/activity & /device/status with screen-off 6-10 min backoff + throttled health sync
+        // Piggyback /device/activity, /device/status, health sync, AND zero-GPS /location/heartbeat
+        // (>= 8 min real elapsedRealtime) so an awake FGS never lets the server TTL expire!
         activityPiggybackJob?.cancel()
         activityPiggybackJob = lifecycleScope.launch {
             while (isActive) {
@@ -266,11 +271,37 @@ class LocationShareService : LifecycleService() {
                     isScreenInteractive = isInteractive,
                     isAnchoredAtHomeOrWork = isAnchored,
                 )
-                delay(waitMs)
+                val wakeTargetElapsedMs = SystemClock.elapsedRealtime() + waitMs
+                while (isActive) {
+                    val remainingMs = wakeTargetElapsedMs - SystemClock.elapsedRealtime()
+                    if (remainingMs <= 0L) break
+                    delay(minOf(remainingMs, PIGGYBACK_SLEEP_SLICE_MS))
+                }
+                if (!isActive) break
+
                 runCatching { deviceContextSyncManager.onPeriodicBackgroundTick() }
+
+                val nowElapsedMs = SystemClock.elapsedRealtime()
                 val nowMs = System.currentTimeMillis()
+                val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull()
+
+                // Tier (a) zero-GPS piggyback heartbeat: fires whenever real elapsed time (including
+                // CPU deep sleep) reaches >= 8 minutes and no recent location upload already refreshed TTL.
+                if (settings?.allowsBackgroundLocationWork() == true &&
+                    shouldPiggybackLocationHeartbeat(
+                        elapsedSinceLastAttemptMs = (nowElapsedMs - lastHeartbeatPiggybackElapsedMs).coerceAtLeast(0L),
+                        lastSuccessfulUploadAtMs = locationRepository.lastSuccessfulUploadAtMs.value,
+                        nowWallMs = nowMs,
+                    )
+                ) {
+                    lastHeartbeatPiggybackElapsedMs = nowElapsedMs
+                    val hb = runCatching { locationRepository.sendHeartbeat() }.getOrNull()
+                    if (hb is com.companion.space.core.model.GatewayResult.Error && hb.reacquireLocation) {
+                        runCatching { locationRepository.uploadCurrentLocationNow() }
+                    }
+                }
+
                 if (nowMs - lastHealthSyncAtMs >= HEALTH_PIGGYBACK_INTERVAL_MS) {
-                    val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull()
                     if (settings?.healthConnectEnabled == true) {
                         if (settings.allowsHardwareStepTracking) {
                             hardwareStepCounterEngine.startContinuousBatchTracking()
@@ -393,6 +424,7 @@ class LocationShareService : LifecycleService() {
         inertialMotionMonitor.stop()
         hardwareStepCounterEngine.stopContinuousBatchTracking()
         travelCompanionCoordinator.stopTrackingSensors()
+        networkReconnectMonitor.releaseMonitoring(NetworkReconnectMonitor.OWNER_LOCATION_SERVICE)
         // Intentionally preserve MotionGeofenceEngine active place & dwell state across restarts/Doze!
         isServiceRunning = false
         dozeHeartbeatScheduler.cancelAll()
@@ -504,6 +536,8 @@ class LocationShareService : LifecycleService() {
         private const val ACTIVITY_PIGGYBACK_SCREEN_OFF_ANCHORED_MS = 10L * 60L * 1000L
         private const val WIFI_ANCHOR_EXIT_DEBOUNCE_MS = 45_000L
         private const val HEALTH_PIGGYBACK_INTERVAL_MS = 10L * 60L * 1000L
+        const val LOCATION_HEARTBEAT_PIGGYBACK_INTERVAL_MS = 8L * 60L * 1000L
+        private const val PIGGYBACK_SLEEP_SLICE_MS = 60_000L
         private const val MOTION_WAKE_STALE_THRESHOLD_MS = 60_000L
         private const val WIFI_PASSIVE_PROBE_STALE_MS = 2L * 60L * 1000L
         private const val RAPID_DUPLICATE_WINDOW_MS = 2_000L
@@ -523,6 +557,21 @@ class LocationShareService : LifecycleService() {
             !isScreenInteractive -> ACTIVITY_PIGGYBACK_SCREEN_OFF_MS
             isAnchoredAtHomeOrWork -> ACTIVITY_PIGGYBACK_SCREEN_ON_ANCHORED_MS
             else -> ACTIVITY_PIGGYBACK_SCREEN_ON_MS
+        }
+
+        /**
+         * Pure JVM-testable gate for Tier (a) piggyback `/location/heartbeat`:
+         * returns `true` when BOTH real elapsed time since last piggyback attempt AND age since
+         * last successful location upload/heartbeat are >= 8 minutes.
+         */
+        fun shouldPiggybackLocationHeartbeat(
+            elapsedSinceLastAttemptMs: Long,
+            lastSuccessfulUploadAtMs: Long,
+            nowWallMs: Long,
+        ): Boolean {
+            if (elapsedSinceLastAttemptMs < LOCATION_HEARTBEAT_PIGGYBACK_INTERVAL_MS) return false
+            if (lastSuccessfulUploadAtMs <= 0L) return true
+            return (nowWallMs - lastSuccessfulUploadAtMs) >= LOCATION_HEARTBEAT_PIGGYBACK_INTERVAL_MS
         }
 
         @Volatile
