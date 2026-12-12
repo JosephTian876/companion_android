@@ -14,7 +14,6 @@ import com.companion.space.core.location.LocationHudFormatter
 import com.companion.space.core.location.LocationHudTokenKind
 import com.companion.space.core.location.LocationLiveTelemetry
 import com.companion.space.core.location.LocationShareService
-import com.companion.space.core.model.AmapGeoInfo
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
@@ -200,18 +199,41 @@ class V100Beta7HardeningAndZeroGpsTest {
 
     @Test
     fun dualLayerTtlAndTravelingAwayStayMode_formattedCleanlyWithoutOverwritingHome() {
-        val snap = LocationSnapshot(
-            available = true,
-            accuracyM = 28.0,
-            capturedAt = 1_700_000_000.0,
-            receivedAt = 1_700_000_600.0,
-            heartbeatRenewedAt = 1_700_001_200.0,
-            isGracePeriod = true,
-            wifiAnchored = true,
-            stayMode = "traveling_away",
-            homeBaseCity = "西安市",
-            amap = AmapGeoInfo(city = "成都市", district = "武侯区"),
-        )
+        // Exact PR-MobileGW JSON payload shape (no legacy wifi_anchored/is_grace_period/home_base_city)
+        val gatewayJson = """
+            {
+              "available": true,
+              "latitude": 30.658,
+              "longitude": 104.065,
+              "accuracy_m": 28.0,
+              "captured_at": 1700000000.0,
+              "received_at": 1700001200.0,
+              "arrived_at": 1700000000.0,
+              "stay_seconds": 1200,
+              "age_seconds": 2100,
+              "stale": true,
+              "freshness": "grace",
+              "fresh_ttl_seconds": 1800,
+              "grace_ttl_seconds": 14400,
+              "grace_remaining_seconds": 12300,
+              "stay_mode": "traveling_away",
+              "home_city": "西安市",
+              "distance_from_home_km": 604.2,
+              "amap": {"city": "成都市", "district": "武侯区"}
+            }
+        """.trimIndent()
+        val snap = testJson.decodeFromString(LocationSnapshot.serializer(), gatewayJson)
+        assertTrue(snap.isInGracePeriod)
+        assertTrue(snap.stale)
+        assertEquals("grace", snap.freshness)
+        assertEquals(1800, snap.freshTtlSeconds)
+        assertEquals(14400, snap.graceTtlSeconds)
+        assertEquals(14400, snap.heartbeatGraceSeconds)
+        assertEquals(12300, snap.graceRemainingSeconds)
+        assertEquals("西安市", snap.homeCity)
+        assertEquals("西安市", snap.homeBaseCity)
+        assertEquals("成都市", snap.amap?.city)
+        assertEquals(604.2, snap.distanceFromHomeKm!!, 0.01)
         assertTrue(snap.isTravelingAway)
         assertEquals(1_700_001_200_000L, snap.effectiveSyncedAtMs)
 
@@ -223,10 +245,24 @@ class V100Beta7HardeningAndZeroGpsTest {
         )
         val syncToken = tokens.first { it.kind == LocationHudTokenKind.SYNC }
         assertTrue("Expected grace-period stationary renewal copy, got ${syncToken.text}", syncToken.text.contains("静止保活"))
+        val statusLine = LocationHudFormatter.formatStatusLine(
+            telemetry = LocationLiveTelemetry(isOnline = true, isVpnConnected = true),
+            snapshot = snap,
+            nowMs = nowMs,
+        )
+        assertTrue("Expected statusLine stationary renewal copy, got $statusLine", statusLine.contains("静止保活"))
         val travelToken = tokens.firstOrNull { it.kind == LocationHudTokenKind.STAY_MODE }
         assertNotNull("Expected traveling_away badge token", travelToken)
         assertTrue(travelToken!!.text.contains("旅途中"))
-        assertEquals("西安市", snap.homeBaseCity)
+
+        // Legacy alias compatibility (@JsonNames for heartbeat_grace_seconds & home_base_city)
+        val legacySnap = testJson.decodeFromString(
+            LocationSnapshot.serializer(),
+            """{"available":true,"heartbeat_grace_seconds":10800,"is_grace_period":true,"home_base_city":"西安市"}""",
+        )
+        assertTrue(legacySnap.isInGracePeriod)
+        assertEquals(10800, legacySnap.graceTtlSeconds)
+        assertEquals("西安市", legacySnap.homeCity)
     }
 
     @Test
@@ -303,11 +339,11 @@ class V100Beta7HardeningAndZeroGpsTest {
             assertFalse("Must never include forbidden user_id key", healthJson.contains(""""user_id""""))
             assertTrue(healthRes is GatewayResult.Success && healthRes.data.accepted && healthRes.data.daysWritten == 1)
 
-            // 3. POST /moment includes deliver_to_chat, duration_seconds, idempotency_key & parses moment_id/received_at
+            // 3. POST /moment includes deliver_to_chat, duration_seconds, idempotency_key & preserves kind even when gateway emits media_kind only
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)
-                    .setBody("""{"ok":true,"data":{"moment_id":"mom_99","kind":"voice","delivered_to_chat":true,"received_at":1765530005.5}}"""),
+                    .setBody("""{"ok":true,"data":{"moment_id":"mom_99","media_kind":"voice","delivered_to_chat":true,"received_at":1765530005.5}}"""),
             )
             val momRes = api.uploadMoment(
                 baseUrl = baseUrl,
@@ -327,7 +363,31 @@ class V100Beta7HardeningAndZeroGpsTest {
             assertTrue(momBody.contains(""""idempotency_key":"idem_voice_1""""))
             check(momRes is GatewayResult.Success) { "Expected Success, got $momRes" }
             assertEquals("mom_99", momRes.data.momentId)
+            assertEquals("", momRes.data.kind)
+            assertEquals("voice", momRes.data.mediaKind)
+            assertEquals("voice", momRes.data.resolvedKind("voice"))
             assertEquals(1_765_530_005.5, momRes.data.receivedAt, 0.01)
+
+            // Legacy / text gateway omitting kind or emitting media_kind="none" preserves fallbackKind cleanly
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"ok":true,"data":{"moment_id":"mom_100","media_kind":"none","delivered_to_chat":true,"received_at":1765530010.0}}"""),
+            )
+            val photoLegacyRes = api.uploadMoment(
+                baseUrl = baseUrl,
+                sessionToken = "sess_1",
+                request = MomentUploadRequest(
+                    kind = "photo",
+                    caption = "夕阳",
+                    capturedAt = 1_765_530_008.0,
+                    deliverToChat = true,
+                    idempotencyKey = "idem_photo_1",
+                ),
+            )
+            server.takeRequest()
+            check(photoLegacyRes is GatewayResult.Success) { "Expected Success, got $photoLegacyRes" }
+            assertEquals("photo", photoLegacyRes.data.resolvedKind("photo"))
 
             // 4. GET /ext/memory/summary parses highlights on 200 and degrades to null cleanly on 404
             server.enqueue(

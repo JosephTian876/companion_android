@@ -427,6 +427,7 @@ data class TravelLiveSnapshot(
             (activePlan != null && activePlan.status !in setOf("completed", "cancelled"))
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class LocationSnapshot(
     val available: Boolean = false,
@@ -450,13 +451,30 @@ data class LocationSnapshot(
     @SerialName("arrived_at") val arrivedAt: Double = 0.0,
     @SerialName("stay_seconds") val staySeconds: Int = 0,
     @SerialName("age_seconds") val ageSeconds: Int = 0,
+    val freshness: String = "",
+    val stale: Boolean = false,
     @SerialName("fresh_ttl_seconds") val freshTtlSeconds: Int? = null,
-    @SerialName("heartbeat_grace_seconds") val heartbeatGraceSeconds: Int? = null,
+    @SerialName("grace_ttl_seconds")
+    @JsonNames("heartbeat_grace_seconds")
+    val graceTtlSeconds: Int? = null,
+    @SerialName("grace_remaining_seconds") val graceRemainingSeconds: Int? = null,
     @SerialName("is_grace_period") val isGracePeriod: Boolean = false,
     @SerialName("wifi_anchored") val wifiAnchored: Boolean = false,
     @SerialName("stay_mode") val stayMode: String = "",
-    @SerialName("home_base_city") val homeBaseCity: String = "",
+    @SerialName("home_city")
+    @JsonNames("home_base_city")
+    val homeCity: String = "",
+    @SerialName("distance_from_home_km") val distanceFromHomeKm: Double? = null,
 ) {
+    val homeBaseCity: String
+        get() = homeCity
+
+    val heartbeatGraceSeconds: Int?
+        get() = graceTtlSeconds
+
+    val isInGracePeriod: Boolean
+        get() = freshness.equals("grace", ignoreCase = true) || stale || isGracePeriod
+
     val isTravelingAway: Boolean
         get() = stayMode.equals("traveling_away", ignoreCase = true)
 
@@ -811,7 +829,8 @@ data class MomentUploadResult(
     @SerialName("moment_id")
     @JsonNames("id")
     val momentId: String = "",
-    val kind: String = "text",
+    val kind: String = "",
+    @SerialName("media_kind") val mediaKind: String = "",
     @SerialName("delivered_to_chat") val deliveredToChat: Boolean = false,
     @SerialName("pinned_to_map")
     @JsonNames("pinned")
@@ -826,6 +845,14 @@ data class MomentUploadResult(
 ) {
     val isSavedLocalOnly: Boolean
         get() = savedLocalOnly || unsupportedOnServer
+
+    fun resolvedKind(fallbackKind: String): String {
+        val explicit = kind.trim().takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
+        if (explicit != null) return explicit
+        val media = mediaKind.trim().takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }
+        if (media != null) return media
+        return fallbackKind.trim().ifBlank { "text" }
+    }
 
     companion object {
         fun savedLocalOnly(

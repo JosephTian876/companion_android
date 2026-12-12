@@ -85,7 +85,7 @@ object LocationHudFormatter {
 
         val syncText = when {
             telemetry.isUploading -> "正在上报…"
-            snapshot?.isGracePeriod == true && snapshot.wifiAnchored ->
+            snapshot?.isInGracePeriod == true ->
                 "静止保活 · ${formatSyncAge(resolveEffectiveSyncAtMs(telemetry, snapshot), nowMs)}"
             else -> formatSyncAge(
                 lastSyncedAtMs = resolveEffectiveSyncAtMs(telemetry, snapshot),
@@ -145,7 +145,7 @@ object LocationHudFormatter {
 
         val syncPart = when {
             telemetry.isUploading -> "正在上报…"
-            snapshot?.isGracePeriod == true && snapshot.wifiAnchored ->
+            snapshot?.isInGracePeriod == true ->
                 "静止保活 · ${formatSyncAge(resolveEffectiveSyncAtMs(telemetry, snapshot), nowMs)}"
             else -> formatSyncAge(
                 lastSyncedAtMs = resolveEffectiveSyncAtMs(telemetry, snapshot),
