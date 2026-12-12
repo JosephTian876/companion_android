@@ -532,6 +532,8 @@ class RetainedMapWebViewHost(
     private var validateUrlProvider: (suspend (String) -> Result<String>)? = null
     private var primeCookiesProvider: (suspend () -> List<Pair<String, String>>)? = null
     private var lastRequestedUrl: String? = null
+    @Volatile
+    private var lastKnownTopLevelUrl: String? = null
     private var activeContainer: ViewGroup? = null
     private var webMessageOriginRule: String? = null
     private var documentStartScriptHandler: ScriptHandler? = null
@@ -1219,6 +1221,7 @@ class RetainedMapWebViewHost(
         cachedWebGlCapability = null
         criticalAssetFailed = false
         lastCriticalHttpErrorStatus = null
+        lastKnownTopLevelUrl = null
         activeContainer = null
         activeLoadJob?.cancel()
         activeLoadJob = null
@@ -1711,6 +1714,7 @@ class RetainedMapWebViewHost(
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    lastKnownTopLevelUrl = url?.trim()?.takeIf { it.isNotEmpty() }
                     criticalAssetFailed = false
                     lastCriticalHttpErrorStatus = null
                     if (view != null &&
@@ -1729,9 +1733,20 @@ class RetainedMapWebViewHost(
                     }
                 }
 
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    if (view != null && webView === view) {
+                        val trimmed = url?.trim()
+                        if (!trimmed.isNullOrBlank()) {
+                            lastKnownTopLevelUrl = trimmed
+                        }
+                    }
+                }
+
                 override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                     if (view == null || finishedUrl.isNullOrBlank() || finishedUrl == "about:blank") return
                     if (webView !== view) return
+                    lastKnownTopLevelUrl = finishedUrl.trim()
                     // 0. Ensure top-frame-only bridge facade is installed on trusted main-frame origin
                     if (SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, finishedUrl) &&
                         webMessageOriginRule != null
@@ -1905,7 +1920,10 @@ class RetainedMapWebViewHost(
             okHttpClient = okHttpClient,
             trustedOriginProvider = { trustedOrigin },
             sessionTokenProvider = sessionTokenProvider,
-            currentPageUrlProvider = { webView?.url ?: lastRequestedUrl },
+            // Thread-safe cached top-level URL updated strictly on main thread in WebViewClient;
+            // NEVER calls `webView?.url` from the JavaBridge thread!
+            currentPageUrlProvider = { lastKnownTopLevelUrl },
+            enforceOriginCheck = true,
             onRequestSessionRefreshCallback = ::recoverAuthAndPrimeCookiesSyncOnIo,
             onAuthExpiredCallback = { triggerAuthRecoveryOn401(isMainFrame = false, allowResetOnSilentSuccess = true) },
             onNavigateToCottageCallback = { onNavigateToCottage() },

@@ -71,8 +71,17 @@ class MomentRepositoryImpl private constructor(
 
         val mapEnabled = mapFeatureGate?.currentEffectiveMapEnabled(baseUrl) ?: false
         val idempotencyKey = request.idempotencyKey?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val resolvedDurationSec = request.durationSeconds
+            ?: request.audioDurationSec
+            ?: if (request.durationMs > 0L) {
+                kotlin.math.round((request.durationMs / 1000.0) * 10.0) / 10.0
+            } else {
+                null
+            }
         val effectiveRequest = request.copy(
             pinToMap = if (!mapEnabled && request.pinToMap) false else request.pinToMap,
+            durationSeconds = resolvedDurationSec,
+            audioDurationSec = request.audioDurationSec ?: resolvedDurationSec,
             idempotencyKey = idempotencyKey,
         )
 

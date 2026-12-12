@@ -27,6 +27,9 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -68,31 +71,67 @@ import com.companion.space.ui.theme.rememberPredictiveBackState
 import com.companion.space.ui.theme.rememberPredictiveBackTransform
 import kotlinx.coroutines.delay
 
+data class AvatarZoomPayload(
+    val roleName: String,
+    val avatarUrl: String,
+    val isPaired: Boolean,
+    val moodLabel: String,
+    val moodEmoji: String,
+    val quote: String,
+)
+
 @Composable
 internal fun ConnectionAlertCard(
     connectionState: ConnectionState,
     statusMessage: String,
     effectiveMapEnabled: Boolean,
     onOpenPairing: () -> Unit,
+    onRetryConnection: () -> Unit = onOpenPairing,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val colors = BotanicalTheme.colors
     val isExpired = connectionState == ConnectionState.AUTH_EXPIRED
-    val title = if (isExpired) {
-        "连接已过期，请重新配对"
-    } else {
-        "欢迎来到陪伴空间"
+    val isKeystoreRetry = connectionState == ConnectionState.KEYSTORE_RETRY
+    val isOffline = connectionState == ConnectionState.OFFLINE
+    val isRecoveryState = isKeystoreRetry || isOffline
+
+    val title = when (connectionState) {
+        ConnectionState.AUTH_EXPIRED -> "连接已过期，请重新配对"
+        ConnectionState.KEYSTORE_RETRY -> "安全凭证暂时锁定"
+        ConnectionState.OFFLINE -> "暂时未连上电脑端小屋"
+        else -> "欢迎来到陪伴空间"
     }
     val subtitle = statusMessage.ifBlank {
-        if (effectiveMapEnabled) {
-            "连上电脑端的陪伴小屋，开启实时动态与日常陪伴"
-        } else {
-            "连上电脑端的陪伴小屋，随时一起听歌、看片、记下此刻"
+        when (connectionState) {
+            ConnectionState.KEYSTORE_RETRY ->
+                "设备刚重启或系统密钥忙碌，点一下重试即可恢复，无需重新配对"
+            ConnectionState.OFFLINE ->
+                "可检查 Wi-Fi 或 Tailscale 连接，离线手记仍可正常保存"
+            else -> if (effectiveMapEnabled) {
+                "连上电脑端的陪伴小屋，开启实时动态与日常陪伴"
+            } else {
+                "连上电脑端的陪伴小屋，随时一起听歌、看片、记下此刻"
+            }
         }
     }
+    val leadingIcon = when (connectionState) {
+        ConnectionState.AUTH_EXPIRED -> Icons.Rounded.LinkOff
+        ConnectionState.KEYSTORE_RETRY -> Icons.Rounded.VpnKey
+        ConnectionState.OFFLINE -> Icons.Rounded.WifiOff
+        else -> Icons.Rounded.QrCodeScanner
+    }
+    val actionLabel = when (connectionState) {
+        ConnectionState.KEYSTORE_RETRY -> "立即重试"
+        ConnectionState.OFFLINE -> "重新连接"
+        else -> "去配对"
+    }
+    val cardContainer = if (isOffline) colors.coralAlertSoft else colors.warmLampSoft
+    val cardBorder = if (isOffline) colors.coralAlertBorder else colors.warmLampBorder
+    val iconTint = if (isOffline) colors.coralAlert else colors.warmLamp
 
     GlassCard(
-        containerColor = colors.warmLampSoft,
-        borderColor = colors.warmLampBorder,
+        containerColor = cardContainer,
+        borderColor = cardBorder,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 15.dp),
     ) {
         Row(
@@ -104,13 +143,13 @@ internal fun ConnectionAlertCard(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(MaterialTheme.shapes.small)
-                    .background(colors.warmLamp.copy(alpha = if (colors.isDark) 0.22f else 0.14f)),
+                    .background(iconTint.copy(alpha = if (colors.isDark) 0.22f else 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (isExpired) Icons.Rounded.LinkOff else Icons.Rounded.QrCodeScanner,
+                    imageVector = leadingIcon,
                     contentDescription = null,
-                    tint = colors.warmLamp,
+                    tint = iconTint,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -130,9 +169,18 @@ internal fun ConnectionAlertCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
+                if (isOffline && onOpenSettings != null) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "前往设置查看线路诊断 →",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.accentPrimary,
+                        modifier = Modifier.clickable(onClick = onOpenSettings),
+                    )
+                }
             }
             Button(
-                onClick = onOpenPairing,
+                onClick = if (isRecoveryState) onRetryConnection else onOpenPairing,
                 shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
@@ -141,8 +189,16 @@ internal fun ConnectionAlertCard(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                 modifier = Modifier.height(40.dp),
             ) {
+                if (isRecoveryState) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
                 Text(
-                    text = "去配对",
+                    text = actionLabel,
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -456,14 +512,14 @@ internal fun HealthSummaryStatusCard(
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-internal fun AvatarZoomOverlay(
+fun AvatarZoomOverlay(
     roleName: String,
     avatarUrl: String,
     isPaired: Boolean,
     moodLabel: String,
     moodEmoji: String,
     quote: String,
-    sharedTransitionScope: SharedTransitionScope,
+    sharedTransitionScope: SharedTransitionScope?,
     animatedVisibilityScope: AnimatedVisibilityScope,
     onDismiss: () -> Unit,
 ) {
@@ -504,22 +560,27 @@ internal fun AvatarZoomOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                with(sharedTransitionScope) {
-                    CompanionAvatar(
-                        avatarUrl = avatarUrl,
-                        roleName = roleName,
-                        isPaired = isPaired,
-                        shape = MaterialTheme.shapes.large,
-                        fallbackIconSize = 56.dp,
-                        initialStyle = MaterialTheme.typography.displaySmall,
-                        modifier = Modifier
+                val avatarModifier = if (sharedTransitionScope != null) {
+                    with(sharedTransitionScope) {
+                        Modifier
                             .size(220.dp)
                             .sharedBounds(
                                 sharedContentState = rememberSharedContentState(HERO_AVATAR_SHARED_KEY),
                                 animatedVisibilityScope = animatedVisibilityScope,
-                            ),
-                    )
+                            )
+                    }
+                } else {
+                    Modifier.size(220.dp)
                 }
+                CompanionAvatar(
+                    avatarUrl = avatarUrl,
+                    roleName = roleName,
+                    isPaired = isPaired,
+                    shape = MaterialTheme.shapes.large,
+                    fallbackIconSize = 56.dp,
+                    initialStyle = MaterialTheme.typography.displaySmall,
+                    modifier = avatarModifier,
+                )
                 Text(
                     text = "$roleName · ${moodEmoji.ifBlank { "🌿" }} ${moodLabel.ifBlank { "安静陪伴中" }}",
                     style = MaterialTheme.typography.titleMedium,

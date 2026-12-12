@@ -65,6 +65,8 @@ class NetworkReconnectMonitor @Inject constructor(
     private val registered = AtomicBoolean(false)
     private val vpnRegistered = AtomicBoolean(false)
     private val activeVpnNetworks = ConcurrentHashMap.newKeySet<Network>()
+    private val monitorOwners = ConcurrentHashMap.newKeySet<String>()
+    private val lifecycleLock = Any()
 
     @Volatile
     private var lastSignature: String = ""
@@ -121,14 +123,50 @@ class NetworkReconnectMonitor @Inject constructor(
         }
     }
 
-    fun startMonitoring() {
-        val cm = connectivityManager ?: return
-        if (!registered.compareAndSet(false, true)) return
-        inspectInitialVpnState(cm)
-        updateFromCurrentNetwork()
-        runCatching { cm.registerDefaultNetworkCallback(networkCallback) }
-            .onFailure { registered.set(false) }
+    /**
+     * Reference-counted owner subscription so UI teardown (`MainActivity.onStop` /
+     * `CompanionRepositoryImpl.stopRealtimePush`) NEVER unregisters the shared OS default/VPN
+     * network callbacks while background services (`TravelCompanionCoordinator`,
+     * `LocationShareService`) still depend on them!
+     */
+    fun acquireMonitoring(owner: String) {
+        val cleanOwner = owner.trim().ifBlank { DEFAULT_OWNER }
+        synchronized(lifecycleLock) {
+            monitorOwners.add(cleanOwner)
+            registerCallbacksLocked()
+        }
+    }
 
+    fun releaseMonitoring(owner: String) {
+        val cleanOwner = owner.trim().ifBlank { DEFAULT_OWNER }
+        synchronized(lifecycleLock) {
+            monitorOwners.remove(cleanOwner)
+            if (monitorOwners.isEmpty()) {
+                unregisterCallbacksLocked()
+            }
+        }
+    }
+
+    fun startMonitoring() {
+        acquireMonitoring(DEFAULT_OWNER)
+    }
+
+    fun stopMonitoring() {
+        releaseMonitoring(DEFAULT_OWNER)
+    }
+
+    internal fun activeMonitorOwnerCount(): Int = synchronized(lifecycleLock) { monitorOwners.size }
+
+    internal fun isDefaultCallbackRegistered(): Boolean = registered.get()
+
+    private fun registerCallbacksLocked() {
+        val cm = connectivityManager ?: return
+        if (registered.compareAndSet(false, true)) {
+            inspectInitialVpnState(cm)
+            updateFromCurrentNetwork()
+            runCatching { cm.registerDefaultNetworkCallback(networkCallback) }
+                .onFailure { registered.set(false) }
+        }
         if (vpnRegistered.compareAndSet(false, true)) {
             val vpnRequest = buildVpnNetworkRequest()
             runCatching { cm.registerNetworkCallback(vpnRequest, vpnNetworkCallback) }
@@ -136,7 +174,7 @@ class NetworkReconnectMonitor @Inject constructor(
         }
     }
 
-    fun stopMonitoring() {
+    private fun unregisterCallbacksLocked() {
         val cm = connectivityManager ?: return
         if (registered.compareAndSet(true, false)) {
             runCatching { cm.unregisterNetworkCallback(networkCallback) }
@@ -287,6 +325,11 @@ class NetworkReconnectMonitor @Inject constructor(
     }
 
     companion object {
+        const val DEFAULT_OWNER = "default"
+        const val OWNER_TRAVEL_COORDINATOR = "travel_coordinator"
+        const val OWNER_LOCATION_SERVICE = "location_share_service"
+        const val OWNER_REALTIME_PUSH_UI = "companion_realtime_ui"
+
         fun buildVpnNetworkRequest(): NetworkRequest = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)

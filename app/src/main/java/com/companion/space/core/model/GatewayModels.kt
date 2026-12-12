@@ -253,6 +253,8 @@ data class CompanionPresence(
     @SerialName("world_name") val worldName: String = "",
     @SerialName("place_name") val placeName: String = "",
     @SerialName("room_available") val roomAvailable: Boolean = false,
+    @SerialName("stay_mode") val stayMode: String = "",
+    @SerialName("user_home_city") val userHomeCity: String = "",
     @SerialName("updated_at") val updatedAt: Double = 0.0,
     val source: String = "fallback",
 ) {
@@ -444,10 +446,25 @@ data class LocationSnapshot(
     val place: PlaceMatchPayload? = null,
     @SerialName("captured_at") val capturedAt: Double = 0.0,
     @SerialName("received_at") val receivedAt: Double = 0.0,
+    @SerialName("heartbeat_renewed_at") val heartbeatRenewedAt: Double = 0.0,
     @SerialName("arrived_at") val arrivedAt: Double = 0.0,
     @SerialName("stay_seconds") val staySeconds: Int = 0,
     @SerialName("age_seconds") val ageSeconds: Int = 0,
+    @SerialName("fresh_ttl_seconds") val freshTtlSeconds: Int? = null,
+    @SerialName("heartbeat_grace_seconds") val heartbeatGraceSeconds: Int? = null,
+    @SerialName("is_grace_period") val isGracePeriod: Boolean = false,
+    @SerialName("wifi_anchored") val wifiAnchored: Boolean = false,
+    @SerialName("stay_mode") val stayMode: String = "",
+    @SerialName("home_base_city") val homeBaseCity: String = "",
 ) {
+    val isTravelingAway: Boolean
+        get() = stayMode.equals("traveling_away", ignoreCase = true)
+
+    val effectiveSyncedAtMs: Long
+        get() {
+            val latestSec = maxOf(capturedAt, receivedAt, heartbeatRenewedAt)
+            return if (latestSec > 0.0) (latestSec * 1000.0).toLong() else 0L
+        }
     val resolvedAmap: AmapGeoInfo?
         get() = amap ?: place?.amap
 
@@ -670,6 +687,96 @@ data class TelemetryUploadRequest(
 )
 
 @Serializable
+data class HealthSnapshotDevicePayload(
+    val platform: String = "android",
+    val name: String = "",
+)
+
+@Serializable
+data class HealthSnapshotSleepPayload(
+    @SerialName("in_bed_min") val inBedMin: Int? = null,
+    @SerialName("asleep_min") val asleepMin: Int? = null,
+    @SerialName("deep_min") val deepMin: Int? = null,
+    @SerialName("rem_min") val remMin: Int? = null,
+    @SerialName("awake_count") val awakeCount: Int? = null,
+    val bedtime: Double? = null,
+    val waketime: Double? = null,
+)
+
+@Serializable
+data class HealthSnapshotWorkoutPayload(
+    val type: String, // running | walking | cycling | swimming | strength | other
+    val start: Double,
+    @SerialName("duration_sec") val durationSec: Int,
+    @SerialName("energy_kcal") val energyKcal: Double? = null,
+    @SerialName("distance_m") val distanceM: Double? = null,
+)
+
+@Serializable
+data class HealthSnapshotDayPayload(
+    val date: String, // YYYY-MM-DD
+    val sleep: HealthSnapshotSleepPayload? = null,
+    @SerialName("resting_hr") val restingHr: Int? = null,
+    @SerialName("hrv_sdnn_ms") val hrvSdnnMs: Double? = null,
+    val steps: Int? = null,
+    @SerialName("active_energy_kcal") val activeEnergyKcal: Double? = null,
+    val workouts: List<HealthSnapshotWorkoutPayload> = emptyList(),
+)
+
+@Serializable
+data class HealthSnapshotUploadRequest(
+    @SerialName("schema_version") val schemaVersion: Int = 1,
+    @SerialName("request_id") val requestId: String? = null,
+    val source: String = "health_connect",
+    val timezone: String,
+    @SerialName("captured_at") val capturedAt: Double,
+    val device: HealthSnapshotDevicePayload? = null,
+    val days: List<HealthSnapshotDayPayload>,
+)
+
+@Serializable
+data class HealthSnapshotUploadReceipt(
+    val accepted: Boolean = true,
+    @SerialName("days_written") val daysWritten: Int = 0,
+    val serverUnsupported: Boolean = false,
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class CompanionMemoryHighlight(
+    val id: String = "",
+    val title: String = "",
+    @JsonNames("summary", "text", "snippet")
+    val content: String = "",
+    val category: String = "",
+    @SerialName("date_label")
+    @JsonNames("date", "time_label")
+    val dateLabel: String = "",
+    @SerialName("created_at") val createdAt: Double = 0.0,
+) {
+    val displayText: String get() = content.ifBlank { title }.trim()
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class CompanionMemorySummary(
+    val available: Boolean = true,
+    @SerialName("total_memories")
+    @JsonNames("total", "count", "memory_count")
+    val totalMemories: Int = 0,
+    val summary: String = "",
+    @JsonNames("recent_highlights", "items", "memories", "entries")
+    val highlights: List<CompanionMemoryHighlight> = emptyList(),
+    @SerialName("recent_topics")
+    @JsonNames("topics", "tags")
+    val recentTopics: List<String> = emptyList(),
+    @SerialName("updated_at") val updatedAt: Double = 0.0,
+) {
+    val hasVisibleContent: Boolean
+        get() = available && (summary.isNotBlank() || highlights.any { it.displayText.isNotBlank() } || totalMemories > 0)
+}
+
+@Serializable
 data class MomentLocationPayload(
     val latitude: Double,
     val longitude: Double,
@@ -684,10 +791,12 @@ data class MomentUploadRequest(
     @SerialName("media_base64") val mediaBase64: String? = null,
     @SerialName("mime_type") val mimeType: String? = null,
     @SerialName("duration_ms") val durationMs: Long = 0L,
+    @SerialName("duration_seconds") val durationSeconds: Double? = null,
     @SerialName("captured_at") val capturedAt: Double,
     val location: MomentLocationPayload? = null,
     @SerialName("weather_hint") val weatherHint: String = "",
     @SerialName("pin_to_map") val pinToMap: Boolean = false,
+    @SerialName("deliver_to_chat") val deliverToChat: Boolean = true,
     @SerialName("idempotency_key") val idempotencyKey: String? = null,
     // CEP v2 voice & media contract fields
     @SerialName("media_type") val mediaType: String? = null,
@@ -699,7 +808,9 @@ data class MomentUploadRequest(
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class MomentUploadResult(
-    @SerialName("moment_id") val momentId: String = "",
+    @SerialName("moment_id")
+    @JsonNames("id")
+    val momentId: String = "",
     val kind: String = "text",
     @SerialName("delivered_to_chat") val deliveredToChat: Boolean = false,
     @SerialName("pinned_to_map")
@@ -744,6 +855,7 @@ data class RoomCreateRequest(
 @Serializable
 data class RoomCreateResult(
     val url: String = "",
+    @SerialName("join_url") val joinUrl: String = "",
     @SerialName("room_url") val roomUrl: String = "",
     @SerialName("room_id") val roomId: String = "",
     val mode: String = "",
@@ -755,7 +867,7 @@ data class RoomCreateResult(
     @SerialName("expires_at") val expiresAt: Double? = null,
     @SerialName("request_id") val requestId: String = "",
 ) {
-    val resolvedUrl: String get() = url.ifBlank { roomUrl }
+    val resolvedUrl: String get() = url.ifBlank { joinUrl }.ifBlank { roomUrl }
 }
 
 @Serializable
@@ -783,6 +895,7 @@ data class RoomInviteResult(
 data class RoomJoinRequest(
     @SerialName("invitation_id") val invitationId: String,
     @SerialName("request_id") val requestId: String = "",
+    val client: String = "android_native",
 )
 
 @Serializable

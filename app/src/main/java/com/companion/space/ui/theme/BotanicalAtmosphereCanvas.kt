@@ -373,7 +373,7 @@ fun BotanicalAtmosphereCanvas(
     )
 
     val colors = BotanicalTheme.colors
-    val weatherKind = remember(weather.condition, weather.label) {
+    val weatherKind = remember(weather.weatherCode, weather.condition, weather.icon, weather.label) {
         classifyAtmosphereWeather(weather)
     }
     val isNight = weather.isNight

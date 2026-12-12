@@ -759,11 +759,13 @@ class V180CoreGateAndLowPowerTest {
             assertFalse(acc.recordStep(t0 + 50_000L + i * 1_500L))
         }
 
-        // 3. Screen-off polling backoff (6–10 minutes) & Doze-breaking 18m alarm removed
+        // 3. Screen-off polling backoff (6–10 minutes) & permissionless adaptive Doze pulse (28m day / 45m night)
         assertEquals(6L * 60_000L, LocationShareService.resolvePiggybackIntervalMs(isScreenInteractive = false, isAnchoredAtHomeOrWork = false))
         assertEquals(10L * 60_000L, LocationShareService.resolvePiggybackIntervalMs(isScreenInteractive = false, isAnchoredAtHomeOrWork = true))
         assertEquals(60_000L, LocationShareService.resolvePiggybackIntervalMs(isScreenInteractive = true, isAnchoredAtHomeOrWork = false))
-        assertFalse(DozeHeartbeatScheduler(context).isDozeBreakingAlarmEnabled())
+        assertTrue(DozeHeartbeatScheduler(context).isDozeBreakingAlarmEnabled())
+        assertEquals(DozeHeartbeatScheduler.DAYTIME_DOZE_PULSE_INTERVAL_MS, DozeHeartbeatScheduler.resolveDozePulseIntervalMs(localHour = 14))
+        assertEquals(DozeHeartbeatScheduler.NIGHT_DOZE_PULSE_INTERVAL_MS, DozeHeartbeatScheduler.resolveDozePulseIntervalMs(localHour = 3))
         assertEquals(com.companion.space.core.location.LocationPowerMode.BALANCED_MOTION, MotionGeofenceEngine().onSustainedStepWakeTriggered())
 
         // 4. DeviceContextSyncManager routine screen toggle throttled to 6 min (5–10m)
