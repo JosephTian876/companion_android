@@ -310,10 +310,12 @@ class V180CoreGateAndLowPowerTest {
             assertEquals(DiagnosticStatus.SKIPPED, mapDiag!!.status)
 
             // 3. CompanionAvatarSyncer never hits /persona/avatar or /map/api/avatar/image, and caches /avatar 404!
+            avatarSyncer.bindPairing("isolated-avatar-owner")
             avatarSyncer.syncAndCacheAvatar(baseUrl, "sess_s1_tok", "")
             val avatarHitsBefore = requestedPaths.count { it == "/avatar" }
             avatarSyncer.syncAndCacheAvatar(baseUrl, "sess_s1_tok", "")
             val avatarHitsAfter = requestedPaths.count { it == "/avatar" }
+            assertTrue("The confirmed owner must have tried the endpoint", avatarHitsBefore > 0)
             assertEquals("Cached /avatar 404 must not be re-polled for same server", avatarHitsBefore, avatarHitsAfter)
 
             // 4. Production ThreeTierReverseGeocoder never hits /map/api/geo/reverse!

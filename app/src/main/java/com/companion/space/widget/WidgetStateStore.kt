@@ -22,6 +22,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.companion.space.core.media.AppearanceImage
+import com.companion.space.core.network.CompanionAvatarSyncer
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalTime
@@ -63,6 +64,7 @@ data class WidgetDisplaySnapshot(
     val themeModeName: String = ThemeMode.SYSTEM.name,
     val dynamicSeedArgb: Long? = null,
     val cachedAvatarLocalPath: String = "",
+    val avatarVersion: String = "",
     val mapEnabled: Boolean = false,
     val todayLifeMoment: String = "",
 ) {
@@ -144,7 +146,6 @@ object WidgetStateStore {
     private const val KEY_SNAPSHOT = "snapshot_json"
     const val WIDGET_AVATAR_FILENAME = "widget_avatar_144.png"
     const val WIDGET_AVATAR_SIZE_PX = 144
-    private const val SYNCED_AVATAR_FILENAME = "synced_companion_avatar.png"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -218,11 +219,15 @@ object WidgetStateStore {
     suspend fun bindPairing(context: Context, pairing: String?) = updateWidget {
         val previous = readSnapshot(context)
         if (pairing != null && previous.pairingId == pairing) return@updateWidget
-        clearWidgetAvatarCache(context)
+        if (!previous.customAvatar) clearWidgetAvatarCache(context)
         persistAndRefresh(
             context,
             WidgetDisplaySnapshot(
                 pairingId = pairing,
+                customAvatar = previous.customAvatar,
+                cachedAvatarLocalPath = previous.cachedAvatarLocalPath.takeIf { previous.customAvatar }.orEmpty(),
+                avatarVersion = previous.avatarVersion.takeIf { previous.customAvatar }.orEmpty(),
+                dynamicSeedArgb = previous.dynamicSeedArgb.takeIf { previous.customAvatar },
                 accentPaletteName = previous.accentPaletteName,
                 themeModeName = previous.themeModeName,
             ),
@@ -251,6 +256,7 @@ object WidgetStateStore {
         if (existingPath.isNotBlank() && File(existingPath).let { it.exists() && it.length() > 64L }) {
             return snapshot
         }
+        if (!snapshot.customAvatar && snapshot.avatarVersion.isBlank()) return snapshot
         val widgetFile = File(context.filesDir, WIDGET_AVATAR_FILENAME)
         if (widgetFile.exists() && widgetFile.length() > 64L) {
             return snapshot.copy(cachedAvatarLocalPath = widgetFile.absolutePath)
@@ -347,9 +353,9 @@ object WidgetStateStore {
                 return explicit
             }
         }
-        val synced = File(context.filesDir, SYNCED_AVATAR_FILENAME)
-        if (synced.exists() && synced.isFile && synced.length() > 64L) {
-            return synced
+        if (clean.isBlank()) {
+            val owner = readSnapshot(context).pairingId
+            CompanionAvatarSyncer.localPath(context, owner).takeIf { it.isNotBlank() }?.let { return File(it) }
         }
         return null
     }
@@ -369,8 +375,11 @@ object WidgetStateStore {
         } else {
             current
         }
-        val avatarCachePath = if (current.customAvatar) current.cachedAvatarLocalPath
-            else prepareWidgetAvatarCache(context, presence.avatarUrl).ifBlank { current.cachedAvatarLocalPath }
+        val pairedPath = CompanionAvatarSyncer.localPath(context, current.pairingId)
+        val version = File(pairedPath).name.takeIf { pairedPath.isNotBlank() }.orEmpty()
+        val needsAvatar = !current.customAvatar && pairedPath.isNotBlank() && pairedPath == presence.avatarUrl &&
+            (current.avatarVersion != version || current.cachedAvatarLocalPath.isBlank())
+        val nextAvatar = if (needsAvatar) prepareWidgetAvatarCache(context, pairedPath) else ""
         val updated = withSteps.copy(
             roleName = presence.roleName.ifBlank { "伙伴" },
             moodEmoji = presence.moodEmoji.ifBlank { "🌿" },
@@ -391,7 +400,8 @@ object WidgetStateStore {
             distanceKm = presence.distanceKm ?: current.distanceKm,
             nextAnniversaryTitle = anniversaryTitle ?: current.nextAnniversaryTitle,
             nextAnniversaryDays = daysUntil,
-            cachedAvatarLocalPath = avatarCachePath,
+            cachedAvatarLocalPath = nextAvatar.ifBlank { current.cachedAvatarLocalPath },
+            avatarVersion = if (nextAvatar.isNotBlank()) version else current.avatarVersion,
             updatedAtMs = System.currentTimeMillis(),
         )
         persistAndRefresh(context, updated)
@@ -409,17 +419,17 @@ object WidgetStateStore {
         var refreshed = false
         updateWidget {
             val current = readSnapshot(context)
+            val source = customAvatarPath?.ifBlank { CompanionAvatarSyncer.localPath(context, current.pairingId) }
+            val version = source?.let { File(it).name } ?: current.avatarVersion
             val nextAvatarPath = when {
-                customAvatarPath == null -> current.cachedAvatarLocalPath.ifBlank {
-                    prepareWidgetAvatarCache(context, "")
+                source == null -> current.cachedAvatarLocalPath
+                source.isBlank() -> {
+                    clearWidgetAvatarCache(context)
+                    ""
                 }
-                customAvatarPath.isBlank() -> {
-                    prepareWidgetAvatarCache(context, "").also { baked ->
-                        if (baked.isBlank()) clearWidgetAvatarCache(context)
-                    }
-                }
-                else -> prepareWidgetAvatarCache(context, customAvatarPath)
-                    .ifBlank { return@updateWidget }
+                version == current.avatarVersion && current.cachedAvatarLocalPath.isNotBlank() &&
+                    File(current.cachedAvatarLocalPath).isFile -> current.cachedAvatarLocalPath
+                else -> prepareWidgetAvatarCache(context, source).ifBlank { return@updateWidget }
             }
             val nextSeed = when {
                 clearDynamicSeed -> null
@@ -435,6 +445,7 @@ object WidgetStateStore {
                 mapEnabled = mapEnabled,
             ).copy(
                 customAvatar = customAvatarPath?.isNotBlank() ?: current.customAvatar,
+                avatarVersion = version,
                 updatedAtMs = current.updatedAtMs,
             )
             refreshed = persistAndRefresh(context, updated)

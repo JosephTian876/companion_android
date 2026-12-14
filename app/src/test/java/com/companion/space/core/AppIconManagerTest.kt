@@ -15,6 +15,17 @@ import com.companion.space.feature.settings.CropFrame
 import com.companion.space.feature.settings.LocalMediaCropTarget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.Json
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.test.core.app.ApplicationProvider
 import com.companion.space.core.icon.AppIconManager
 import com.companion.space.core.icon.AppIconPreset
@@ -62,7 +73,7 @@ class AppIconManagerTest {
             override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean = true
         }
 
-        val manager = AppIconManager(context, OkHttpClient(), aliasBridge, shortcutBridge)
+        val manager = AppIconManager(context, aliasBridge, shortcutBridge)
         val result = manager.switchPreset(AppIconPreset.STARLIGHT)
 
         assertTrue(result.isSuccess)
@@ -115,7 +126,6 @@ class AppIconManagerTest {
         val calls = mutableListOf<Pair<ComponentName, Boolean>>()
         val manager = AppIconManager(
             context = context,
-            okHttpClient = OkHttpClient(),
             aliasBridge = object : LauncherAliasBridge {
                 override fun setEnabled(component: ComponentName, enabled: Boolean) {
                     calls += component to enabled
@@ -225,7 +235,6 @@ class AppIconManagerTest {
         // 1. Launcher does NOT support pinned shortcuts -> graceful Chinese guidance
         val unsupportedManager = AppIconManager(
             context = context,
-            okHttpClient = OkHttpClient(),
             aliasBridge = aliasBridge,
             shortcutBridge = object : PinnedShortcutBridge {
                 override fun isPinSupported(): Boolean = false
@@ -244,7 +253,6 @@ class AppIconManagerTest {
         var pinnedSize = 0
         val supportedManager = AppIconManager(
             context = context,
-            okHttpClient = OkHttpClient(),
             aliasBridge = aliasBridge,
             shortcutBridge = object : PinnedShortcutBridge {
                 override fun isPinSupported(): Boolean = true
@@ -264,7 +272,7 @@ class AppIconManagerTest {
         assertTrue(originalBytes.contentEquals(originalFile.readBytes()))
         assertEquals(Color.RED, supportedManager.loadActiveNotificationBitmap().getPixel(64, 64))
 
-        val rejected = AppIconManager(context, OkHttpClient(), aliasBridge, object : PinnedShortcutBridge {
+        val rejected = AppIconManager(context, aliasBridge, object : PinnedShortcutBridge {
             override fun isPinSupported() = true
             override fun requestPin(label: String, adaptiveBitmap: Bitmap) = false
         })
@@ -273,7 +281,7 @@ class AppIconManagerTest {
         val unavailable = object : ContextWrapper(context) {
             override fun getFilesDir() = originalFile
         }
-        val failed = AppIconManager(unavailable, OkHttpClient())
+        val failed = AppIconManager(unavailable)
         assertNull(failed.saveCustomBrandIcon(sample))
         assertEquals(originalFile, rejected.getCustomBrandIconFile())
         assertTrue(originalBytes.contentEquals(originalFile.readBytes()))
@@ -299,7 +307,6 @@ class AppIconManagerTest {
         val pinnedRequests = mutableListOf<Pair<String, Int>>()
         val manager = AppIconManager(
             context = context,
-            okHttpClient = OkHttpClient(),
             aliasBridge = object : LauncherAliasBridge {
                 override fun setEnabled(component: ComponentName, enabled: Boolean) = Unit
                 override fun isExplicitlyEnabled(component: ComponentName): Boolean = false
@@ -333,7 +340,7 @@ class AppIconManagerTest {
     @Test
     fun loadSyncedCompanionAvatarBitmap_readsLocalFilePathAndSyncedDiskCache() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val syncedFile = File(context.filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
+        val syncedFile = File(context.filesDir, "paired_avatar_synthetic.png")
         val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.rgb(66, 132, 108))
         }
@@ -343,7 +350,6 @@ class AppIconManagerTest {
             }
             val manager = AppIconManager(
                 context = context,
-                okHttpClient = OkHttpClient(),
                 aliasBridge = object : LauncherAliasBridge {
                     override fun setEnabled(component: ComponentName, enabled: Boolean) = Unit
                     override fun isExplicitlyEnabled(component: ComponentName): Boolean = false
@@ -364,7 +370,11 @@ class AppIconManagerTest {
             assertEquals(96, fromFileUri!!.width)
             fromFileUri.recycle()
 
-            val fromAutoFallback = manager.loadSyncedCompanionAvatarBitmap(emptyList())
+            assertNull(manager.loadSyncedCompanionAvatarBitmap())
+            context.getSharedPreferences("companion_avatar", Context.MODE_PRIVATE).edit()
+                .putString("owner", "test").putString("name", syncedFile.name).apply()
+            assertNull(manager.loadSyncedCompanionAvatarBitmap(owner = "other"))
+            val fromAutoFallback = manager.loadSyncedCompanionAvatarBitmap(owner = "test")
             assertNotNull("Empty candidate list should fall back to CompanionAvatarSyncer cache", fromAutoFallback)
             assertEquals(96, fromAutoFallback!!.width)
             fromAutoFallback.recycle()
@@ -381,7 +391,6 @@ class AppIconManagerTest {
         val enabledMap = mutableMapOf<ComponentName, Boolean>()
         val manager = AppIconManager(
             context = context,
-            okHttpClient = OkHttpClient(),
             aliasBridge = object : LauncherAliasBridge {
                 override fun setEnabled(component: ComponentName, enabled: Boolean) {
                     enabledMap[component] = enabled
@@ -499,5 +508,83 @@ class AppIconManagerTest {
         assertEquals(55L, repo.currentSettings().locationPausedUntilEpochMs)
         assertEquals(listOf(other), dir.listFiles()!!.toList())
         source.recycle()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun avatarVersionFollowsVerifiedPixelsAndRejectsOtherPairingsAndOrigins() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val gateway = MockWebServer()
+        val unrelated = MockWebServer()
+        val started = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val calls = AtomicInteger()
+        fun solid(color: Int): ByteArray {
+            val image = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+            val out = java.io.ByteArrayOutputStream()
+            check(image.compress(Bitmap.CompressFormat.PNG, 100, out))
+            image.recycle()
+            return out.toByteArray()
+        }
+        val red = solid(Color.RED)
+        val green = solid(Color.GREEN)
+        gateway.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path != "/portrait") return MockResponse().setResponseCode(404)
+                val png = when (calls.incrementAndGet()) {
+                    1 -> red
+                    2 -> green
+                    3 -> byteArrayOf(0, 1, 2)
+                    4 -> {
+                        started.countDown()
+                        resume.await(8, TimeUnit.SECONDS)
+                        red
+                    }
+                    else -> green
+                }
+                return MockResponse().setHeader("Content-Type", "image/png").setBody(okio.Buffer().write(png))
+            }
+        }
+        val syncer = CompanionAvatarSyncer(context, OkHttpClient(), Json)
+        try {
+            gateway.start()
+            unrelated.start()
+            val base = gateway.url("/").toString().trimEnd('/')
+            assertEquals("", syncer.syncAndCacheAvatar(base, "fake", "/portrait"))
+            assertEquals(0, calls.get())
+            syncer.bindPairing("owner-a")
+            suspend fun sync() = syncer.syncAndCacheAvatar(base, "fake", "/portrait")
+            val a = sync()
+            val b = sync()
+            assertTrue(a.isNotBlank() && b.isNotBlank() && a != b)
+            assertFalse(File(a).exists())
+            assertEquals(Color.GREEN, android.graphics.BitmapFactory.decodeFile(b)!!.getPixel(40, 40))
+            assertEquals(b, sync())
+            assertEquals(b, sync())
+            assertEquals(3, calls.get())
+            assertEquals(b, syncer.syncAndCacheAvatar(base, "fake", unrelated.url("/untrusted").toString()))
+            assertEquals(0, unrelated.requestCount)
+            syncer.resetAvatarProbeCache()
+            val loads = List(6) { async(Dispatchers.IO) { sync() } }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            kotlinx.coroutines.delay(150)
+            assertEquals(4, calls.get())
+            syncer.bindPairing("owner-b")
+            resume.countDown()
+            assertTrue(loads.awaitAll().all { it.isBlank() })
+            assertTrue(syncer.getExistingCachedAvatarPath("owner-a").isBlank())
+            assertFalse(File(b).exists())
+            val latest = sync()
+            assertTrue(latest.isNotBlank())
+            val restarted = CompanionAvatarSyncer(context, OkHttpClient(), Json)
+            restarted.bindPairing("owner-b")
+            assertEquals(latest, restarted.getExistingCachedAvatarPath("owner-b"))
+            restarted.bindPairing(null)
+            assertFalse(File(latest).exists())
+        } finally {
+            resume.countDown()
+            gateway.shutdown()
+            unrelated.shutdown()
+        }
     }
 }

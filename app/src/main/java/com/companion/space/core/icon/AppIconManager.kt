@@ -23,12 +23,11 @@ import androidx.core.graphics.drawable.IconCompat
 import com.companion.space.MainActivity
 import com.companion.space.R
 import com.companion.space.core.media.AppearanceImage
+import com.companion.space.core.media.decodeAvatarThumbnail
 import com.companion.space.core.network.CompanionAvatarSyncer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -200,7 +199,6 @@ interface PinnedShortcutBridge {
 @Singleton
 class AppIconManager(
     private val context: Context,
-    private val okHttpClient: OkHttpClient,
     private val aliasBridge: LauncherAliasBridge,
     private val shortcutBridge: PinnedShortcutBridge,
 ) {
@@ -208,10 +206,8 @@ class AppIconManager(
     @Inject
     constructor(
         @ApplicationContext context: Context,
-        okHttpClient: OkHttpClient,
     ) : this(
         context = context,
-        okHttpClient = okHttpClient,
         aliasBridge = AndroidLauncherAliasBridge(context),
         shortcutBridge = AndroidPinnedShortcutBridge(context),
     )
@@ -386,6 +382,7 @@ class AppIconManager(
 
     suspend fun loadSyncedCompanionAvatarBitmap(
         preferredSources: List<String> = emptyList(),
+        owner: String? = null,
     ): Bitmap? = withContext(Dispatchers.IO) {
         val candidates = linkedSetOf<String>()
         preferredSources
@@ -393,10 +390,8 @@ class AppIconManager(
             .filter { it.isNotEmpty() }
             .forEach { candidates += it }
 
-        val syncedCacheFile = File(context.filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
-        if (syncedCacheFile.exists() && syncedCacheFile.length() > 0L) {
-            candidates += syncedCacheFile.absolutePath
-        }
+        val synced = CompanionAvatarSyncer.localPath(context, owner)
+        if (synced.isNotBlank()) candidates += synced
 
         for (candidate in candidates) {
             val decoded = loadBitmapFromAvatarUrl(candidate)
@@ -412,27 +407,7 @@ class AppIconManager(
     }
 
     suspend fun loadBitmapFromAvatarUrl(avatarUrl: String): Bitmap? = withContext(Dispatchers.IO) {
-        val source = avatarUrl.trim()
-        if (source.isEmpty()) return@withContext null
-        runCatching {
-            when {
-                source.startsWith("data:image", ignoreCase = true) -> {
-                    CompanionAvatarSyncer.decodeDataUrlBytes(source)?.let {
-                        AppearanceImage.decode(it, MAX_DECODE_EDGE_PX)
-                    }
-                }
-                source.startsWith("https://", true) || source.startsWith("http://", true) -> {
-                    val req = Request.Builder().url(source).get().build()
-                    okHttpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use null
-                        val body = resp.body ?: return@use null
-                        if (body.contentLength() > AppearanceImage.MAX_AVATAR_BYTES) return@use null
-                        AppearanceImage.read(body.byteStream(), MAX_DECODE_EDGE_PX, AppearanceImage.MAX_AVATAR_BYTES)
-                    }
-                }
-                else -> AppearanceImage.read(File(source.removePrefix("file://")), MAX_DECODE_EDGE_PX)
-            }
-        }.getOrNull()
+        decodeAvatarThumbnail(avatarUrl, MAX_DECODE_EDGE_PX)
     }
 
     companion object {

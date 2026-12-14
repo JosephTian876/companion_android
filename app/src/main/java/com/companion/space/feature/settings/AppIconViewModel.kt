@@ -73,7 +73,7 @@ class AppIconViewModel @Inject constructor(
         }.orEmpty()
         val liveAvatar = customAvatar
             .ifBlank { presence.avatarUrl.trim() }
-            .ifBlank { avatarSyncer.getExistingCachedAvatarPath() }
+            .ifBlank { avatarSyncer.getExistingCachedAvatarPath(settings.pairingId) }
         state.copy(
             pairingId = settings.pairingId,
             customPreviewBitmap = state.customPreviewBitmap.takeIf {
@@ -144,7 +144,7 @@ class AppIconViewModel @Inject constructor(
     fun loadFromCompanionAvatar() {
         val current = uiState.value
         preview(current.pairingId) {
-            appIconManager.loadSyncedCompanionAvatarBitmap(listOf(current.companionAvatarUrl))
+            appIconManager.loadSyncedCompanionAvatarBitmap(listOf(current.companionAvatarUrl), current.pairingId)
         }
     }
 
@@ -190,7 +190,7 @@ class AppIconViewModel @Inject constructor(
         val state = uiState.value
         requestPin {
             val sources = listOf(preferredAvatarOverride.orEmpty(), state.companionAvatarUrl)
-            val loaded = appIconManager.loadSyncedCompanionAvatarBitmap(sources)
+            val loaded = appIconManager.loadSyncedCompanionAvatarBitmap(sources, state.pairingId)
                 ?: return@requestPin PinIconResult.Failed(AppIconManager.MSG_COMPANION_AVATAR_NOT_READY)
             try {
                 if (state.pairingId != privacySettingsRepository.currentSettings().pairingId) {

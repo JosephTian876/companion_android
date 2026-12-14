@@ -167,12 +167,12 @@ class CompanionRepositoryImpl @Inject constructor(
             }.distinctUntilChanged().collectLatest { (pairing, visible) ->
                 if (pairing != activePairing) {
                     activePairing = pairing
-                    _presence.value = CompanionPresence()
+                    avatarSyncer.bindPairing(pairing)
+                    _presence.value = CompanionPresence(avatarUrl = avatarSyncer.getExistingCachedAvatarPath(pairing))
                     _gatewayStatus.value = null
                     _memorySummary.value = null
                     _handoffOffer.value = null
                     _mapSceneState.value = null
-                    avatarSyncer.bindPairing(pairing)
                     WidgetStateStore.bindPairing(context, pairing)
                 }
                 if (pairing != null && visible) {
@@ -706,10 +706,10 @@ class CompanionRepositoryImpl @Inject constructor(
                 baseUrl = baseUrl,
                 bearerToken = token,
                 rawAvatarUrl = raw.avatarUrl,
+                expectedOwner = pairing,
             )
         }.getOrElse {
-            CompanionAvatarSyncer.resolveAvatarUrl(baseUrl, raw.avatarUrl)
-                .ifBlank { avatarSyncer.getExistingCachedAvatarPath() }
+            avatarSyncer.getExistingCachedAvatarPath(pairing)
         }
         val resolvedRole = raw.roleName.ifBlank {
             settings.customRoleAlias.ifBlank { "伙伴" }

@@ -17,7 +17,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,7 +26,6 @@ import com.companion.space.core.activity.NowPlayingListenerService
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.PrivacySettings
-import com.companion.space.core.network.CompanionAvatarSyncer
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.HealthTelemetryRepository
@@ -52,7 +50,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import java.io.File
 import javax.inject.Inject
 
 /**
@@ -155,19 +152,7 @@ class MainActivity : ComponentActivity() {
 
             // OKLCH avatar dynamic seed extraction & live synchronization to desktop Glance widgets
             // Disk probe strictly off main thread (StrictMode-clean!)
-            val syncedAvatarFallback by produceState(
-                initialValue = "",
-                key1 = presence.avatarUrl,
-                key2 = settings.customAvatarPath,
-            ) {
-                value = withContext(Dispatchers.IO) {
-                    val synced = File(filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
-                    if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
-                }
-            }
-            val effectiveAvatarSource = settings.customAvatarPath.trim()
-                .ifBlank { presence.avatarUrl.trim() }
-                .ifBlank { syncedAvatarFallback }
+            val effectiveAvatarSource = settings.customAvatarPath.trim().ifBlank { presence.avatarUrl.trim() }
             val dynamicAvatarSeedColor = rememberAvatarSeedColor(
                 avatarSource = effectiveAvatarSource,
                 enabled = settings.dynamicAvatarThemeEnabled,
@@ -175,6 +160,8 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(
                 settings.dynamicAvatarThemeEnabled,
+                settings.pairingId,
+                effectiveAvatarSource,
                 dynamicAvatarSeedColor,
                 settings.accentPalette,
                 settings.themeMode,
@@ -186,7 +173,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val needsSync = withContext(Dispatchers.IO) {
                     val current = WidgetStateStore.readSnapshot(this@MainActivity)
-                    current.accentPaletteName != settings.accentPalette.name ||
+                    current.customAvatar != settings.customAvatarPath.isNotBlank() ||
+                        current.accentPaletteName != settings.accentPalette.name ||
                         current.themeModeName != settings.themeMode.name ||
                         current.dynamicSeedArgb != nextSeedArgb
                 }
@@ -197,7 +185,8 @@ class MainActivity : ComponentActivity() {
                             accentPalette = settings.accentPalette,
                             themeMode = settings.themeMode,
                             dynamicSeedArgb = nextSeedArgb,
-                            clearDynamicSeed = !settings.dynamicAvatarThemeEnabled,
+                            clearDynamicSeed = nextSeedArgb == null,
+                            customAvatarPath = settings.customAvatarPath,
                         )
                     }
                 }

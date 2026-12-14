@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import javax.inject.Inject
 
 enum class Tier2PermissionPrompt {
@@ -492,9 +491,8 @@ class GlobalSearchViewModel private constructor(
         if (enabled) {
             val custom = currentSettings.customAvatarPath.trim()
             val fromPresence = companionRepository.presence.value.avatarUrl.trim()
-            val synced = File(ctx.filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
             val source = custom.ifBlank { fromPresence }.ifBlank {
-                if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
+                CompanionAvatarSyncer.localPath(ctx, currentSettings.pairingId)
             }
             val seedArgb = if (source.isNotBlank()) {
                 runCatching { AvatarDynamicThemeEngine.extractSeedFromAvatarSource(source)?.seedColor }

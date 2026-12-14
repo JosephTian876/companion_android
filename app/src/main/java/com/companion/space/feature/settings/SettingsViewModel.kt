@@ -1036,8 +1036,7 @@ class SettingsViewModel private constructor(
         if (custom.isNotBlank()) return custom
         val fromPresence = presenceUrl.trim()
         if (fromPresence.isNotBlank()) return fromPresence
-        val synced = File(context.filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
-        return if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
+        return CompanionAvatarSyncer.localPath(context, authRepository.authState.value.pairingId)
     }
 
     fun setAtmosphereParticlesEnabled(enabled: Boolean) {

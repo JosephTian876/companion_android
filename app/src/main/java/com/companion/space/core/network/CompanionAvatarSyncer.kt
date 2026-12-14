@@ -1,8 +1,14 @@
 package com.companion.space.core.network
 
 import android.content.Context
+import com.companion.space.core.location.SingleFlightCoalescer
+import com.companion.space.core.media.AppearanceImage
+import com.companion.space.core.media.decodeAvatarDataUrl
+import com.companion.space.ui.components.SafeWebViewOriginGuard
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -11,223 +17,200 @@ import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.security.MessageDigest
 import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import android.graphics.BitmapFactory
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Automatically resolves, downloads (with gateway-scoped Bearer auth), and disk-caches the
- * companion's real portrait (`filesDir/synced_companion_avatar.png`) so Home Hero, Dual-City Pin,
- * Indoor Floorplan Pin, Widgets, and Settings preview display the real photo instantaneously.
- */
+/** Only a verified, local image is published to the renderers. */
 @Singleton
 class CompanionAvatarSyncer @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val okHttpClient: OkHttpClient,
+    okHttpClient: OkHttpClient,
     private val json: Json,
 ) {
-    private val quickClient: OkHttpClient by lazy {
-        okHttpClient.newBuilder()
-            .connectTimeout(5L, TimeUnit.SECONDS)
-            .readTimeout(8L, TimeUnit.SECONDS)
-            .build()
-    }
-
-    // Per-server negative cache for `/avatar` 404 (prevents repeated 404 polling on avatar-less servers)
-    private val avatarEndpoint404ByServer = ConcurrentHashMap<String, Boolean>()
-
-    fun resetAvatarProbeCache(baseUrl: String? = null) {
-        if (baseUrl.isNullOrBlank()) {
-            avatarEndpoint404ByServer.clear()
-        } else {
-            avatarEndpoint404ByServer.remove(baseUrl.trim().trimEnd('/').lowercase())
-        }
-    }
+    private val client = okHttpClient.newBuilder()
+        .connectTimeout(5L, TimeUnit.SECONDS)
+        .readTimeout(8L, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+    private val prefs by lazy { context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE) }
+    private val downloads = SingleFlightCoalescer<String>(coalesceWindowMs = 0L)
+    private data class Probe(val owner: String, val base: String, val hint: String)
+    private data class Miss(val probe: Probe, val retryAt: Long)
 
     @Volatile private var pairing: String? = null
+    @Volatile private var latest: Probe? = null
+    @Volatile private var failure: Miss? = null
+    @Volatile private var verifiedPath = ""
+
+    @Synchronized
+    fun resetAvatarProbeCache(baseUrl: String? = null) {
+        if (baseUrl.isNullOrBlank() || failure?.probe?.base == baseUrl.trimEnd('/')) failure = null
+    }
 
     @Synchronized
     fun bindPairing(id: String?) {
-        if (pairing == id) return
-        pairing = id
-        val prefs = context.getSharedPreferences("companion_avatar", Context.MODE_PRIVATE)
-        if (id == null || id != prefs.getString("owner", null)) {
-            resetAvatarProbeCache()
-            cachedAvatarFile().delete()
-            prefs.edit().putString("owner", id).apply()
+        val owner = id?.takeIf { it.isNotBlank() }
+        if (pairing == owner && owner != null) return
+        pairing = owner
+        latest = null
+        failure = null
+        downloads.invalidateCache()
+        verifiedPath = ""
+        val previous = storedFile(context)
+        val sameOwner = owner != null && prefs.getString("owner", null) == owner
+        val existing = if (sameOwner && previous != null) AppearanceImage.read(previous, 64) else null
+        if (previous != null && existing != null) {
+            existing.recycle()
+            verifiedPath = previous.absolutePath
+        } else {
+            if (prefs.edit().clear().putString("owner", owner).commit()) previous?.delete()
         }
+        // A previous version stored a single unversioned file. Never reuse it across pairings.
+        File(context.filesDir, LEGACY_FILE).delete()
     }
 
-    fun cachedAvatarFile(): File = File(context.filesDir, SYNCED_AVATAR_FILENAME)
+    fun getExistingCachedAvatarPath(expectedOwner: String? = pairing): String =
+        verifiedPath.takeIf { expectedOwner != null && expectedOwner == pairing }.orEmpty()
 
-    fun getExistingCachedAvatarPath(): String =
-        cachedAvatarFile().takeIf { it.exists() && it.length() > 100L }?.absolutePath.orEmpty()
-
-    /**
-     * Resolves and caches the companion portrait from the paired gateway:
-     * 1. Explicit [rawAvatarUrl] (including `data:image/...;base64,...`, absolute URL, or relative `/avatar`)
-     * 2. `GET /persona` (`avatar_data_url` / `avatar_url`)
-     * 3. Gateway `/avatar` route (NEVER probes dead `/persona/avatar` or `/map/api/avatar/image` 404 paths!)
-     *
-     * Returns the absolute local cached file path when synced (or existing cached file / resolved URL fallback).
-     */
     suspend fun syncAndCacheAvatar(
         baseUrl: String,
         bearerToken: String?,
         rawAvatarUrl: String,
+        expectedOwner: String? = pairing,
     ): String = withContext(Dispatchers.IO) {
-        val owner = pairing
-        val cleanBase = baseUrl.trim().trimEnd('/')
-        val resolvedPrimary = resolveAvatarUrl(cleanBase, rawAvatarUrl)
-
-        // 1. Direct data:image/...;base64,... URI -> decode and cache immediately
-        if (resolvedPrimary.startsWith("data:image", ignoreCase = true)) {
-            decodeDataUrlBytes(resolvedPrimary)?.let { bytes ->
-                if (saveBytesAtomically(bytes, owner)) {
-                    return@withContext cachedAvatarFile().absolutePath
-                }
+        val owner = expectedOwner?.takeIf { it == pairing } ?: return@withContext ""
+        val base = baseUrl.trim().trimEnd('/')
+        if (base.isBlank() || bearerToken.isNullOrBlank()) return@withContext getExistingCachedAvatarPath(owner)
+        val raw = rawAvatarUrl.trim()
+        if (raw.isNotEmpty() && raw == verifiedPath) return@withContext getExistingCachedAvatarPath(owner)
+        val probe = Probe(owner, base, digest(raw.encodeToByteArray()))
+        synchronized(this@CompanionAvatarSyncer) {
+            if (owner != pairing) return@withContext ""
+            latest = probe
+        }
+        if (failure?.let { it.probe == probe && it.retryAt > android.os.SystemClock.elapsedRealtime() } == true) {
+            return@withContext getExistingCachedAvatarPath(owner)
+        }
+        downloads.execute(bypassCoalesceWindow = true, key = probe) {
+            if (latest != probe || pairing != owner) return@execute ""
+            val primary = raw.ifBlank { fetchPersonaAvatarHint(base, bearerToken).orEmpty() }
+            val resolved = resolveAvatarUrl(base, primary)
+            for (candidate in linkedSetOf(resolved, "$base/avatar")) {
+                currentCoroutineContext().ensureActive()
+                if (latest != probe || pairing != owner) break
+                val bytes = when {
+                    candidate.startsWith("data:image", true) -> decodeDataUrlBytes(candidate)
+                    sameOrigin(base, candidate) -> download(candidate, bearerToken)
+                    else -> null
+                } ?: continue
+                if (publish(bytes, probe)) return@execute verifiedPath
             }
-            return@withContext ""
+            if (latest == probe) failure = Miss(probe, android.os.SystemClock.elapsedRealtime() + MISS_TTL_MS)
+            getExistingCachedAvatarPath(owner)
         }
+        getExistingCachedAvatarPath(owner)
+    }
 
-        // 2. Build ordered candidate image URLs (primary + gateway probes)
-        val candidates = linkedSetOf<String>()
-        if (resolvedPrimary.startsWith("http://", ignoreCase = true) ||
-            resolvedPrimary.startsWith("https://", ignoreCase = true)
+    private fun sameOrigin(base: String, url: String): Boolean {
+        val origin = SafeWebViewOriginGuard.extractOrigin(base)
+        return SafeWebViewOriginGuard.isSameOrigin(origin, url)
+    }
+
+    private fun request(url: String, token: String, accept: String): Request = Request.Builder()
+        .url(url)
+        .header("Authorization", "Bearer $token")
+        .header("X-Companion-Mobile-Token", token)
+        .header("Accept", accept)
+        .build()
+
+    private fun fetchPersonaAvatarHint(base: String, token: String): String? = runCatching {
+        client.newCall(request("$base/persona", token, "application/json")).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val source = response.body?.source() ?: return@use null
+            if (source.request(MAX_BYTES * 2L + 1)) return@use null
+            extractPersonaAvatarField(json, source.readUtf8())
+        }
+    }.getOrNull()
+
+    private fun download(url: String, token: String): ByteArray? = runCatching {
+        client.newCall(request(url, token, "image/*")).execute().use { response ->
+            if (!response.isSuccessful || response.header("X-Avatar-Placeholder") == "1") return@use null
+            val body = response.body ?: return@use null
+            val type = body.contentType()?.type
+            if (type != null && type != "image" && body.contentType()?.subtype != "octet-stream") return@use null
+            if (body.contentLength() > MAX_BYTES || body.source().request(MAX_BYTES + 1L)) return@use null
+            body.source().readByteArray()
+        }
+    }.getOrNull()
+
+    private fun publish(bytes: ByteArray, probe: Probe): Boolean {
+        if (bytes.size !in 1..MAX_BYTES) return false
+        val version = digest(bytes)
+        if (probe.owner == pairing && verifiedPath.isNotBlank() &&
+            prefs.getString("version", null) == version && File(verifiedPath).isFile
         ) {
-            candidates += resolvedPrimary
+            failure = null
+            return true
         }
-
-        // Probe GET /persona for avatar_data_url or avatar_url if primary is blank
-        if (cleanBase.isNotBlank() && resolvedPrimary.isBlank()) {
-            val personaAvatar = fetchPersonaAvatarHint(cleanBase, bearerToken)
-            if (!personaAvatar.isNullOrBlank()) {
-                val resolvedPersona = resolveAvatarUrl(cleanBase, personaAvatar)
-                if (resolvedPersona.startsWith("data:image", ignoreCase = true)) {
-                    decodeDataUrlBytes(resolvedPersona)?.let { bytes ->
-                        if (saveBytesAtomically(bytes, owner)) {
-                            return@withContext cachedAvatarFile().absolutePath
-                        }
-                    }
-                    return@withContext ""
-                }
-                if (resolvedPersona.startsWith("http://", ignoreCase = true) ||
-                    resolvedPersona.startsWith("https://", ignoreCase = true)
+        val image = AppearanceImage.decode(bytes, 1024) ?: return false
+        val next = try {
+            if (minOf(image.width, image.height) < 8) return false
+            AppearanceImage.writeVerified(context.filesDir, VERSIONED_FILE, image)
+        } finally {
+            image.recycle()
+        }
+        var published = false
+        try {
+            synchronized(this) {
+                if (probe.owner != pairing || latest != probe) return false
+                val previous = storedFile(context)
+                val previousVersion = prefs.getString("version", null)
+                if (!prefs.edit().putString("owner", probe.owner).putString("name", next.name)
+                        .putString("version", version).commit()
                 ) {
-                    candidates += resolvedPersona
+                    // SharedPreferences updates memory before reporting a disk failure.
+                    prefs.edit().putString("name", previous?.name).putString("version", previousVersion).apply()
+                    return false
                 }
+                verifiedPath = next.absolutePath
+                published = true
+                failure = null
+                previous?.delete()
+                return true
             }
+        } finally {
+            if (!published) next.delete()
         }
-
-        val serverKey = cleanBase.lowercase()
-        if (cleanBase.isNotBlank() && avatarEndpoint404ByServer[serverKey] != true) {
-            candidates += "$cleanBase/avatar"
-        }
-
-        for (candidate in candidates) {
-            val outcome = downloadImageBytesWithStatus(candidate, cleanBase, bearerToken)
-            if (outcome.bytes != null && saveBytesAtomically(outcome.bytes, owner)) {
-                if (candidate == "$cleanBase/avatar") {
-                    avatarEndpoint404ByServer.remove(serverKey)
-                }
-                return@withContext cachedAvatarFile().absolutePath
-            }
-            if (candidate == "$cleanBase/avatar" && outcome.httpCode in setOf(404, 405)) {
-                avatarEndpoint404ByServer[serverKey] = true
-            }
-        }
-
-        // Fall back to existing disk cache if offline, else resolved URL
-        getExistingCachedAvatarPath().ifBlank { resolvedPrimary }
-    }
-
-    private fun fetchPersonaAvatarHint(baseUrl: String, bearerToken: String?): String? {
-        val reqBuilder = Request.Builder()
-            .url("$baseUrl/persona")
-            .header("Accept", "application/json")
-            .get()
-        if (!bearerToken.isNullOrBlank()) {
-            reqBuilder.header("Authorization", "Bearer ${bearerToken.trim()}")
-            reqBuilder.header("X-Companion-Mobile-Token", bearerToken.trim())
-        }
-        return runCatching {
-            quickClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string().orEmpty()
-                extractPersonaAvatarField(json, body)
-            }
-        }.getOrNull()
-    }
-
-    private data class AvatarDownloadOutcome(
-        val bytes: ByteArray? = null,
-        val httpCode: Int = 0,
-    )
-
-    private fun downloadImageBytesWithStatus(
-        url: String,
-        gatewayBaseUrl: String,
-        bearerToken: String?,
-    ): AvatarDownloadOutcome {
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
-            .get()
-        val gatewayOrigin = com.companion.space.ui.components.SafeWebViewOriginGuard.extractOrigin(gatewayBaseUrl)
-        if (!bearerToken.isNullOrBlank() &&
-            com.companion.space.ui.components.SafeWebViewOriginGuard.isSameOrigin(gatewayOrigin, url)
-        ) {
-            reqBuilder.header("Authorization", "Bearer ${bearerToken.trim()}")
-            reqBuilder.header("X-Companion-Mobile-Token", bearerToken.trim())
-        }
-        return runCatching {
-            quickClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use AvatarDownloadOutcome(bytes = null, httpCode = resp.code)
-                val ct = resp.header("Content-Type").orEmpty().lowercase()
-                if (ct.contains("text/html") || ct.contains("application/json")) {
-                    return@use AvatarDownloadOutcome(bytes = null, httpCode = resp.code)
-                }
-                val body = resp.body ?: return@use AvatarDownloadOutcome()
-                if (body.contentLength() > MAX_BYTES || body.source().request(MAX_BYTES + 1L)) {
-                    return@use AvatarDownloadOutcome()
-                }
-                val bytes = body.source().readByteArray()
-                if (bytes.size < 100) {
-                    return@use AvatarDownloadOutcome(bytes = null, httpCode = resp.code)
-                }
-                AvatarDownloadOutcome(bytes = bytes, httpCode = resp.code)
-            }
-        }.getOrDefault(AvatarDownloadOutcome())
-    }
-
-    @Synchronized
-    private fun saveBytesAtomically(bytes: ByteArray, owner: String?): Boolean {
-        if (pairing != owner || bytes.size !in 100..MAX_BYTES) return false
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-        if (options.outWidth !in 1..8192 || options.outHeight !in 1..8192) return false
-        val target = cachedAvatarFile()
-        val tmp = File(target.parentFile, "$SYNCED_AVATAR_FILENAME.tmp")
-        return runCatching {
-            tmp.writeBytes(bytes)
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            true
-        }.onFailure { tmp.delete() }.getOrDefault(false)
     }
 
     companion object {
-        private const val MAX_BYTES = com.companion.space.core.media.AppearanceImage.MAX_AVATAR_BYTES
-        const val SYNCED_AVATAR_FILENAME = "synced_companion_avatar.png"
+        private const val MAX_BYTES = AppearanceImage.MAX_AVATAR_BYTES
+        private const val MISS_TTL_MS = 45_000L
+        private const val LEGACY_FILE = "synced_companion_avatar.png"
+        private const val VERSIONED_FILE = "paired_avatar.png"
+        private const val PREFERENCES = "companion_avatar"
 
-        /**
-         * Resolves gateway-relative avatar paths (e.g. `"/avatar"`, `"persona/avatar"`),
-         * inline base64 `data:image/...;base64,...` URIs, or absolute `http(s)://...` URLs cleanly.
-         */
+        private fun digest(bytes: ByteArray): String =
+            Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+        private fun storedFile(context: Context): File? {
+            val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            val name = prefs.getString("name", null) ?: return null
+            if (!name.startsWith("paired_avatar_") || !name.endsWith(".png") || name != File(name).name) return null
+            return File(context.filesDir, name)
+        }
+
+        fun localPath(context: Context, owner: String?): String {
+            if (owner.isNullOrBlank()) return ""
+            val prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            if (prefs.getString("owner", null) != owner) return ""
+            return storedFile(context)?.takeIf { it.isFile && it.length() > 0L }?.absolutePath.orEmpty()
+        }
+
         fun resolveAvatarUrl(baseUrl: String, rawAvatarUrl: String): String {
             val clean = rawAvatarUrl.trim()
             if (clean.isEmpty()) return ""
@@ -250,17 +233,7 @@ class CompanionAvatarSyncer @Inject constructor(
         /**
          * Pure JVM-safe base64 decoder for `data:image/...;base64,...` URIs.
          */
-        fun decodeDataUrlBytes(dataUrl: String): ByteArray? {
-            val trimmed = dataUrl.trim()
-            if (trimmed.length > MAX_BYTES * 2 || !trimmed.startsWith("data:image", ignoreCase = true)) return null
-            val commaIdx = trimmed.indexOf(',')
-            if (commaIdx <= 0 || commaIdx >= trimmed.lastIndex) return null
-            val payload = trimmed.substring(commaIdx + 1).replace("\\s+".toRegex(), "")
-            if (payload.isEmpty() || payload.length > (MAX_BYTES + 2) / 3 * 4) return null
-            return runCatching { Base64.getDecoder().decode(payload) }
-                .getOrNull()
-                ?.takeIf { it.size in 1..MAX_BYTES }
-        }
+        fun decodeDataUrlBytes(dataUrl: String): ByteArray? = decodeAvatarDataUrl(dataUrl)
 
         fun extractPersonaAvatarField(json: Json, body: String): String? {
             val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null

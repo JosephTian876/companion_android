@@ -255,27 +255,16 @@ fun rememberAvatarSeedColor(
     avatarSource: String,
     enabled: Boolean = true,
 ): Color? {
-    val trimmed = avatarSource.trim()
-    val seed by produceState<Color?>(
-        initialValue = if (enabled && trimmed.isNotBlank()) avatarSeedMemoryCache[trimmed] else null,
-        key1 = trimmed,
-        key2 = enabled,
-    ) {
-        if (!enabled || trimmed.isBlank()) {
-            value = null
-            return@produceState
-        }
-        avatarSeedMemoryCache[trimmed]?.let { cached ->
-            value = cached
-            return@produceState
-        }
-        val extracted = AvatarDynamicThemeEngine.extractSeedFromAvatarSource(trimmed)?.seedColor
-        if (extracted != null) {
-            avatarSeedMemoryCache[trimmed] = extracted
-        }
-        value = extracted
+    val source = avatarSource.trim()
+    if (!enabled || source.isEmpty()) return null
+    val cacheKey = source.takeIf { it.startsWith("/") && it.length <= 512 }
+    val result by produceState<Pair<String, Color>?>(initialValue = null, key1 = source) {
+        val seed = cacheKey?.let { avatarSeedMemoryCache[it] }
+            ?: AvatarDynamicThemeEngine.extractSeedFromAvatarSource(source)?.seedColor
+        if (cacheKey != null && seed != null) avatarSeedMemoryCache[cacheKey] = seed
+        value = seed?.let { source to it }
     }
-    return seed
+    return result?.takeIf { it.first == source }?.second
 }
 
 @Composable

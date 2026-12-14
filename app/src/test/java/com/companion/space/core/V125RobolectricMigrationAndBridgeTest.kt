@@ -323,7 +323,6 @@ class V125RobolectricMigrationAndBridgeTest {
         val enabled = mutableMapOf<ComponentName, Boolean>()
         val iconManager = AppIconManager(
             context = context,
-            okHttpClient = OkHttpClient(),
             aliasBridge = object : LauncherAliasBridge {
                 override fun setEnabled(component: ComponentName, enabledFlag: Boolean) {
                     enabled[component] = enabledFlag

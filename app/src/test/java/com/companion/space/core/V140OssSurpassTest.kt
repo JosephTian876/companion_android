@@ -291,7 +291,6 @@ class V140OssSurpassTest {
         val enabledAliases = mutableMapOf<ComponentName, Boolean>()
         val iconManager = AppIconManager(
             context = context,
-            okHttpClient = OkHttpClient(),
             aliasBridge = object : LauncherAliasBridge {
                 override fun setEnabled(component: ComponentName, enabledFlag: Boolean) {
                     enabledAliases[component] = enabledFlag
