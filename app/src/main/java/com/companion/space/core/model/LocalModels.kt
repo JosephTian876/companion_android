@@ -138,6 +138,8 @@ data class LocalBookRecord(
     val totalParagraphs: Int = 0,
     val localPath: String = "",
     val syncedToServer: Boolean = false,
+    val syncPairing: String = "",
+    val serverBookId: String = "",
     val updatedAtMs: Long = System.currentTimeMillis(),
 )
 

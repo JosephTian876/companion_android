@@ -783,7 +783,7 @@ class ParityV12CapabilitiesTest {
         override suspend fun getById(id: Long): LocalBookEntity? = null
         override suspend fun upsert(entity: LocalBookEntity): Long = 1L
         override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
-        override suspend fun markSynced(bookId: Long, updatedAtMs: Long) = Unit
+        override suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String) = 1
     }
 
     private object StubGameStatsDao : GameStatsDao {
@@ -808,12 +808,12 @@ class ParityV12CapabilitiesTest {
             resumeToken: String,
             fileName: String,
             bytes: ByteArray,
-        ) = GatewayResult.Success(true)
+        ) = GatewayResult.Success("test-book")
         override suspend fun importBookToTogetherRoom(
             roomUrl: String,
             fileName: String,
             bytes: ByteArray,
-        ) = GatewayResult.Success(true)
+        ) = GatewayResult.Success("test-book")
     }
 
     private object StubCompanionRepository : CompanionRepository {

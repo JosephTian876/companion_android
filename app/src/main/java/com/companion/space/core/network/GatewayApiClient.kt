@@ -1657,7 +1657,7 @@ class GatewayApiClient(
         resumeToken: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> = withContext(ioDispatcher) {
+    ): GatewayResult<String> = withContext(ioDispatcher) {
         try {
             val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
             val url = "$cleanBase/api/novels/import"
@@ -1688,7 +1688,7 @@ class GatewayApiClient(
             }
 
             val raw = suspendCancellableCoroutine<RawResponse> { cont ->
-                val call = longRequestClient.newCall(requestBuilder.build())
+                val call = longRequestClient.newBuilder().followRedirects(false).build().newCall(requestBuilder.build())
                 cont.invokeOnCancellation {
                     runCatching { call.cancel() }
                 }
@@ -1715,8 +1715,18 @@ class GatewayApiClient(
                     },
                 )
             }
-            raw.decodeOkBoolean()
-        } catch (t: Throwable) {
+            if (raw is RawResponse.Failure) return@withContext raw.toError()
+            raw as RawResponse.Http
+            val root = raw.parseJsonObjectOrError() ?: return@withContext raw.toHttpError("书架未返回有效回执")
+            if (!raw.isEnvelopeOk(root)) return@withContext raw.toEnvelopeError(root)
+            val data = root["data"] as? JsonObject ?: root
+            val book = data["book"] as? JsonObject ?: data
+            val id = book.stringField("id") ?: book.stringField("book_id")
+            if (id == null) GatewayResult.Error("小屋未确认书号，请先核对书架", uncertain = true)
+            else GatewayResult.Success(id)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             GatewayResult.Error(message = NetworkErrorFormatter.toUserMessage(t, baseUrl))
         }
     }

@@ -27,11 +27,14 @@ data class ServerNovelChapterData(
     val paragraphs: List<String>,
     val chapters: List<ServerNovelTocItem>,
     val paragraphIndex: Int = 0,
+    val navigationSequence: Int? = null,
 )
 
 data class ServerNovelProgressState(
     val chapterIndex: Int,
     val paragraphIndex: Int,
+    val bookId: String = "",
+    val progressSequence: Int? = null,
 )
 
 /**
@@ -117,6 +120,8 @@ object NovelProtocolParser {
             paragraphs = paragraphs,
             chapters = toc,
             paragraphIndex = paraIdx.coerceAtLeast(0),
+            navigationSequence = stateObj?.intVal("navigation_sequence")
+                ?: dataObj.intVal("navigation_sequence") ?: payload.intVal("navigation_sequence"),
         )
     }
 
@@ -128,6 +133,8 @@ object NovelProtocolParser {
         return ServerNovelProgressState(
             chapterIndex = cIdx.coerceAtLeast(0),
             paragraphIndex = pIdx.coerceAtLeast(0),
+            bookId = stateObj.str("book_id") ?: dataObj.str("book_id").orEmpty(),
+            progressSequence = stateObj.intVal("progress_sequence") ?: dataObj.intVal("progress_sequence"),
         )
     }
 

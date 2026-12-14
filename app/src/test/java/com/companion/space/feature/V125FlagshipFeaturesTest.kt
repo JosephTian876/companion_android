@@ -515,8 +515,8 @@ private class V125FakeTogetherRepo : TogetherRepository {
     override suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) = Unit
     override suspend fun saveImportedBook(book: LocalBookRecord): Long = 1L
     override suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int) = Unit
-    override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
-    override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
+    override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
+    override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
 }
 
 private class V125NoOpHaptics : HapticFeedbackEngine {

@@ -131,7 +131,12 @@ class TogetherRepositoryImpl(
         watchResumeDao.observeLatest().map { it?.toDomain() }
 
     override val localBooks: Flow<List<LocalBookRecord>> =
-        localBookDao.observeAll().map { list -> list.map { it.toDomain() } }
+        kotlinx.coroutines.flow.combine(localBookDao.observeAll(), authRepository.authState) { list, auth ->
+            list.map { entity ->
+                val confirmed = auth.hasSession && entity.serverBookId.isNotBlank() && auth.pairingId == entity.syncPairing
+                entity.toDomain().copy(syncedToServer = confirmed)
+            }
+        }
 
     override val gameStats: Flow<List<GameStatsRecord>> =
         gameStatsDao.observeAll().map { list -> list.map { it.toDomain() } }
@@ -333,10 +338,12 @@ class TogetherRepositoryImpl(
         resumeToken: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> {
+    ): GatewayResult<String> {
+        val owner = authRepository.authState.value
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
         return withAutoAuthRetry(baseUrl) { activeBase, token ->
+            if (authRepository.authState.value.pairingId != owner.pairingId) return@withAutoAuthRetry GatewayResult.Error("已更换小屋")
             apiClient.importNovelToTogether(
                 baseUrl = activeBase,
                 sessionToken = token,
@@ -352,7 +359,7 @@ class TogetherRepositoryImpl(
         roomUrl: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> {
+    ): GatewayResult<String> {
         val owner = authRepository.authState.value.pairingId
         val handshake = togetherSocketClient.openAndAwaitReady(
             roomUrl = roomUrl,
@@ -363,7 +370,7 @@ class TogetherRepositoryImpl(
             return GatewayResult.Error(err.message ?: "共读房间握手失败，无法获取上传凭证")
         }
         return try {
-            if (owner != authRepository.authState.value.pairingId || ready.memberRole != "owner") {
+            if (owner != authRepository.authState.value.pairingId || ready.memberRole != "owner" || !togetherSocketClient.onPairedGateway) {
                 return GatewayResult.Error("请在自己的共读房间里选择上传")
             }
             uploadBookToTogether(
@@ -375,6 +382,11 @@ class TogetherRepositoryImpl(
         } finally {
             togetherSocketClient.disconnect()
         }
+    }
+
+    override suspend fun markBookSynced(book: LocalBookRecord, pairing: String, remoteId: String): Boolean {
+        if (pairing.isBlank() || remoteId.isBlank() || authRepository.authState.value.pairingId != pairing) return false
+        return localBookDao.markSynced(book.id, book.localPath, pairing, remoteId) == 1
     }
 
     private fun handleRequestIdLifecycle(

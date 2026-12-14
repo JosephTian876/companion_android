@@ -24,7 +24,7 @@ import com.companion.space.core.location.CoordinateSystemDetector
         GeofenceEventEntity::class,
         PendingTravelEventEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class CompanionDatabase : RoomDatabase() {
@@ -162,6 +162,13 @@ abstract class CompanionDatabase : RoomDatabase() {
                 db.execSQL("UPDATE diary_entries SET sync_moment_id = '', delivery = 'paused' WHERE sync_moment_id = 'pending'")
                 db.execSQL("ALTER TABLE pending_travel_events ADD COLUMN pairing_id TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE pending_travel_events ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_books ADD COLUMN sync_pairing TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE local_books ADD COLUMN server_book_id TEXT NOT NULL DEFAULT ''")
             }
         }
     }

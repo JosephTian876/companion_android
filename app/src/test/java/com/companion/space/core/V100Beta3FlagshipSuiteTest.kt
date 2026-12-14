@@ -968,7 +968,7 @@ class V100Beta3FlagshipSuiteTest {
                 override suspend fun getById(id: Long): LocalBookEntity? = null
                 override suspend fun upsert(entity: LocalBookEntity): Long = throw IllegalStateException("Injected failure")
                 override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
-                override suspend fun markSynced(bookId: Long, updatedAtMs: Long) = Unit
+                override suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String) = 1
             }
             val rollbackManager = TimeCapsuleBackupManager(
                 diaryEntryDao = dstDb.diaryEntryDao(),

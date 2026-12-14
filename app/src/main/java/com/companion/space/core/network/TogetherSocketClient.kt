@@ -57,6 +57,8 @@ data class WatchMediaStatePayload(
     val playbackRate: Float = 1.0f,
 )
 
+data class ReaderPosition(val bookId: String, val chapter: Int, val paragraph: Int)
+
 sealed interface TogetherSocketFrame {
     data class Ready(
         val resumeToken: String,
@@ -191,6 +193,7 @@ class TogetherSocketClient @Inject constructor(
     @Volatile private var opening: CompletableDeferred<TogetherSocketFrame.Ready>? = null
     @Volatile private var currentMember: TogetherSocketFrame.Ready? = null
     val isOwner: Boolean get() = currentMember?.memberRole == "owner"
+    val onPairedGateway: Boolean get() = room?.gatewayOrigin != null && activeSocket() != null
 
     private fun currentPairing() = auth?.authState?.value?.takeIf { it.hasSession }?.pairingId
 
@@ -415,6 +418,7 @@ class TogetherSocketClient @Inject constructor(
         frameJpegBytes: ByteArray? = null,
         source: String? = "android_native",
         utteranceId: String = UUID.randomUUID().toString(),
+        readerPosition: ReaderPosition? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val socket = activeSocket() ?: return@withContext false
         val trimmed = text.trim()
@@ -425,6 +429,7 @@ class TogetherSocketClient @Inject constructor(
                 selectedText = selectedText,
                 mediaState = mediaState.takeIf { isOwner },
                 utteranceId = utteranceId,
+                readerPosition = readerPosition,
                 frameJpegBytes = frameJpegBytes,
                 source = source,
             )
@@ -650,6 +655,17 @@ class TogetherSocketClient @Inject constructor(
             return
         }
 
+        fun transcript(text: String, fromCompanion: Boolean, isDelta: Boolean = false) =
+            TogetherSocketFrame.Transcript(
+                text = text,
+                fromCompanion = fromCompanion,
+                isDelta = isDelta,
+                memberId = dataObj.stringField("member_id").orEmpty(),
+                speakerLabel = dataObj.stringField("speaker_label").orEmpty(),
+                utteranceId = dataObj.stringField("utterance_id") ?: root.stringField("utterance_id").orEmpty(),
+                replayed = (dataObj["replayed"] ?: root["replayed"])?.jsonPrimitive?.booleanOrNull == true,
+            )
+
         when (type) {
             "ready" -> {
                 val resume = root.stringField("resume_token").orEmpty()
@@ -783,7 +799,7 @@ class TogetherSocketClient @Inject constructor(
                     )
                 )
                 if (!cleanDisplay.isNullOrBlank()) {
-                    _frames.emit(TogetherSocketFrame.Transcript(text = cleanDisplay, fromCompanion = true))
+                    _frames.emit(transcript(text = cleanDisplay, fromCompanion = true))
                     _frames.emit(TogetherSocketFrame.CompanionComment(cleanDisplay))
                 }
             }
@@ -809,7 +825,7 @@ class TogetherSocketClient @Inject constructor(
                             language = language,
                         )
                     )
-                    _frames.emit(TogetherSocketFrame.Transcript(text = effective, fromCompanion = true))
+                    _frames.emit(transcript(text = effective, fromCompanion = true))
                     _frames.emit(TogetherSocketFrame.CompanionComment(effective))
                 }
             }
@@ -841,22 +857,13 @@ class TogetherSocketClient @Inject constructor(
                 val text = dataObj.stringField("text") ?: dataObj.stringField("transcript") ?: return
                 val clean = TogetherTextSanitizer.cleanForDisplay(text)
                 if (clean.isNotBlank()) {
-                    _frames.emit(
-                        TogetherSocketFrame.Transcript(
-                            text = clean,
-                            fromCompanion = false,
-                            memberId = dataObj.stringField("member_id").orEmpty(),
-                            speakerLabel = dataObj.stringField("speaker_label").orEmpty(),
-                            utteranceId = dataObj.stringField("utterance_id").orEmpty(),
-                            replayed = dataObj["replayed"]?.jsonPrimitive?.booleanOrNull == true,
-                        )
-                    )
+                    _frames.emit(transcript(clean, fromCompanion = false))
                 }
             }
 
             "bot_delta" -> {
                 val text = dataObj.stringField("text") ?: return
-                _frames.emit(TogetherSocketFrame.Transcript(text = text, fromCompanion = true, isDelta = true))
+                _frames.emit(transcript(text = text, fromCompanion = true, isDelta = true))
             }
 
             "bot_text", "reply", "companion_reply", "assistant_text", "chat" -> {
@@ -868,7 +875,7 @@ class TogetherSocketClient @Inject constructor(
                 if (clean.isBlank()) return
                 val role = dataObj.stringField("role").orEmpty()
                 val fromCompanion = if (type == "chat") role != "user" else true
-                _frames.emit(TogetherSocketFrame.Transcript(text = clean, fromCompanion = fromCompanion))
+                _frames.emit(transcript(text = clean, fromCompanion = fromCompanion))
                 if (fromCompanion) {
                     _frames.emit(TogetherSocketFrame.CompanionComment(clean))
                 }
@@ -1079,6 +1086,7 @@ class TogetherSocketClient @Inject constructor(
         frameJpegBytes: ByteArray? = null,
         source: String? = "android_native",
         utteranceId: String = UUID.randomUUID().toString(),
+        readerPosition: ReaderPosition? = null,
         localTime: String = OffsetDateTime.now().toString(),
         timezone: String = ZoneId.systemDefault().id,
     ): String {
@@ -1088,6 +1096,11 @@ class TogetherSocketClient @Inject constructor(
         return buildJsonObject {
             put("type", "user_text")
             put("utterance_id", utteranceId)
+            if (readerPosition != null) {
+                put("book_id", readerPosition.bookId)
+                put("chapter_index", readerPosition.chapter)
+                put("paragraph_index", readerPosition.paragraph)
+            }
             put("text", text)
             if (!source.isNullOrBlank()) {
                 put("source", source)

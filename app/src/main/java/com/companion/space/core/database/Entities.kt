@@ -316,6 +316,8 @@ data class LocalBookEntity(
     @ColumnInfo(name = "total_paragraphs") val totalParagraphs: Int = 0,
     @ColumnInfo(name = "local_path") val localPath: String = "",
     @ColumnInfo(name = "synced_to_server") val syncedToServer: Boolean = false,
+    @ColumnInfo(name = "sync_pairing", defaultValue = "''") val syncPairing: String = "",
+    @ColumnInfo(name = "server_book_id", defaultValue = "''") val serverBookId: String = "",
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
     fun toDomain(): LocalBookRecord = LocalBookRecord(
@@ -328,6 +330,8 @@ data class LocalBookEntity(
         totalParagraphs = totalParagraphs,
         localPath = localPath,
         syncedToServer = syncedToServer,
+        syncPairing = syncPairing,
+        serverBookId = serverBookId,
         updatedAtMs = updatedAtMs,
     )
 
@@ -342,6 +346,8 @@ data class LocalBookEntity(
             totalParagraphs = model.totalParagraphs,
             localPath = model.localPath,
             syncedToServer = model.syncedToServer,
+            syncPairing = model.syncPairing,
+            serverBookId = model.serverBookId,
             updatedAtMs = model.updatedAtMs,
         )
     }

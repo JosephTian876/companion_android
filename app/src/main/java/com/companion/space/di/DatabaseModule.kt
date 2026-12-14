@@ -39,6 +39,7 @@ object DatabaseModule {
             CompanionDatabase.MIGRATION_3_4,
             CompanionDatabase.MIGRATION_4_5,
             CompanionDatabase.MIGRATION_5_6,
+            CompanionDatabase.MIGRATION_6_7,
         )
         .build()
 

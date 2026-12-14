@@ -238,8 +238,11 @@ interface LocalBookDao {
         updatedAtMs: Long,
     )
 
-    @Query("UPDATE local_books SET synced_to_server = 1, updated_at_ms = :updatedAtMs WHERE id = :bookId")
-    suspend fun markSynced(bookId: Long, updatedAtMs: Long)
+    @Query(
+        "UPDATE local_books SET synced_to_server = 1, sync_pairing = :pairing, server_book_id = :remoteId " +
+            "WHERE id = :bookId AND local_path = :path",
+    )
+    suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String): Int
 }
 
 @Dao

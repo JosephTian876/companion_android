@@ -518,10 +518,10 @@ class Wave2BFlagshipIdeasTest {
         override suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) = Unit
         override suspend fun saveImportedBook(book: LocalBookRecord): Long = 1L
         override suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int) = Unit
-        override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray): GatewayResult<Boolean> =
-            GatewayResult.Success(true)
-        override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray): GatewayResult<Boolean> =
-            GatewayResult.Success(true)
+        override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray): GatewayResult<String> =
+            GatewayResult.Success("test-book")
+        override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray): GatewayResult<String> =
+            GatewayResult.Success("test-book")
     }
 
     private class FakeLocalJournalRepoForWave2B : LocalJournalRepository {
@@ -620,7 +620,7 @@ class Wave2BFlagshipIdeasTest {
             return id
         }
         override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
-        override suspend fun markSynced(bookId: Long, updatedAtMs: Long) = Unit
+        override suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String) = 1
     }
 
     private class InMemorySavedPlaceDao(

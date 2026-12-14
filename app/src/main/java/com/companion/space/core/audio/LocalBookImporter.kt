@@ -10,6 +10,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
@@ -35,7 +37,7 @@ class LocalBookImporter @Inject constructor(
     override suspend fun importFromUri(uri: Uri): Result<ImportedBookContent> = withContext(Dispatchers.IO) {
         runCatching {
             val rawBytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                stream.readBytes()
+                stream.readBounded(MAX_RAW_BOOK_BYTES)
             } ?: throw IllegalStateException("无法读取所选电子书文件")
 
             require(rawBytes.isNotEmpty()) { "电子书文件为空" }
@@ -45,33 +47,37 @@ class LocalBookImporter @Inject constructor(
             val mimeType = context.contentResolver.getType(uri)
                 ?: guessMimeType(displayName)
 
-            val parsed = parseBookBytes(displayName, mimeType, rawBytes)
-            // Persist a private local copy under filesDir/books/ for instant reload
-            persistBookCopy(displayName, rawBytes)
-            parsed
+            parseBookBytes(displayName, mimeType, rawBytes)
         }
     }
 
     override suspend fun loadSavedBook(localPath: String): Result<ImportedBookContent> = withContext(Dispatchers.IO) {
+        val name = File(localPath).name
+        readOriginal(localPath).mapCatching { parseBookBytes(name, guessMimeType(name), it) }
+    }
+
+    override suspend fun readOriginal(localPath: String): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
-            val direct = File(localPath)
-            val file = when {
-                direct.exists() && direct.isFile -> direct
-                else -> File(File(context.filesDir, BOOKS_SUBDIR), sanitizeFileName(File(localPath).name))
+            val file = File(localPath).canonicalFile
+            require(file.isFile && file.toPath().startsWith(context.filesDir.canonicalFile.toPath())) {
+                "本机书源已移动或不可读取"
             }
-            require(file.exists() && file.isFile) { "本地电子书文件不存在：$localPath" }
-            val rawBytes = file.readBytes()
-            val mimeType = guessMimeType(file.name)
-            parseBookBytes(file.name, mimeType, rawBytes)
+            file.inputStream().use { it.readBounded(MAX_RAW_BOOK_BYTES) }
         }
     }
 
-    fun persistBookCopy(fileName: String, rawBytes: ByteArray): File {
-        val booksDir = File(context.filesDir, BOOKS_SUBDIR).apply { mkdirs() }
-        val safeName = sanitizeFileName(fileName)
-        val outFile = File(booksDir, safeName)
-        outFile.writeBytes(rawBytes)
-        return outFile
+    private fun InputStream.readBounded(limit: Int): ByteArray {
+        val out = ByteArrayOutputStream(minOf(limit, DEFAULT_BUFFER_SIZE))
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var count = 0
+        while (true) {
+            val n = read(buffer)
+            if (n < 0) break
+            count += n
+            require(count <= limit) { "文档内容超出读取上限" }
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
     }
 
     internal fun parseBookBytes(
@@ -83,10 +89,19 @@ class LocalBookImporter @Inject constructor(
             mimeType.contains("epub", ignoreCase = true) ||
             isZipMagic(rawBytes)
 
+        require(rawBytes.size in 1..MAX_RAW_BOOK_BYTES) { "请使用不超过 30 MB 的文本或 EPUB 文件" }
         val fallbackTitle = fileName.substringBeforeLast('.').ifBlank { "未命名书目" }
         return if (isEpub) {
+            require(isZipMagic(rawBytes)) { "这不是有效的 EPUB 文件" }
             parseEpub(fallbackTitle, fileName, rawBytes)
         } else {
+            val type = mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
+            require(type == "text/plain" || type == "application/octet-stream" || type.isBlank()) {
+                "请选择纯文本或 EPUB 电子书"
+            }
+            require(!(rawBytes.size >= 5 && String(rawBytes, 0, 5, StandardCharsets.US_ASCII) == "%PDF-")) {
+                "暂不支持 PDF，请选择纯文本或 EPUB 电子书"
+            }
             parseTxt(fallbackTitle, fileName, rawBytes)
         }
     }
@@ -100,7 +115,10 @@ class LocalBookImporter @Inject constructor(
             .replace("\r\n", "\n")
             .replace('\r', '\n')
 
-        val lines = decoded.split('\n')
+        require(decoded.isNotBlank() && decoded.none {
+            it == '\uFFFD' || (it.isISOControl() && !it.isWhitespace())
+        }) { "未能识别有效的文本正文，请检查文件格式或编码" }
+        val lines = decoded.lineSequence()
         val chapters = mutableListOf<BookChapter>()
         var currentTitle = "正文"
         val currentParagraphs = mutableListOf<String>()
@@ -128,7 +146,7 @@ class LocalBookImporter @Inject constructor(
                 BookChapter("第 ${idx + 1} 节", chunk)
             }
         } else if (chapters.isEmpty()) {
-            listOf(BookChapter("正文", listOf("（该文档暂无可显示的文字内容）")))
+            throw IllegalArgumentException("文档中没有可阅读的正文")
         } else {
             chapters
         }
@@ -148,18 +166,26 @@ class LocalBookImporter @Inject constructor(
         rawBytes: ByteArray,
     ): ImportedBookContent {
         val entries = LinkedHashMap<String, ByteArray>()
-        var totalUncompressed = 0L
-
+        var remaining = MAX_UNCOMPRESSED_EPUB_BYTES.toInt()
+        var count = 0
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         ZipInputStream(ByteArrayInputStream(rawBytes)).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
+                require(++count <= 4096) { "电子书章节与资源数量超出上限" }
                 val name = entry.name.replace('\\', '/').trimStart('/')
-                if (!entry.isDirectory && !name.contains("..")) {
-                    val data = zis.readBytes()
-                    totalUncompressed += data.size
-                    if (totalUncompressed <= MAX_UNCOMPRESSED_EPUB_BYTES) {
-                        entries[name] = data
-                    }
+                val text = !entry.isDirectory && name.substringAfterLast('.').lowercase(Locale.ROOT) in TEXT_EXTENSIONS
+                val output = if (text) ByteArrayOutputStream() else null
+                while (true) {
+                    val n = zis.read(buffer)
+                    if (n == -1) break
+                    remaining -= n
+                    require(remaining >= 0) { "电子书解压内容超过 40 MB" }
+                    output?.write(buffer, 0, n)
+                }
+                if (output != null) {
+                    require(name !in entries && ".." !in name.split('/')) { "电子书目录中有重复或无效的路径" }
+                    entries[name] = output.toByteArray()
                 }
                 zis.closeEntry()
             }
@@ -172,6 +198,7 @@ class LocalBookImporter @Inject constructor(
         val opfDir = opfPath?.substringBeforeLast('/', "")?.let { if (it.isEmpty()) "" else "$it/" }.orEmpty()
         val opfXml = opfPath?.let { entries[it]?.toString(StandardCharsets.UTF_8) }.orEmpty()
 
+        require(opfXml.isNotBlank()) { "缺少 EPUB 书籍目录" }
         val extractedTitle = DC_TITLE_REGEX.find(opfXml)?.groupValues?.getOrNull(1)
             ?.let { decodeHtmlEntities(it).trim() }
             ?.takeIf { it.isNotBlank() }
@@ -197,17 +224,13 @@ class LocalBookImporter @Inject constructor(
             }
         }
 
-        val safeChapters = if (chapters.isEmpty()) {
-            listOf(BookChapter("正文", listOf("（未能从该 EPUB 中解析出正文段落）")))
-        } else {
-            chapters
-        }
+        require(chapters.isNotEmpty()) { "没有找到可阅读的 EPUB 正文" }
 
         return ImportedBookContent(
             title = extractedTitle,
             fileName = fileName,
             mimeType = "application/epub+zip",
-            chapters = safeChapters,
+            chapters = chapters,
             rawBytes = rawBytes,
         )
     }
@@ -217,27 +240,21 @@ class LocalBookImporter @Inject constructor(
         opfDir: String,
         entries: Map<String, ByteArray>,
     ): List<String> {
-        if (opfXml.isBlank()) {
-            return entries.keys
-                .filter { it.endsWith(".xhtml", true) || it.endsWith(".html", true) || it.endsWith(".htm", true) }
-                .sorted()
-        }
-
         val manifestById = HashMap<String, String>()
         MANIFEST_ITEM_REGEX.findAll(opfXml).forEach { match ->
             val tag = match.value
             val id = ATTR_ID_REGEX.find(tag)?.groupValues?.getOrNull(1) ?: return@forEach
             val href = ATTR_HREF_REGEX.find(tag)?.groupValues?.getOrNull(1) ?: return@forEach
-            manifestById[id] = (opfDir + href).replace("//", "/")
+            val path = java.net.URI("/$opfDir").resolve(href.substringBefore('#')).normalize().path
+            if (!path.isNullOrBlank()) manifestById[id] = path.trimStart('/')
         }
 
         val spinePaths = mutableListOf<String>()
         SPINE_ITEMREF_REGEX.findAll(opfXml).forEach { match ->
             val idref = match.groupValues.getOrNull(1) ?: return@forEach
-            val resolved = manifestById[idref] ?: return@forEach
-            if (entries.containsKey(resolved)) {
-                spinePaths += resolved
-            }
+            val resolved = manifestById[idref]
+            require(resolved != null && resolved in entries) { "EPUB 目录中的章节文件缺失" }
+            spinePaths += resolved
         }
 
         if (spinePaths.isNotEmpty()) return spinePaths
@@ -332,11 +349,9 @@ class LocalBookImporter @Inject constructor(
     private fun isZipMagic(bytes: ByteArray): Boolean =
         bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
 
-    private fun sanitizeFileName(raw: String): String =
-        raw.replace(Regex("""[\\/:*?"<>|]"""), "_").take(100).ifBlank { "book_${System.currentTimeMillis()}.txt" }
-
     companion object {
         const val BOOKS_SUBDIR = "books"
+        private val TEXT_EXTENSIONS = setOf("xml", "opf", "xhtml", "html", "htm")
         private const val MAX_RAW_BOOK_BYTES = 30 * 1024 * 1024
         private const val MAX_UNCOMPRESSED_EPUB_BYTES = 40L * 1024L * 1024L
 

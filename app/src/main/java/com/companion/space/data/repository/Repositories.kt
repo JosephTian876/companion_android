@@ -267,8 +267,9 @@ interface TogetherRepository {
     suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) // win | loss | draw
     suspend fun saveImportedBook(book: LocalBookRecord): Long
     suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int)
-    suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray): GatewayResult<Boolean>
-    suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray): GatewayResult<Boolean>
+    suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray): GatewayResult<String>
+    suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray): GatewayResult<String>
+    suspend fun markBookSynced(book: LocalBookRecord, pairing: String, remoteId: String): Boolean = false
 }
 
 interface LocalJournalRepository {

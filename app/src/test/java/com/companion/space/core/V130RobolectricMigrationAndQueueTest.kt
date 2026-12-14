@@ -69,6 +69,37 @@ class V130RobolectricMigrationAndQueueTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun bookContentAndPairingAreIndependentOfTheReadersLatestProgress() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val importer = com.companion.space.core.audio.LocalBookImporter(context)
+        for (bytes in listOf(" ".toByteArray(), byteArrayOf(0, 1, 2), "%PDF-1.7".toByteArray(), byteArrayOf(80, 75, 0, 1))) {
+            assertTrue(runCatching { importer.parseBookBytes("sample", "application/octet-stream", bytes) }.isFailure)
+        }
+        val text = "昨日微雨。\n窗台的花开了。"
+        val valid = importer.parseBookBytes("示例.txt", "", text.toByteArray(java.nio.charset.Charset.forName("GB18030")))
+        assertEquals(text.lines(), valid.chapters.single().paragraphs)
+        val db = Room.inMemoryDatabaseBuilder(context, CompanionDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val books = db.localBookDao()
+            val id = books.upsert(com.companion.space.core.database.LocalBookEntity(
+                title = "示例", fileName = "sample.txt", mimeType = "text/plain", localPath = "book-a",
+            ))
+            books.updateProgress(id, "第二章", 17, 900L)
+            assertEquals(0, books.markSynced(id, "wrong-book", "pair-a", "remote-a"))
+            assertEquals(1, books.markSynced(id, "book-a", "pair-a", "remote-a"))
+            val current = requireNotNull(books.getById(id))
+            assertEquals("remote-a", current.serverBookId)
+            assertEquals("pair-a", current.syncPairing)
+            assertEquals("第二章", current.chapterTitle)
+            assertEquals(17, current.paragraphIndex)
+            assertEquals(900L, current.updatedAtMs)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun migration3To4_preservesAllExistingV3TablesAndCreatesPendingTravelEventsQueue() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "test_migration_v3_to_v4_${System.currentTimeMillis()}.db"
@@ -221,6 +252,7 @@ class V130RobolectricMigrationAndQueueTest {
                 CompanionDatabase.MIGRATION_3_4,
                 CompanionDatabase.MIGRATION_4_5,
                 CompanionDatabase.MIGRATION_5_6,
+                CompanionDatabase.MIGRATION_6_7,
             )
             .allowMainThreadQueries()
             .build()

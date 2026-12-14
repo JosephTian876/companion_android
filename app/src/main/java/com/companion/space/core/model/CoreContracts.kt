@@ -228,6 +228,7 @@ data class BookChapter(
 interface BookFileImporter {
     suspend fun importFromUri(uri: Uri): Result<ImportedBookContent>
     suspend fun loadSavedBook(localPath: String): Result<ImportedBookContent>
+    suspend fun readOriginal(localPath: String): Result<ByteArray> = loadSavedBook(localPath).map { it.rawBytes }
 }
 
 interface LiveUpdatesController {

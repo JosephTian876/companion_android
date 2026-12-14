@@ -305,13 +305,13 @@ private class FakeTogetherRepository(
         resumeToken: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> = GatewayResult.Success(true)
+    ): GatewayResult<String> = GatewayResult.Success("test-book")
 
     override suspend fun importBookToTogetherRoom(
         roomUrl: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> = GatewayResult.Success(true)
+    ): GatewayResult<String> = GatewayResult.Success("test-book")
 }
 
 private class RecordingHapticEngine : HapticFeedbackEngine {

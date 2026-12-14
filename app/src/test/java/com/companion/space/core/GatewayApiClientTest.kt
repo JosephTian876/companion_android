@@ -669,7 +669,7 @@ class GatewayApiClientTest {
             MockResponse()
                 .setResponseCode(200)
                 .setHeadersDelay(350L, TimeUnit.MILLISECONDS)
-                .setBody("""{"ok": true}"""),
+                .setBody("""{"ok":true,"book":{"id":"book-123"}}"""),
         )
 
         val payload = "第一章 清晨窗边的微风。".toByteArray(Charsets.UTF_8)
@@ -682,7 +682,7 @@ class GatewayApiClientTest {
             bytes = payload,
         )
         assertTrue("Expected Success on delayed novel import, got $importRes", importRes is GatewayResult.Success)
-        assertTrue((importRes as GatewayResult.Success).data)
+        assertEquals("book-123", (importRes as GatewayResult.Success).data)
         assertEquals(90_000, observedTimeouts["/api/novels/import"])
 
         val recorded = server.takeRequest()
