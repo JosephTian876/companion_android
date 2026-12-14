@@ -33,6 +33,8 @@ import com.companion.space.feature.map.VirtualWorldMapMath
 import com.companion.space.feature.map.resolveDualCityHeaderState
 import com.companion.space.feature.together.WatchTogetherViewModel
 import com.companion.space.feature.together.WorkRoomWebEnhancer
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -355,6 +357,9 @@ class V123UiSyncAndTilesTest {
                 override fun isPromotedNotificationSupported(): Boolean = false
             },
         )
+        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
         advanceUntilIdle()
 
         // Default OFF: even when controller emits speaking event, ViewModel keeps full volume 1.0f & never ducks
@@ -373,13 +378,37 @@ class V123UiSyncAndTilesTest {
         )
         duckController.emitEvent(WatchSyncEvent(companionAudioSpeaking = true))
         advanceUntilIdle()
-        assertEquals(1, duckController.duckTrueCount)
+        assertEquals(0, duckController.duckTrueCount)
+        duckController.currentDuckVolume.value = 0.35f
+        advanceUntilIdle()
+        assertEquals(0.35f, vm.uiState.value.currentDuckVolume, 1e-3f)
 
         // Toggle back OFF: immediately unducks
         vm.setAutoDuckAudioEnabled(false)
         advanceUntilIdle()
         assertFalse(settingsRepo.currentSettings().watchTogetherAutoDuckAudio)
-        assertTrue(duckController.duckFalseCount >= 1)
+        assertEquals(0, duckController.duckFalseCount)
+        assertEquals(1f, vm.uiState.value.currentDuckVolume, 1e-3f)
+
+        vm.initialize(roomUrl = null, initialMediaUrl = null)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.mediaUrl.isBlank())
+        vm.selectMedia("file:///picked.mp4", "合成样片")
+        advanceUntilIdle()
+        val selected = vm.uiState.value.mediaUrl
+        assertEquals("file:///picked.mp4", selected)
+        duckController.emitEvent(WatchSyncEvent(mediaUrl = "file:///older.mp4", requestId = "stale", qualityLabel = "old"))
+        advanceUntilIdle()
+        assertEquals(selected, vm.uiState.value.mediaUrl)
+        duckController.emitEvent(WatchSyncEvent(mediaUrl = selected, qualityLabel = "720p"))
+        duckController.emitEvent(WatchSyncEvent(mediaUrl = selected, positionMs = 90L))
+        advanceUntilIdle()
+        assertEquals("720p", vm.uiState.value.qualityLabel)
+        vm.reportPlaybackState(false, 0L, 999L, localOnly = true)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.playOnOpen)
+        assertEquals(0L, vm.uiState.value.initialSeekPositionMs)
+        vm.leaveWatch()
     }
 
     // Work Collab WebView polish script fixes wrapped tabs, overflow pill, and raw persona slug
@@ -535,7 +564,7 @@ class V123UiSyncAndTilesTest {
         private val _events = MutableSharedFlow<WatchSyncEvent>(extraBufferCapacity = 8)
         override val events: Flow<WatchSyncEvent> = _events
         override val isCompanionSpeaking: StateFlow<Boolean> = MutableStateFlow(false)
-        override val currentDuckVolume: StateFlow<Float> = MutableStateFlow(1.0f)
+        override val currentDuckVolume = MutableStateFlow(1.0f)
         var duckTrueCount = 0
         var duckFalseCount = 0
 
@@ -553,7 +582,9 @@ class V123UiSyncAndTilesTest {
     }
 
     private class FakeWatchTogetherRepo : TogetherRepository {
-        override val lastWatched: Flow<WatchResumeRecord?> = flowOf(null)
+        override val lastWatched: Flow<WatchResumeRecord?> = flowOf(
+            WatchResumeRecord(mediaUrl = "file:///previous.mp4", title = "先前样片", positionMs = 900L, durationMs = 1_000L, updatedAtMs = 500L),
+        )
         override val localBooks: Flow<List<LocalBookRecord>> = flowOf(emptyList())
         override val gameStats: Flow<List<com.companion.space.core.model.GameStatsRecord>> = flowOf(emptyList())
         override suspend fun createTogetherRoom(mode: String) = GatewayResult.Error("offline")

@@ -119,10 +119,27 @@ fun WatchTogetherScreen(
     val exoPlayer = remember(context) {
         ExoPlayer.Builder(context).build()
     }
+    var boundMedia by remember(exoPlayer) { mutableStateOf("") }
+    var visible by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+
+    fun savePlayerPosition(playing: Boolean = exoPlayer.playWhenReady) {
+        if (boundMedia.isBlank()) return
+        viewModel.reportPlaybackState(
+            isPlaying = playing,
+            positionMs = exoPlayer.currentPosition,
+            durationMs = exoPlayer.duration.coerceAtLeast(0L),
+            playbackRate = exoPlayer.playbackParameters.speed,
+            mediaUrl = boundMedia,
+            localOnly = true,
+        )
+    }
 
     fun performExit() {
         if (hasExited) return
         hasExited = true
+        savePlayerPosition(playing = false)
         viewModel.leaveWatch()
         onNavigateBack()
     }
@@ -178,14 +195,17 @@ fun WatchTogetherScreen(
                 audioUrl = state.audioUrl.takeIf { it.isNotBlank() },
                 source = state.mediaSource,
             )
+            boundMedia = ""
             exoPlayer.setMediaSource(mediaSource)
             exoPlayer.prepare()
             if (state.initialSeekPositionMs > 0L) {
                 exoPlayer.seekTo(state.initialSeekPositionMs)
             }
-            exoPlayer.playWhenReady = true
+            boundMedia = state.mediaUrl
+            exoPlayer.playWhenReady = visible && state.playOnOpen
             viewModel.reportPlaybackState(
-                isPlaying = true,
+                isPlaying = exoPlayer.isPlaying,
+                mediaUrl = boundMedia,
                 positionMs = state.initialSeekPositionMs,
                 durationMs = exoPlayer.duration.coerceAtLeast(0L),
                 playbackRate = exoPlayer.playbackParameters.speed,
@@ -204,8 +224,18 @@ fun WatchTogetherScreen(
     }
 
     // Apply incoming remote sync events
+    LaunchedEffect(state.isResolvingMedia) {
+        if (state.isResolvingMedia) {
+            savePlayerPosition()
+            exoPlayer.pause()
+        }
+    }
+
     LaunchedEffect(state.latestSyncEvent) {
         val ev = state.latestSyncEvent ?: return@LaunchedEffect
+        if (!visible || boundMedia.isBlank() || state.isResolvingMedia ||
+            (ev.mediaUrl != null && ev.mediaUrl != boundMedia)
+        ) return@LaunchedEffect
         ev.positionMs?.let { remotePos ->
             val diff = kotlin.math.abs(exoPlayer.currentPosition - remotePos)
             if (diff > 2500L) {
@@ -230,6 +260,7 @@ fun WatchTogetherScreen(
                     durationMs = exoPlayer.duration.coerceAtLeast(0L),
                     playbackRate = exoPlayer.playbackParameters.speed,
                     event = null,
+                    mediaUrl = boundMedia,
                 )
             }
         }
@@ -237,11 +268,20 @@ fun WatchTogetherScreen(
 
     DisposableEffect(lifecycleOwner, exoPlayer, activity) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                val inPip = activity?.isInPictureInPictureMode == true
-                if (!inPip && exoPlayer.isPlaying) {
-                    exoPlayer.pause()
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    visible = true
+                    viewModel.setVisible(true)
                 }
+                Lifecycle.Event.ON_STOP -> if (activity?.isInPictureInPictureMode != true) {
+                    visible = false
+                    viewModel.setVisible(false)
+                    if (activity?.isChangingConfigurations != true) {
+                        savePlayerPosition(playing = false)
+                        exoPlayer.pause()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -258,6 +298,7 @@ fun WatchTogetherScreen(
                     positionMs = exoPlayer.currentPosition,
                     durationMs = exoPlayer.duration.coerceAtLeast(0L),
                     playbackRate = exoPlayer.playbackParameters.speed,
+                    mediaUrl = boundMedia,
                     event = if (isPlaying) "play" else "pause",
                 )
             }
@@ -273,6 +314,7 @@ fun WatchTogetherScreen(
                         positionMs = newPosition.positionMs,
                         durationMs = exoPlayer.duration.coerceAtLeast(0L),
                         playbackRate = exoPlayer.playbackParameters.speed,
+                        mediaUrl = boundMedia,
                         event = "seeked",
                     )
                 }
@@ -280,16 +322,9 @@ fun WatchTogetherScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            viewModel.reportPlaybackState(
-                isPlaying = false,
-                positionMs = exoPlayer.currentPosition,
-                durationMs = exoPlayer.duration.coerceAtLeast(0L),
-                playbackRate = exoPlayer.playbackParameters.speed,
-                event = "pause",
-            )
+            if (!hasExited) savePlayerPosition()
             exoPlayer.removeListener(listener)
             exoPlayer.release()
-            viewModel.leaveWatch()
         }
     }
 
@@ -771,11 +806,10 @@ fun WatchTogetherScreen(
                 onClick = {
                     val clean = commentInput.trim()
                     if (clean.isNotBlank()) {
-                        viewModel.sendComment(clean)
-                        commentInput = ""
+                        viewModel.sendComment(clean) { if (commentInput.trim() == clean) commentInput = "" }
                     }
                 },
-                enabled = commentInput.isNotBlank(),
+                enabled = state.isConnectedToRoom && commentInput.isNotBlank(),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Send,

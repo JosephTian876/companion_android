@@ -1,5 +1,8 @@
 package com.companion.space.feature.together
 
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.space.core.audio.WatchMediaSourceHelper
@@ -46,6 +49,7 @@ data class WatchTogetherUiState(
     val mediaSource: String = "url",
     val qualityLabel: String = "",
     val initialSeekPositionMs: Long = 0L,
+    val playOnOpen: Boolean = false,
     val isResolvingMedia: Boolean = false,
     val resolvingMessage: String? = null,
     val autoDuckAudioEnabled: Boolean = false,
@@ -65,6 +69,7 @@ private data class WatchInternalState(
     val mediaSource: String = "url",
     val qualityLabel: String = "",
     val initialSeekPositionMs: Long = 0L,
+    val playOnOpen: Boolean = false,
     val isResolvingMedia: Boolean = false,
     val resolvingMessage: String? = null,
     val isConnectedToRoom: Boolean = false,
@@ -88,7 +93,17 @@ class WatchTogetherViewModel @Inject constructor(
     private var initialized = false
     private val hasLeftWatch = AtomicBoolean(false)
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var connecting: Job? = null
     private var pendingResolveUrl: String? = null
+    private var pendingId: String? = null
+    private var allowLegacyReply = true
+    private var resolutionTimeout: Job? = null
+    private val saveLock = Mutex()
+    private val reportLock = Mutex()
+    private var visible = true
+    private var sequence = 0L
+    private var playbackVersion = 0L
+    private var hasUserSelection = false
     private var lastPlaybackIsPlaying: Boolean = false
     private var lastPlaybackPosMs: Long = 0L
     private var lastPlaybackDurationMs: Long = 0L
@@ -112,6 +127,7 @@ class WatchTogetherViewModel @Inject constructor(
             mediaSource = local.mediaSource,
             qualityLabel = local.qualityLabel,
             initialSeekPositionMs = local.initialSeekPositionMs,
+            playOnOpen = local.playOnOpen,
             isResolvingMedia = local.isResolvingMedia,
             resolvingMessage = local.resolvingMessage,
             autoDuckAudioEnabled = settings.watchTogetherAutoDuckAudio,
@@ -132,6 +148,23 @@ class WatchTogetherViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             duckingController.events.collect { event ->
+                if (hasLeftWatch.get()) return@collect
+                val media = event.mediaUrl?.takeIf { it.isNotBlank() }
+                val different = media != null && media != internal.value.mediaUrl
+                val resolved = media != null && pendingId != null &&
+                    (event.requestId == pendingId || (event.requestId == null && allowLegacyReply))
+                if (event.requestId != null && !resolved && different) return@collect
+                if (different && hasUserSelection && !resolved) return@collect
+                if (event.isResolving && pendingId == null && hasUserSelection) return@collect
+                if (resolved || (pendingId != null && event.errorMessage != null)) {
+                    resolutionTimeout?.cancel()
+                    pendingId = null
+                    pendingResolveUrl = null
+                }
+                if (different) {
+                    playbackVersion++
+                    resetProgress(event.positionMs ?: 0L)
+                }
                 internal.update { cur ->
                     val nextComments = if (!event.companionComment.isNullOrBlank()) {
                         (cur.comments + WatchCommentBubble(
@@ -142,18 +175,19 @@ class WatchTogetherViewModel @Inject constructor(
                     } else {
                         cur.comments
                     }
-                    val hasNewMedia = !event.mediaUrl.isNullOrBlank()
+                    val hasNewMedia = different
                     val resolvedSource = if (hasNewMedia) {
                         WatchMediaSourceHelper.classifySource(
                             event.mediaUrl!!,
-                            resolvedFromBilibili = cur.mediaSource == "bilibili" || !event.audioUrl.isNullOrBlank(),
+                            resolvedFromBilibili = resolved || !event.audioUrl.isNullOrBlank(),
                         )
                     } else {
                         cur.mediaSource
                     }
                     cur.copy(
                         mediaUrl = event.mediaUrl?.takeIf { it.isNotBlank() } ?: cur.mediaUrl,
-                        audioUrl = if (hasNewMedia) event.audioUrl.orEmpty() else cur.audioUrl,
+                        audioUrl = event.audioUrl?.takeIf { it.isNotBlank() } ?: if (hasNewMedia) "" else cur.audioUrl,
+                        playOnOpen = if (hasNewMedia) resolved || event.isPlaying == true else cur.playOnOpen,
                         mediaTitle = event.mediaTitle?.takeIf { it.isNotBlank() } ?: cur.mediaTitle,
                         mediaSource = resolvedSource,
                         qualityLabel = event.qualityLabel?.takeIf { it.isNotBlank() }
@@ -164,24 +198,14 @@ class WatchTogetherViewModel @Inject constructor(
                         isConnectedToRoom = event.isConnected ?: cur.isConnectedToRoom,
                         reconnectingInSeconds = if (event.isConnected == true) null else event.reconnectingInSeconds ?: cur.reconnectingInSeconds,
                         comments = nextComments,
-                        latestSyncEvent = event,
+                        latestSyncEvent = if (event.positionMs != null || event.isPlaying != null) event else cur.latestSyncEvent,
                         statusNote = event.errorMessage ?: if (hasNewMedia) null else cur.statusNote,
                     )
-                }
-                val autoDuckEnabled = privacySettingsRepository.currentSettings().watchTogetherAutoDuckAudio
-                if (event.companionAudioSpeaking && autoDuckEnabled) {
-                    duckingController.applyDucking(true)
                 }
                 if (!event.companionComment.isNullOrBlank()) {
                     hapticEngine.perform(HapticEmotion.COMPANION_REPLY)
                 }
-                if (event.isConnected == true) {
-                    val pending = pendingResolveUrl
-                    if (!pending.isNullOrBlank()) {
-                        pendingResolveUrl = null
-                        duckingController.resolveMedia(pending)
-                    }
-                }
+                if (event.isConnected == true) resolvePending()
             }
         }
     }
@@ -190,11 +214,13 @@ class WatchTogetherViewModel @Inject constructor(
         if (initialized) return
         initialized = true
 
-        viewModelScope.launch {
-            val saved = togetherRepository.lastWatched.firstOrNull()
+        connecting = viewModelScope.launch {
             if (!initialMediaUrl.isNullOrBlank()) {
+                hasUserSelection = true
+                val saved = togetherRepository.lastWatched.firstOrNull()
                 if (WatchMediaSourceHelper.isBilibiliUrl(initialMediaUrl)) {
                     pendingResolveUrl = initialMediaUrl
+                    pendingId = java.util.UUID.randomUUID().toString()
                     internal.update {
                         it.copy(
                             mediaSource = "bilibili",
@@ -212,18 +238,9 @@ class WatchTogetherViewModel @Inject constructor(
                             mediaTitle = title,
                             mediaSource = WatchMediaSourceHelper.classifySource(initialMediaUrl),
                             initialSeekPositionMs = seek,
+                            playOnOpen = true,
                         )
                     }
-                }
-            } else if (saved != null && !WatchMediaSourceHelper.isBilibiliUrl(saved.mediaUrl)) {
-                internal.update {
-                    it.copy(
-                        mediaUrl = saved.mediaUrl,
-                        audioUrl = "",
-                        mediaTitle = saved.title,
-                        mediaSource = WatchMediaSourceHelper.classifySource(saved.mediaUrl),
-                        initialSeekPositionMs = saved.positionMs,
-                    )
                 }
             }
 
@@ -245,16 +262,13 @@ class WatchTogetherViewModel @Inject constructor(
                 }
             }
 
-            if (!targetRoomUrl.isNullOrBlank()) {
+            if (!hasLeftWatch.get() && !targetRoomUrl.isNullOrBlank()) {
                 runCatching { duckingController.connect(targetRoomUrl) }
                     .onSuccess {
                         internal.update { it.copy(isConnectedToRoom = true, statusNote = null) }
-                        val toResolve = pendingResolveUrl
-                        if (!toResolve.isNullOrBlank()) {
-                            pendingResolveUrl = null
-                            duckingController.resolveMedia(toResolve)
-                        }
-                        if (privacySettingsRepository.currentSettings().liveUpdatesEnabled) {
+                        if (hasLeftWatch.get()) return@launch
+                        resolvePending()
+                        if (privacySettingsRepository.currentSettings().liveUpdatesEnabled && !hasLeftWatch.get()) {
                             liveUpdatesController.showActiveLiveUpdate(
                                 id = LIVE_UPDATE_WATCH_ID,
                                 title = "和${uiState.value.roleName}一起看",
@@ -277,9 +291,42 @@ class WatchTogetherViewModel @Inject constructor(
         }
     }
 
+    private fun resetProgress(positionMs: Long) {
+        lastPlaybackIsPlaying = false
+        lastPlaybackPosMs = positionMs.coerceAtLeast(0L)
+        lastPlaybackDurationMs = 0L
+        lastPlaybackRate = 1f
+    }
+
+    private fun resolvePending() {
+        val url = pendingResolveUrl ?: return
+        val request = pendingId ?: return
+        pendingResolveUrl = null
+        if (!duckingController.canControlRoom) {
+            pendingId = null
+            internal.update { it.copy(isResolvingMedia = false, resolvingMessage = null, statusNote = "请由房主选择线上影片") }
+            return
+        }
+        resolutionTimeout?.cancel()
+        resolutionTimeout = viewModelScope.launch {
+            val sent = runCatching { duckingController.resolveMedia(url, request) }.isSuccess
+            if (sent) kotlinx.coroutines.delay(30_000L)
+            if (pendingId == request) {
+                allowLegacyReply = false
+                pendingId = null
+                internal.update { it.copy(isResolvingMedia = false, resolvingMessage = null, statusNote = "请核对解析结果后重新选择影片") }
+            }
+        }
+    }
+
     fun selectMedia(url: String, title: String) {
         val clean = url.trim()
-        if (clean.isBlank()) return
+        if (clean.isBlank() || hasLeftWatch.get()) return
+        hasUserSelection = true
+        if (pendingId != null) allowLegacyReply = false
+        pendingId = null
+        pendingResolveUrl = null
+        resolutionTimeout?.cancel()
         if (WatchMediaSourceHelper.isBilibiliUrl(clean)) {
             if (!internal.value.isConnectedToRoom) {
                 internal.update {
@@ -290,31 +337,23 @@ class WatchTogetherViewModel @Inject constructor(
                 }
                 return
             }
+            pendingResolveUrl = clean
+            pendingId = java.util.UUID.randomUUID().toString()
             internal.update {
                 it.copy(
-                    mediaSource = "bilibili",
-                    mediaTitle = title.trim().ifBlank { "正在解析 B站 视频" },
                     isResolvingMedia = true,
-                    resolvingMessage = "正在通过陪伴小屋解析 B站 高清音视频流…",
+                    resolvingMessage = "正在通过小屋解析影片…",
+                    latestSyncEvent = null,
                     statusNote = null,
                 )
             }
-            viewModelScope.launch {
-                runCatching { duckingController.resolveMedia(clean) }
-                    .onFailure { err ->
-                        internal.update {
-                            it.copy(
-                                isResolvingMedia = false,
-                                resolvingMessage = null,
-                                statusNote = err.message ?: "视频解析请求失败，请稍后重试",
-                            )
-                        }
-                    }
-            }
+            resolvePending()
             return
         }
 
         val source = WatchMediaSourceHelper.classifySource(clean)
+        playbackVersion++
+        resetProgress(0L)
         internal.update {
             it.copy(
                 mediaUrl = clean,
@@ -323,6 +362,8 @@ class WatchTogetherViewModel @Inject constructor(
                 mediaSource = source,
                 qualityLabel = "",
                 initialSeekPositionMs = 0L,
+                playOnOpen = true,
+                latestSyncEvent = null,
                 isResolvingMedia = false,
                 resolvingMessage = null,
                 statusNote = if (source == "local") "本地影片 · 原文件不会上传到服务器" else null,
@@ -336,78 +377,90 @@ class WatchTogetherViewModel @Inject constructor(
         durationMs: Long,
         playbackRate: Float = 1.0f,
         event: String? = null,
+        mediaUrl: String = internal.value.mediaUrl,
+        localOnly: Boolean = false,
     ) {
         val current = internal.value
+        if (mediaUrl.isBlank() || current.mediaUrl != mediaUrl || hasLeftWatch.get()) return
+        val position = positionMs.coerceAtLeast(0L)
+        val duration = durationMs.coerceAtLeast(0L)
+        val rate = playbackRate.coerceIn(0.25f, 4.0f)
+        val version = playbackVersion
         lastPlaybackIsPlaying = isPlaying
-        lastPlaybackPosMs = positionMs.coerceAtLeast(0L)
-        lastPlaybackDurationMs = durationMs.coerceAtLeast(0L)
-        lastPlaybackRate = playbackRate.coerceIn(0.25f, 4.0f)
-
-        if (current.mediaUrl.isBlank()) return
-        viewModelScope.launch {
-            if (current.isConnectedToRoom) {
-                runCatching {
-                    duckingController.sendPlaybackState(
-                        isPlaying = isPlaying,
-                        positionMs = lastPlaybackPosMs,
-                        title = current.mediaTitle,
-                        durationMs = lastPlaybackDurationMs,
-                        source = current.mediaSource,
-                        playbackRate = lastPlaybackRate,
-                        event = event,
-                    )
+        lastPlaybackPosMs = position
+        lastPlaybackDurationMs = duration
+        lastPlaybackRate = rate
+        if (localOnly) {
+            internal.update { it.copy(initialSeekPositionMs = position, playOnOpen = isPlaying, latestSyncEvent = null) }
+        }
+        if (current.mediaSource != "bilibili") {
+            val record = WatchResumeRecord(
+                mediaUrl = current.mediaUrl, title = current.mediaTitle.ifBlank { "上次观影" },
+                positionMs = position, durationMs = duration,
+                updatedAtMs = maxOf(System.currentTimeMillis(), sequence + 1),
+            )
+            sequence = record.updatedAtMs
+            cleanupScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                saveLock.withLock {
+                    try {
+                        togetherRepository.saveWatchProgress(record)
+                    } catch (_: Exception) {
+                        if (playbackVersion == version) internal.update { it.copy(statusNote = "本机播放进度暂未保存") }
+                    }
                 }
             }
-            if (lastPlaybackPosMs > 0L && current.mediaSource != "bilibili") {
-                togetherRepository.saveWatchProgress(
-                    WatchResumeRecord(
-                        mediaUrl = current.mediaUrl,
-                        title = current.mediaTitle.ifBlank { "上次观影" },
-                        positionMs = lastPlaybackPosMs,
-                        durationMs = lastPlaybackDurationMs,
-                        updatedAtMs = System.currentTimeMillis(),
-                    ),
+        }
+        if (localOnly || !current.isConnectedToRoom || !duckingController.canControlRoom || !visible) return
+        viewModelScope.launch {
+            reportLock.withLock {
+                if (hasLeftWatch.get() || playbackVersion != version) return@withLock
+                duckingController.sendPlaybackState(
+                    isPlaying, position, current.mediaTitle, duration, current.mediaSource, rate, event,
                 )
             }
         }
     }
 
-    fun sendComment(text: String) {
+    fun setVisible(active: Boolean) {
+        visible = active
+        duckingController.setWatchVisible(active)
+    }
+
+    fun sendComment(text: String, onSent: () -> Unit = {}) {
         val clean = text.trim()
-        if (clean.isBlank()) return
-        internal.update {
-            it.copy(
-                comments = (it.comments + WatchCommentBubble(
+        val current = internal.value
+        if (clean.isBlank() || !current.isConnectedToRoom || hasLeftWatch.get()) return
+        val playing = lastPlaybackIsPlaying
+        val position = lastPlaybackPosMs
+        val duration = lastPlaybackDurationMs
+        val rate = lastPlaybackRate
+        val version = playbackVersion
+        viewModelScope.launch {
+            if (version != playbackVersion || !visible) return@launch
+            val sent = runCatching {
+                duckingController.sendComment(
+                    clean, playing, position, duration, current.mediaTitle, current.mediaSource, rate,
+                )
+            }.isSuccess
+            if (version != playbackVersion || hasLeftWatch.get()) return@launch
+            if (!sent) {
+                internal.update { it.copy(statusNote = "评论未能发出，请稍后重试") }
+                return@launch
+            }
+            internal.update {
+                it.copy(comments = (it.comments + WatchCommentBubble(
                     id = System.currentTimeMillis(),
                     fromCompanion = false,
                     text = clean,
-                )).takeLast(30),
-            )
-        }
-        viewModelScope.launch {
-            val cur = internal.value
-            if (cur.isConnectedToRoom) {
-                runCatching {
-                    duckingController.sendComment(
-                        text = clean,
-                        isPlaying = lastPlaybackIsPlaying,
-                        positionMs = lastPlaybackPosMs,
-                        durationMs = lastPlaybackDurationMs,
-                        title = cur.mediaTitle,
-                        source = cur.mediaSource,
-                        playbackRate = lastPlaybackRate,
-                    )
-                }
+                )).takeLast(30))
             }
+            onSent()
             hapticEngine.perform(HapticEmotion.TAB_TICK)
         }
     }
 
     fun setAutoDuckAudioEnabled(enabled: Boolean) {
         hapticEngine.perform(HapticEmotion.TAB_TICK)
-        if (!enabled) {
-            duckingController.applyDucking(false)
-        }
         viewModelScope.launch {
             privacySettingsRepository.update { it.copy(watchTogetherAutoDuckAudio = enabled) }
         }
@@ -423,6 +476,9 @@ class WatchTogetherViewModel @Inject constructor(
     fun leaveWatch() {
         liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_WATCH_ID)
         if (!hasLeftWatch.compareAndSet(false, true)) return
+        connecting?.cancel()
+        resolutionTimeout?.cancel()
+        setVisible(false)
         cleanupScope.launch {
             withContext(NonCancellable) {
                 withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {

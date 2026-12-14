@@ -117,6 +117,7 @@ sealed interface TogetherSocketFrame {
         val mediaTitle: String? = null,
         val audioUrl: String? = null,
         val durationSeconds: Double? = null,
+        val requestId: String? = null,
     ) : TogetherSocketFrame
 
     data class MediaReady(
@@ -127,6 +128,7 @@ sealed interface TogetherSocketFrame {
         val source: String = "",
         val resumeTimeSeconds: Double = 0.0,
         val qualityLabel: String = "",
+        val requestId: String? = null,
     ) : TogetherSocketFrame
 
     data class CompanionComment(val text: String) : TogetherSocketFrame
@@ -491,12 +493,13 @@ class TogetherSocketClient @Inject constructor(
         )
     }
 
-    suspend fun sendResolveMedia(url: String) = withContext(Dispatchers.IO) {
+    suspend fun sendResolveMedia(url: String, requestId: String) = withContext(Dispatchers.IO) {
         val socket = activeSocket(ownerOnly = true) ?: return@withContext
         val clean = url.trim()
         if (clean.isEmpty()) return@withContext
         val payload = buildJsonObject {
             put("type", "resolve_media")
+            put("request_id", requestId)
             put("url", clean)
         }.toString()
         socket.send(payload)
@@ -906,10 +909,12 @@ class TogetherSocketClient @Inject constructor(
                         source = source,
                         resumeTimeSeconds = resumeTime,
                         qualityLabel = qualityLabel,
+                        requestId = dataObj.stringField("request_id"),
                     )
                 )
                 _frames.emit(
                     TogetherSocketFrame.PlaybackSync(
+                        requestId = dataObj.stringField("request_id"),
                         positionMs = (resumeTime * 1000.0).toLong().takeIf { it > 0L },
                         mediaUrl = url.takeIf { it.isNotBlank() },
                         mediaTitle = title.takeIf { it.isNotBlank() },

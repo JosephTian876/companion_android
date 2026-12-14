@@ -91,6 +91,19 @@ class AudioDuckingController @Inject constructor(
     private var commentaryTempFile: File? = null
 
     private var settingsJob: Job? = null
+    private val playbackEpoch = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var visible = true
+
+    override val canControlRoom: Boolean get() = togetherSocketClient.isOwner
+
+    override fun setWatchVisible(visible: Boolean) {
+        this.visible = visible
+        if (!visible) {
+            stopCommentaryAudioOnIo()
+            applyDucking(false)
+        }
+    }
+
 
     private fun observeSettings() {
         settingsJob = scope.launch {
@@ -99,6 +112,7 @@ class AudioDuckingController @Inject constructor(
                 .distinctUntilChanged()
                 .collect { enabled ->
                     autoDuckEnabled = enabled
+                    if (enabled && _isCompanionSpeaking.value) applyDucking(true)
                     if (!enabled) {
                         autoUnduckJob?.cancel()
                         abandonDuckAudioFocus()
@@ -116,6 +130,10 @@ class AudioDuckingController @Inject constructor(
         connWatchJob = scope.launch {
             togetherSocketClient.isConnected.collect { connected ->
                 _isConnected.value = connected
+                if (!connected) {
+                    stopCommentaryAudioOnIo()
+                    applyDucking(false)
+                }
                 if (connected) {
                     reconnectAttempt = 0
                     reconnectJob = null
@@ -157,6 +175,7 @@ class AudioDuckingController @Inject constructor(
                         _events.emit(
                             WatchSyncEvent(
                                 mediaUrl = frame.url.takeIf { it.isNotBlank() },
+                                requestId = frame.requestId,
                                 audioUrl = frame.audioUrl.takeIf { it.isNotBlank() },
                                 mediaTitle = frame.title.takeIf { it.isNotBlank() },
                                 qualityLabel = frame.qualityLabel.takeIf { it.isNotBlank() },
@@ -172,6 +191,7 @@ class AudioDuckingController @Inject constructor(
                                 isPlaying = frame.isPlaying,
                                 positionMs = frame.positionMs,
                                 mediaUrl = frame.mediaUrl,
+                                requestId = frame.requestId,
                                 audioUrl = frame.audioUrl,
                                 mediaTitle = frame.mediaTitle,
                                 companionAudioSpeaking = _isCompanionSpeaking.value,
@@ -209,15 +229,18 @@ class AudioDuckingController @Inject constructor(
                     }
                     is TogetherSocketFrame.TtsFallback -> {
                         val spoken = TogetherTextSanitizer.cleanForDisplay(frame.text.ifBlank { frame.displayText })
-                        if (spoken.isNotBlank()) {
-                            applyDucking(true)
-                            scheduleAutoUnduckFallback()
+                        if (spoken.isNotBlank() && visible && activeWatchSession) {
+                            stopCommentaryAudioOnIo()
+                            val epoch = playbackEpoch.get()
                             localTtsPlayer.speak(
                                 text = spoken,
-                                onStart = { applyDucking(true) },
-                                onComplete = { applyDucking(false) },
+                                onStart = {
+                                    if (playbackEpoch.get() == epoch && visible && activeWatchSession) applyDucking(true)
+                                },
+                                onComplete = {
+                                    if (playbackEpoch.get() == epoch) applyDucking(false)
+                                },
                             )
-                            _events.emit(WatchSyncEvent(companionAudioSpeaking = true))
                         }
                     }
                     is TogetherSocketFrame.StopAudio -> {
@@ -225,17 +248,11 @@ class AudioDuckingController @Inject constructor(
                         applyDucking(false)
                         _events.emit(WatchSyncEvent(companionAudioSpeaking = false))
                     }
-                    is TogetherSocketFrame.SpeakingState -> {
-                        applyDucking(frame.companionSpeaking)
-                        _events.emit(WatchSyncEvent(companionAudioSpeaking = frame.companionSpeaking))
-                    }
+                    is TogetherSocketFrame.SpeakingState -> Unit
                     is TogetherSocketFrame.AudioChunk -> {
-                        applyDucking(true)
-                        scheduleAutoUnduckFallback()
-                        if (!frame.isRawPcm && frame.bytes.isNotEmpty()) {
+                        if (visible && activeWatchSession && !frame.isRawPcm && frame.bytes.isNotEmpty()) {
                             playCommentaryAudioOnIo(frame.bytes, frame.mimeType)
                         }
-                        _events.emit(WatchSyncEvent(companionAudioSpeaking = true))
                     }
                     else -> Unit
                 }
@@ -275,10 +292,10 @@ class AudioDuckingController @Inject constructor(
         togetherSocketClient.disconnect()
     }
 
-    override suspend fun resolveMedia(url: String) {
+    override suspend fun resolveMedia(url: String, requestId: String) {
         val clean = url.trim()
         if (clean.isBlank()) return
-        togetherSocketClient.sendResolveMedia(clean)
+        if (canControlRoom) togetherSocketClient.sendResolveMedia(clean, requestId)
     }
 
     override suspend fun sendPlaybackState(
@@ -320,7 +337,7 @@ class AudioDuckingController @Inject constructor(
                 source = source,
                 playbackRate = playbackRate,
             )
-            togetherSocketClient.sendWatchComment(trimmed, mediaState = mediaState)
+            check(togetherSocketClient.sendWatchComment(trimmed, mediaState = mediaState)) { "评论未能发出" }
         }
     }
 
@@ -373,6 +390,7 @@ class AudioDuckingController @Inject constructor(
 
     private fun playCommentaryAudioOnIo(bytes: ByteArray, mimeType: String) {
         stopCommentaryAudioOnIo()
+        val epoch = playbackEpoch.get()
         val ext = when {
             mimeType.contains("ogg", ignoreCase = true) -> ".ogg"
             mimeType.contains("wav", ignoreCase = true) -> ".wav"
@@ -383,7 +401,9 @@ class AudioDuckingController @Inject constructor(
         runCatching {
             tmpFile.writeBytes(bytes)
             commentaryTempFile = tmpFile
-            val player = MediaPlayer().apply {
+            val player = MediaPlayer()
+            commentaryPlayer = player
+            player.apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -396,27 +416,34 @@ class AudioDuckingController @Inject constructor(
                     if (commentaryTempFile === tmpFile) commentaryTempFile = null
                     runCatching { mp.release() }
                     runCatching { tmpFile.delete() }
-                    applyDucking(false)
+                    if (playbackEpoch.get() == epoch) applyDucking(false)
                 }
                 setOnErrorListener { mp, _, _ ->
                     if (commentaryPlayer === mp) commentaryPlayer = null
                     if (commentaryTempFile === tmpFile) commentaryTempFile = null
                     runCatching { mp.release() }
                     runCatching { tmpFile.delete() }
-                    applyDucking(false)
+                    if (playbackEpoch.get() == epoch) applyDucking(false)
                     true
                 }
                 prepare()
+                check(activeWatchSession && visible && playbackEpoch.get() == epoch)
                 start()
+                applyDucking(true)
+                watchForPlaybackEnd(player, epoch)
             }
-            commentaryPlayer = player
         }.onFailure {
-            if (commentaryTempFile === tmpFile) commentaryTempFile = null
+            if (playbackEpoch.get() == epoch) {
+                stopCommentaryAudioOnIo()
+                applyDucking(false)
+            }
             runCatching { tmpFile.delete() }
         }
     }
 
     private fun stopCommentaryAudioOnIo() {
+        playbackEpoch.incrementAndGet()
+        autoUnduckJob?.cancel()
         localTtsPlayer.stop()
         val player = commentaryPlayer
         commentaryPlayer = null
@@ -433,11 +460,18 @@ class AudioDuckingController @Inject constructor(
         }
     }
 
-    private fun scheduleAutoUnduckFallback() {
+    private fun watchForPlaybackEnd(player: MediaPlayer, epoch: Long) {
         autoUnduckJob?.cancel()
         autoUnduckJob = scope.launch {
-            delay(AUTO_UNDUCK_SILENCE_MS)
-            applyDucking(false)
+            while (isActive && playbackEpoch.get() == epoch && commentaryPlayer === player) {
+                delay(AUTO_UNDUCK_SILENCE_MS)
+                if (playbackEpoch.get() == epoch && commentaryPlayer === player &&
+                    !runCatching { player.isPlaying }.getOrDefault(false)
+                ) {
+                    stopCommentaryAudioOnIo()
+                    applyDucking(false)
+                }
+            }
         }
     }
 

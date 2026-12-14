@@ -168,6 +168,7 @@ data class WatchSyncEvent(
     val companionComment: String? = null,
     val companionAudioSpeaking: Boolean = false,
     val mediaUrl: String? = null,
+    val requestId: String? = null,
     val audioUrl: String? = null,
     val mediaTitle: String? = null,
     val qualityLabel: String? = null,
@@ -189,7 +190,9 @@ interface WatchDuckingSessionController {
 
     suspend fun connect(roomUrl: String)
     suspend fun disconnect()
-    suspend fun resolveMedia(url: String) {}
+    val canControlRoom: Boolean get() = false
+    fun setWatchVisible(visible: Boolean) {}
+    suspend fun resolveMedia(url: String, requestId: String) {}
     suspend fun sendPlaybackState(
         isPlaying: Boolean,
         positionMs: Long,
