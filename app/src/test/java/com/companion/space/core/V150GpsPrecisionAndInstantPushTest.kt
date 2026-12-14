@@ -402,6 +402,42 @@ class V150GpsPrecisionAndInstantPushTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun sameTransportHandoverUsesNetworkIdentityAndIgnoresLateCallbacks() = runBlocking {
+        val monitor = NetworkReconnectMonitor(ApplicationProvider.getApplicationContext())
+        monitor.startMonitoring()
+        val observed = mutableListOf<NetworkTransitionEvent>()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            monitor.transitions.collect { observed += it }
+        }
+        try {
+            val a = org.robolectric.shadows.ShadowNetwork.newInstance(641)
+            val b = org.robolectric.shadows.ShadowNetwork.newInstance(642)
+            val vpn = org.robolectric.shadows.ShadowNetwork.newInstance(643)
+            val wifi = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+            org.robolectric.Shadows.shadowOf(wifi).addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+            monitor.networkCallback.onAvailable(a)
+            monitor.networkCallback.onCapabilitiesChanged(a, wifi)
+            monitor.networkCallback.onCapabilitiesChanged(a, wifi)
+            monitor.networkCallback.onAvailable(b)
+            monitor.networkCallback.onCapabilitiesChanged(b, wifi)
+            monitor.networkCallback.onCapabilitiesChanged(a, wifi)
+            monitor.networkCallback.onLost(a)
+            monitor.vpnNetworkCallback.onAvailable(vpn)
+            monitor.vpnNetworkCallback.onAvailable(vpn)
+            monitor.vpnNetworkCallback.onLost(vpn)
+            monitor.vpnNetworkCallback.onLost(vpn)
+            kotlinx.coroutines.yield()
+            assertEquals(4, observed.size)
+            assertTrue(observed.take(2).all { it.transport == NetworkTransportKind.WIFI && it.isOnline })
+            assertTrue(observed[2].vpnAttached)
+            assertTrue(observed[3].vpnDetached)
+        } finally {
+            collector.cancel()
+            monitor.stopMonitoring()
+        }
+    }
+
+    @Test
     fun networkReconnectMonitorAndCoordinator_triggerImmediateUploadAndDrainOnVpnAttachWithout30MinGate() = runBlocking {
         // 1. Verify VPN NetworkRequest carries TRANSPORT_VPN and omits NET_CAPABILITY_NOT_VPN
         val vpnReq = NetworkReconnectMonitor.buildVpnNetworkRequest()

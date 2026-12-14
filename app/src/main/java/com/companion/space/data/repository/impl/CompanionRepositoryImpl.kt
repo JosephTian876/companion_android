@@ -447,6 +447,7 @@ class CompanionRepositoryImpl @Inject constructor(
     private fun startSocket(url: String, pairing: String) {
         eventsSocket.start(
             baseUrl = url,
+            observeNetwork = false,
             onUnauthorizedRecover = { failedToken ->
                 val repaired = authRepository.refreshOrRecoverSession(failedToken)
                 val currentUrl = authRepository.getGatewayBaseUrl()

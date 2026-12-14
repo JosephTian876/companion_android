@@ -14,6 +14,7 @@ import com.companion.space.core.model.DiagnosticCheckItem
 import com.companion.space.core.model.DiagnosticStatus
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.SystemPermissionChecker
+import com.companion.space.core.network.CompanionEventsSocket
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.network.IoHostValidator
 import com.companion.space.core.preferences.MapFeatureMode
@@ -42,6 +43,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
     private val systemPermissionChecker: SystemPermissionChecker,
     private val healthConnectBridge: HealthConnectBridge,
     private val serverCapabilityCache: ServerCapabilityCache,
+    private val eventsSocket: CompanionEventsSocket? = null,
 ) : DiagnosticsRepository {
 
     constructor(
@@ -101,7 +103,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
                     id = "dns_policy",
                     title = "网关地址与安全策略",
                     status = DiagnosticStatus.PASS,
-                    detail = "已通过私网/HTTPS 安全校验与后台 DNS 解析",
+                    detail = "地址格式与连接策略通过",
                     latencyMs = latency,
                 )
             } else {
@@ -239,6 +241,23 @@ class DiagnosticsRepositoryImpl @Inject constructor(
                 detail = "未持有有效会话凭证，已跳过",
             )
         }
+
+        val connected = eventsSocket?.isConnected?.value == true &&
+            eventsSocket.currentBaseUrlSnapshot().trimEnd('/') == baseUrl.trimEnd('/')
+        items += DiagnosticCheckItem(
+            id = "realtime_connection",
+            title = "实时连接",
+            status = when {
+                connected -> DiagnosticStatus.PASS
+                token.isNullOrBlank() -> DiagnosticStatus.SKIPPED
+                else -> DiagnosticStatus.WARN
+            },
+            detail = when {
+                connected -> "当前小屋实时通道已连接"
+                token.isNullOrBlank() -> "完成配对后可查看实时状态"
+                else -> "实时通道未连接，仍可手动刷新"
+            },
+        )
 
         // 6. Companion Map Proxy (/map/health) — strictly skipped without network call when map is disabled!
         val effectiveMapEnabled = settings.mapFeatureMode.resolveEffectiveEnabled(mapAvailable == true)

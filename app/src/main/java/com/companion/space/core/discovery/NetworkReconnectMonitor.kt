@@ -68,57 +68,57 @@ class NetworkReconnectMonitor @Inject constructor(
     private val monitorOwners = ConcurrentHashMap.newKeySet<String>()
     private val lifecycleLock = Any()
 
-    @Volatile
-    private var lastSignature: String = ""
+    private data class Route(
+        val network: Network?,
+        val transport: NetworkTransportKind,
+        val online: Boolean,
+        val vpn: Boolean,
+    )
 
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    private var published: Route? = null
+    private var defaultNetwork: Network? = null
+    private var defaultCapabilities: NetworkCapabilities? = null
+
+    internal val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            updateFromCurrentNetwork()
+            synchronized(lifecycleLock) {
+                if (!registered.get()) return
+                if (network != defaultNetwork) {
+                    defaultNetwork = network
+                    defaultCapabilities = null
+                }
+                // Android 8+ follows availability with this network's capabilities.
+            }
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            emitState(capabilities)
+            synchronized(lifecycleLock) {
+                if (!registered.get() || network != defaultNetwork) return
+                defaultCapabilities = capabilities
+                publishRoute()
+            }
         }
 
         override fun onLost(network: Network) {
-            val activeCaps = connectivityManager?.getNetworkCapabilities(connectivityManager.activeNetwork)
-            if (activeCaps == null) {
-                val vpnStillUp = activeVpnNetworks.isNotEmpty()
-                _isOnline.value = vpnStillUp
-                _currentTransport.value = if (vpnStillUp) NetworkTransportKind.VPN_TAILSCALE else NetworkTransportKind.NONE
-                _isVpnConnected.value = vpnStillUp
-                emitIfChanged(
-                    NetworkTransitionEvent(
-                        isOnline = vpnStillUp,
-                        transport = _currentTransport.value,
-                        hasVpn = vpnStillUp,
-                    ),
-                )
-            } else {
-                emitState(activeCaps)
+            synchronized(lifecycleLock) {
+                if (!registered.get() || network != defaultNetwork) return
+                defaultNetwork = null
+                defaultCapabilities = null
+                publishRoute()
             }
         }
     }
 
-    private val vpnNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+    internal val vpnNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            activeVpnNetworks.add(network)
-            handleVpnTransition(attached = true, nowMs = System.currentTimeMillis())
-        }
-
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                val added = activeVpnNetworks.add(network)
-                if (added || !_isVpnConnected.value) {
-                    handleVpnTransition(attached = true, nowMs = System.currentTimeMillis())
-                }
+            synchronized(lifecycleLock) {
+                if (vpnRegistered.get() && activeVpnNetworks.add(network)) publishRoute()
             }
         }
 
         override fun onLost(network: Network) {
-            activeVpnNetworks.remove(network)
-            if (activeVpnNetworks.isEmpty()) {
-                handleVpnTransition(attached = false, nowMs = System.currentTimeMillis())
+            synchronized(lifecycleLock) {
+                if (vpnRegistered.get() && activeVpnNetworks.remove(network)) publishRoute()
             }
         }
     }
@@ -183,6 +183,9 @@ class NetworkReconnectMonitor @Inject constructor(
             runCatching { cm.unregisterNetworkCallback(vpnNetworkCallback) }
         }
         activeVpnNetworks.clear()
+        defaultNetwork = null
+        defaultCapabilities = null
+        published = null
     }
 
     fun currentTransportLabel(): String = when {
@@ -197,48 +200,14 @@ class NetworkReconnectMonitor @Inject constructor(
     internal fun isVpnCallbackRegistered(): Boolean = vpnRegistered.get()
 
     internal fun handleVpnTransition(attached: Boolean, nowMs: Long = System.currentTimeMillis()) {
-        val wasConnected = _isVpnConnected.value
-        _isVpnConnected.value = attached
-        if (attached) {
-            _isOnline.value = true
-            _currentTransport.value = NetworkTransportKind.VPN_TAILSCALE
-            emitIfChanged(
-                event = NetworkTransitionEvent(
-                    isOnline = true,
-                    transport = NetworkTransportKind.VPN_TAILSCALE,
-                    hasVpn = true,
-                    timestampMs = nowMs,
-                    vpnAttached = !wasConnected,
-                    vpnDetached = false,
-                ),
-                forceEmit = !wasConnected,
-            )
-        } else {
-            val activeCaps = connectivityManager?.let { cm ->
-                runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
-            }
-            val (underlyingOnline, underlyingTransport) = classifyCapabilities(activeCaps, forceVpn = false)
-            _isOnline.value = underlyingOnline
-            _currentTransport.value = underlyingTransport
-            emitIfChanged(
-                event = NetworkTransitionEvent(
-                    isOnline = underlyingOnline,
-                    transport = underlyingTransport,
-                    hasVpn = false,
-                    timestampMs = nowMs,
-                    vpnAttached = false,
-                    vpnDetached = wasConnected,
-                ),
-                forceEmit = wasConnected,
-            )
-        }
+        synchronized(lifecycleLock) { publishRoute(attached, nowMs) }
     }
 
     internal fun emitTransitionForTest(event: NetworkTransitionEvent) {
         _isOnline.value = event.isOnline
         _currentTransport.value = event.transport
         _isVpnConnected.value = event.hasVpn
-        emitIfChanged(event, forceEmit = true)
+        _transitions.tryEmit(event)
     }
 
     @Suppress("DEPRECATION")
@@ -262,34 +231,36 @@ class NetworkReconnectMonitor @Inject constructor(
 
     private fun updateFromCurrentNetwork() {
         val cm = connectivityManager ?: return
-        val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
-        if (caps == null) {
-            val vpnUp = activeVpnNetworks.isNotEmpty() || _isVpnConnected.value
-            _isOnline.value = vpnUp
-            _currentTransport.value = if (vpnUp) NetworkTransportKind.VPN_TAILSCALE else NetworkTransportKind.NONE
-            return
-        }
-        emitState(caps)
+        defaultNetwork = runCatching { cm.activeNetwork }.getOrNull()
+        defaultCapabilities = runCatching { cm.getNetworkCapabilities(defaultNetwork) }.getOrNull()
+        publishRoute()
     }
 
-    private fun emitState(capabilities: NetworkCapabilities) {
-        val prevVpn = _isVpnConnected.value
-        val hasVpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || activeVpnNetworks.isNotEmpty()
-        val (hasInternet, transport) = classifyCapabilities(capabilities, forceVpn = hasVpn)
-        _isOnline.value = hasInternet
+    /** Both callbacks converge on the effective route, not signal or validation changes. */
+    private fun publishRoute(
+        vpnOverride: Boolean? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val defaultVpn = defaultCapabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        val vpn = vpnOverride ?: (defaultVpn || activeVpnNetworks.isNotEmpty())
+        val routeNetwork = if (vpn && !defaultVpn) activeVpnNetworks.firstOrNull() else defaultNetwork
+        val (online, transport) = classifyCapabilities(defaultCapabilities, forceVpn = vpn)
+        val route = Route(routeNetwork, transport, online, vpn)
+        if (published == route) return
+        published = route
+        val previousVpn = _isVpnConnected.value
+        _isOnline.value = online
         _currentTransport.value = transport
-        _isVpnConnected.value = hasVpn
-        val vpnAttached = hasVpn && !prevVpn
-        val vpnDetached = !hasVpn && prevVpn
-        emitIfChanged(
-            event = NetworkTransitionEvent(
-                isOnline = hasInternet,
+        _isVpnConnected.value = vpn
+        _transitions.tryEmit(
+            NetworkTransitionEvent(
+                isOnline = online,
                 transport = transport,
-                hasVpn = hasVpn,
-                vpnAttached = vpnAttached,
-                vpnDetached = vpnDetached,
+                hasVpn = vpn,
+                timestampMs = nowMs,
+                vpnAttached = vpn && !previousVpn,
+                vpnDetached = !vpn && previousVpn,
             ),
-            forceEmit = vpnAttached || vpnDetached,
         )
     }
 
@@ -314,14 +285,8 @@ class NetworkReconnectMonitor @Inject constructor(
             hasInternet -> NetworkTransportKind.OTHER
             else -> NetworkTransportKind.NONE
         }
-        return hasInternet to transport
-    }
-
-    private fun emitIfChanged(event: NetworkTransitionEvent, forceEmit: Boolean = false) {
-        val signature = "${event.isOnline}|${event.transport}|${event.hasVpn}"
-        if (!forceEmit && signature == lastSignature) return
-        lastSignature = signature
-        _transitions.tryEmit(event)
+        val localLink = transport == NetworkTransportKind.WIFI || transport == NetworkTransportKind.ETHERNET
+        return (hasInternet || localLink) to transport
     }
 
     companion object {

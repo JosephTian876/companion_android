@@ -213,6 +213,7 @@ class CompanionEventsSocket private constructor(
     fun start(
         baseUrl: String,
         onUnauthorizedRecover: (suspend (String) -> String?)? = null,
+        observeNetwork: Boolean = true,
         sessionTokenProvider: suspend () -> String?,
     ) {
         val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
@@ -228,7 +229,7 @@ class CompanionEventsSocket private constructor(
         tokenProvider = sessionTokenProvider
         unauthorizedRecoverProvider = onUnauthorizedRecover
         consecutiveAuthFailures.set(0)
-        registerNetworkCallback()
+        if (observeNetwork) registerNetworkCallback() else unregisterNetworkCallback()
 
         if (running.compareAndSet(false, true)) {
             retryCount.set(0)

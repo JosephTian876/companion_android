@@ -303,6 +303,8 @@ class V180CoreGateAndLowPowerTest {
                 serverCapabilityCache = capCache,
             )
             val diagItems = diagnosticsRepo.runFullChainHealthCheck()
+            assertFalse(diagItems.single { it.id == "dns_policy" }.detail.contains("DNS"))
+            assertTrue(diagItems.single { it.id == "realtime_connection" }.status != DiagnosticStatus.PASS)
             val mapDiag = diagItems.firstOrNull { it.id == "map_companion" }
             assertNotNull(mapDiag)
             assertEquals(DiagnosticStatus.SKIPPED, mapDiag!!.status)
