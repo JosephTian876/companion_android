@@ -22,6 +22,8 @@ import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.LocationTrailPoint
 import com.companion.space.core.model.MapSceneState
+import com.companion.space.core.model.SceneAction
+import com.companion.space.core.model.SceneReply
 import com.companion.space.core.model.MomentHistoryRecord
 import com.companion.space.core.model.MomentUploadRequest
 import com.companion.space.core.model.MomentUploadResult
@@ -173,6 +175,12 @@ interface CompanionRepository {
     suspend fun fetchMapScene(): GatewayResult<MapSceneState>
     suspend fun refreshWidgetDualCitySnapshot(): Boolean = false
     suspend fun sendSceneChat(message: String): GatewayResult<String>
+    suspend fun sendSceneMessage(message: String): GatewayResult<SceneReply> =
+        when (val reply = sendSceneChat(message)) {
+            is GatewayResult.Success -> GatewayResult.Success(SceneReply(reply.data))
+            is GatewayResult.Error -> reply
+        }
+    suspend fun selectSceneAction(action: SceneAction): GatewayResult<MapSceneState> = triggerSceneAction(action.command)
     suspend fun triggerSceneAction(action: String): GatewayResult<MapSceneState>
     suspend fun triggerSceneAction(
         action: String,

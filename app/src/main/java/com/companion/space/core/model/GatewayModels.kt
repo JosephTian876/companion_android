@@ -1859,7 +1859,27 @@ data class VirtualWorldRoute(
 )
 
 @Serializable
+data class SceneAction(
+    val command: String,
+    val label: String,
+    val mood: String? = null,
+) {
+    val supported: Boolean
+        get() = command in setOf("join", "observe", "leave") ||
+            (command == "set_mood" && !mood.isNullOrBlank())
+}
+
+data class SceneReply(
+    val text: String,
+    val historyRecorded: Boolean? = null,
+    val memorySynced: Boolean? = null,
+    val delivered: Boolean? = null,
+)
+
+@Serializable
 data class MapSceneState(
+    val worldId: String = "",
+    val roleId: String = "",
     val worldName: String = "",
     val placeName: String = "",
     val roomName: String = "",
@@ -1867,7 +1887,7 @@ data class MapSceneState(
     val weatherLabel: String = "",
     val timeLabel: String = "",
     val narrative: String = "",
-    val actions: List<String> = emptyList(),
+    val actions: List<SceneAction> = emptyList(),
     val activeSpaceId: String = "",
     val backdropImageUrl: String = "",
     val indoorSpaces: List<IndoorSpaceLayout> = emptyList(),

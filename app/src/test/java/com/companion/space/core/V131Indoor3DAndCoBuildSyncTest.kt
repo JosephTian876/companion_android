@@ -604,6 +604,7 @@ class V131Indoor3DAndCoBuildSyncTest {
 
         assertEquals(
             setOf(
+                "map_changed",
                 "room_cobuild_delta",
                 "room_proposal_created",
                 "room_proposal_decided",
@@ -613,6 +614,12 @@ class V131Indoor3DAndCoBuildSyncTest {
             ),
             CompanionEventsSocket.CANONICAL_MAP_EVENT_TYPES,
         )
+        val change = socket.parsePushEvent(
+            """{"type":"ext.map.map_changed","payload":{"event_id":"change-1","kind":"layout","role_id":"a","world_id":"w","revision":3}}""",
+        ) as CompanionPushEvent.MapChanged
+        assertEquals("change-1", change.eventId)
+        assertEquals(3L, change.revision)
+        assertEquals("layout", change.kind)
     }
 
     // -------------------------------------------------------------------------

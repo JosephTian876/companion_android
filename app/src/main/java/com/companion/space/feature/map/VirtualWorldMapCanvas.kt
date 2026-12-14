@@ -256,9 +256,8 @@ fun VirtualWorldMapCanvas(
     var selectedNodeId by remember(nodes) { mutableStateOf<String?>(null) }
 
     val selectedNode = nodes.firstOrNull { it.placeId == selectedNodeId }
-    val currentNode = nodes.firstOrNull { it.isCurrent }
-        ?: nodes.firstOrNull { currentPlaceId.isNotBlank() && it.placeId == currentPlaceId }
-        ?: nodes.firstOrNull()
+    val currentNode = if (currentPlaceId.isNotBlank()) nodes.singleOrNull { it.placeId == currentPlaceId }
+        else nodes.singleOrNull { it.isCurrent }
 
     // Keep State<Float> references and read `.value` EXCLUSIVELY inside Canvas DrawScope -> 0 recompositions/frame!
     val transition = rememberInfiniteTransition(label = "virtual_world_pulse")
@@ -637,7 +636,7 @@ fun VirtualWorldMapCanvas(
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = if (node.isCurrent) "${node.name} · ${roleName}正在这里" else node.name,
+                                text = if (node == currentNode) "${node.name} · ${roleName}正在这里" else node.name,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                                 maxLines = 1,

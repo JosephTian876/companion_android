@@ -60,6 +60,9 @@ sealed interface CompanionPushEvent {
     data class IndoorLayoutUpdated(val update: IndoorLayoutUpdatedEvent) : CompanionPushEvent
     data class PhotoPinned(val pin: MapPhotoPinnedEvent) : CompanionPushEvent
     data class MemoryAdded(val memory: MapMemoryAddedEvent) : CompanionPushEvent
+    data class MapChanged(
+        val eventId: String, val revision: Long?, val scope: String, val roleId: String, val worldId: String, val kind: String,
+    ) : CompanionPushEvent
 }
 
 /**
@@ -443,6 +446,15 @@ class CompanionEventsSocket private constructor(
         val dataObj = (root["data"] as? JsonObject) ?: (root["payload"] as? JsonObject)
 
         return when (normalizeEventType(type)) {
+            "map_changed" -> {
+                val data = dataObj?.get("payload") as? JsonObject ?: dataObj ?: return null
+                fun field(name: String) = (data[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val id = field("event_id").ifBlank { return null }
+                CompanionPushEvent.MapChanged(
+                    id, field("revision").toLongOrNull(), field("scope"),
+                    field("role_id"), field("world_id"), field("kind"),
+                )
+            }
             "hello" -> {
                 val apiVer = root["api_version"]?.jsonPrimitive?.contentOrNull ?: "2.0"
                 val serverTime = root["server_time"]?.jsonPrimitive?.doubleOrNull ?: 0.0
@@ -654,6 +666,7 @@ class CompanionEventsSocket private constructor(
         }
 
         val CANONICAL_MAP_EVENT_TYPES: Set<String> = setOf(
+            "map_changed",
             "room_cobuild_delta",
             "room_proposal_created",
             "room_proposal_decided",

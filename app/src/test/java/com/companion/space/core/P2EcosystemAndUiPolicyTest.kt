@@ -152,6 +152,18 @@ class P2EcosystemAndUiPolicyTest {
             assertEquals("/map/api/mobile-bundle?include_bootstrap=1", req1.path)
             assertEquals("/map/api/mobile-bundle?include_bootstrap=0", req2.path)
             assertEquals("/map/api/mobile-bundle?include_bootstrap=1", req3.path)
+
+            server.enqueue(MockResponse().setBody("""{"ok":true,"topology_version":"topo-v3","state":{"room_id":"new"}}"""))
+            server.enqueue(MockResponse().setResponseCode(503))
+            assertTrue(client.fetchMapScene(baseUrl, "tok-1") is GatewayResult.Error)
+            server.enqueue(MockResponse().setBody("""{"ok":true,"topology_version":"topo-v3","bootstrap":{"indoor_spaces":[]}}"""))
+            val cleared = client.fetchMapScene(baseUrl, "tok-1")
+            assertTrue(cleared is GatewayResult.Success && cleared.data.indoorSpaces.isEmpty())
+            assertEquals("/map/api/mobile-bundle?include_bootstrap=0", server.takeRequest().path)
+            assertEquals("/map/api/mobile-bundle?include_bootstrap=1", server.takeRequest().path)
+            val retry = server.takeRequest()
+            assertEquals("/map/api/mobile-bundle?include_bootstrap=1", retry.path)
+            assertNull(retry.getHeader("If-None-Match"))
         } finally {
             server.shutdown()
         }

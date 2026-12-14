@@ -415,7 +415,9 @@ class V121HardwareFixesTest {
         // Universal indoor apartment floorplan hit-test & companion room match
         val apt = IndoorFloorplanModels.defaultCozyApartment()
         assertEquals(5, apt.rooms.size)
-        assertEquals("书房", IndoorFloorplanModels.resolveCompanionRoom(apt.rooms, "温暖书房")?.name)
+        assertEquals("书房", IndoorFloorplanModels.resolveCompanionRoom(apt.rooms, "书房")?.name)
+        assertNull(IndoorFloorplanModels.resolveCompanionRoom(apt.rooms, "书房", "missing-room"))
+        assertNull(IndoorFloorplanModels.resolveCompanionRoom(apt.rooms, ""))
         assertEquals("客厅", IndoorFloorplanModels.hitTestRoom(apt.rooms, 0.25f, 0.25f)?.name)
     }
 

@@ -13,6 +13,8 @@ import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.HandoffOffer
 import com.companion.space.core.model.MapSceneState
+import com.companion.space.core.model.SceneAction
+import com.companion.space.core.model.SceneReply
 import com.companion.space.core.model.NowPlayingInfo
 import com.companion.space.core.network.CompanionAvatarSyncer
 import com.companion.space.core.network.CompanionEventsSocket
@@ -299,6 +301,9 @@ class CompanionRepositoryImpl @Inject constructor(
     private suspend fun runRealtimePush(pairing: String): Unit = coroutineScope {
         networkReconnectMonitor.acquireMonitoring(NetworkReconnectMonitor.OWNER_REALTIME_PUSH_UI)
         launch {
+            val seenChanges = linkedSetOf<String>()
+            var revision: Long? = null
+            var connectedOnce = false
             eventsSocket.events.collect { event ->
                 val baseUrl = authRepository.getGatewayBaseUrl()
                 if (pairingChanged(pairing)) return@collect
@@ -399,7 +404,22 @@ class CompanionRepositoryImpl @Inject constructor(
                         )
                         scheduleMapSceneRefresh()
                     }
-                    is CompanionPushEvent.Hello -> Unit
+                    is CompanionPushEvent.MapChanged -> {
+                        val scene = _mapSceneState.value
+                        if (event.scope == "group" || (!scene?.roleId.isNullOrBlank() && event.roleId != scene?.roleId)) return@collect
+                        if (!seenChanges.add(event.eventId)) return@collect
+                        if (seenChanges.size > 64) seenChanges.remove(seenChanges.first())
+                        val gap = revision?.let { event.revision != it + 1 } ?: true
+                        revision = event.revision
+                        if (gap || event.kind in setOf("world", "layout") || scene?.worldId != event.worldId) {
+                            apiClient.invalidateMapTopologyCache(baseUrl)
+                        }
+                        scheduleMapSceneRefresh()
+                    }
+                    is CompanionPushEvent.Hello -> {
+                        if (connectedOnce) scheduleMapSceneRefresh()
+                        connectedOnce = true
+                    }
                 }
             }
         }
@@ -521,59 +541,68 @@ class CompanionRepositoryImpl @Inject constructor(
         return false
     }
 
-    override suspend fun sendSceneChat(message: String): GatewayResult<String> {
+    override suspend fun sendSceneChat(message: String): GatewayResult<String> =
+        when (val result = sendSceneMessage(message)) {
+            is GatewayResult.Success -> GatewayResult.Success(result.data.text)
+            is GatewayResult.Error -> result
+        }
+
+    override suspend fun sendSceneMessage(message: String): GatewayResult<SceneReply> {
         val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接网关")
-        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) {
-            return GatewayResult.Error("当前为纯陪伴模式，场景对话未开启", errorCode = "map_disabled")
+        if (baseUrl.isBlank() || !mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) {
+            return GatewayResult.Error("地图轻聊尚未连接")
         }
-        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.sendMapSceneChat(activeBase, token, message)
+        val scene = _mapSceneState.value
+        val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.sendMapSceneChat(activeBase, token, message, scene)
         }
-        if (res is GatewayResult.Success) {
-            hapticFeedbackEngine.perform(HapticEmotion.COMPANION_REPLY)
+        if (scene?.worldId != _mapSceneState.value?.worldId || scene?.roleId != _mapSceneState.value?.roleId) {
+            return GatewayResult.Error("场景已切换，请返回原场景查看回复")
         }
-        return res
+        return result
     }
 
     override suspend fun triggerSceneAction(action: String): GatewayResult<MapSceneState> =
         triggerSceneAction(action, roomId = null, placeId = null)
 
+    override suspend fun selectSceneAction(action: SceneAction): GatewayResult<MapSceneState> {
+        if (!action.supported || _mapSceneState.value?.actions?.contains(action) != true) {
+            return GatewayResult.Error("可用操作已变化，请刷新场景")
+        }
+        return applySceneAction(action.command, null, _mapSceneState.value?.placeId, action.mood)
+    }
+
     override suspend fun triggerSceneAction(
-        action: String,
-        roomId: String?,
-        placeId: String?,
+        action: String, roomId: String?, placeId: String?,
+    ): GatewayResult<MapSceneState> = applySceneAction(action, roomId, placeId, null)
+
+    private suspend fun applySceneAction(
+        action: String, roomId: String?, placeId: String?, mood: String?,
     ): GatewayResult<MapSceneState> {
+        val previous = _mapSceneState.value
         val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接网关")
-        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) {
-            return GatewayResult.Error("当前为纯陪伴模式，地图互动未开启", errorCode = "map_disabled")
+        if (baseUrl.isBlank() || !mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) {
+            return GatewayResult.Error("当前地图尚未连接")
         }
-        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.triggerMapPresenceAction(activeBase, token, action, roomId = roomId, placeId = placeId)
+        val result = withAutoAuthRetry(baseUrl) { url, token ->
+            apiClient.triggerMapPresenceAction(url, token, action, roomId, placeId, mood, previous)
         }
-        if (res is GatewayResult.Success) {
-            val prev = _mapSceneState.value
-            val merged = if (prev != null) {
-                res.data.copy(
-                    indoorSpaces = res.data.indoorSpaces.ifEmpty { prev.indoorSpaces },
-                    backdropImageUrl = res.data.backdropImageUrl.ifBlank { prev.backdropImageUrl },
-                    worldMapImageUrl = res.data.worldMapImageUrl.ifBlank { prev.worldMapImageUrl },
-                    virtualNodes = res.data.virtualNodes.ifEmpty { prev.virtualNodes },
-                    virtualRoutes = res.data.virtualRoutes.ifEmpty { prev.virtualRoutes },
-                )
-            } else {
-                res.data
-            }
-            _mapSceneState.value = merged
-            val resolved = enrichPresenceWithMapScene(_presence.value, merged)
-            if (resolved != _presence.value) {
-                _presence.value = resolved
-                WidgetStateStore.updateFromPresence(context, resolved)
-            }
-            return GatewayResult.Success(merged)
-        }
-        return res
+        if (result is GatewayResult.Error) return result
+        val scene = (result as GatewayResult.Success).data
+        if (_mapSceneState.value !== previous) return GatewayResult.Error("场景已更新，请核对当前位置", uncertain = true)
+        val sameWorld = previous != null && (scene.worldId.isBlank() || previous.worldId == scene.worldId)
+        val merged = if (sameWorld && previous != null) scene.copy(
+            worldId = scene.worldId.ifBlank { previous.worldId },
+            roleId = scene.roleId.ifBlank { previous.roleId },
+            indoorSpaces = scene.indoorSpaces.ifEmpty { previous.indoorSpaces },
+            virtualNodes = scene.virtualNodes.ifEmpty { previous.virtualNodes },
+            virtualRoutes = scene.virtualRoutes.ifEmpty { previous.virtualRoutes },
+        ) else scene
+        _mapSceneState.value = merged
+        val resolved = enrichPresenceWithMapScene(_presence.value, merged)
+        _presence.value = resolved
+        WidgetStateStore.updateFromPresence(context, resolved)
+        return GatewayResult.Success(merged)
     }
 
     private fun enrichPresenceWithMapScene(

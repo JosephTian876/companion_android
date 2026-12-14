@@ -268,10 +268,15 @@ class V123UiSyncAndTilesTest {
         assertEquals("piano_room", IndoorFloorplanModels.resolveCompanionRoom(f1.rooms, "琴房", "piano_room")?.id)
         assertEquals("F2", IndoorFloorplanModels.resolveActiveFloor(space, "F2", "music_room", "音乐房").floorId)
 
+        val before = server.requestCount
+        assertTrue(apiClient.triggerMapPresenceAction(baseUrl, "tok-123", "泡杯热茶") is GatewayResult.Error)
+        assertTrue(apiClient.triggerMapPresenceAction(baseUrl, "tok-123", "enter_room") is GatewayResult.Error)
+        assertEquals(before, server.requestCount)
+
         // Scene chat & enter_room action sync cleanly
         val chatRes = apiClient.sendMapSceneChat(baseUrl, "tok-123", "在忙什么？")
         assertTrue(chatRes is GatewayResult.Success)
-        assertEquals("窗外起风了，进来喝杯热茶吧。", (chatRes as GatewayResult.Success).data)
+        assertEquals("窗外起风了，进来喝杯热茶吧。", (chatRes as GatewayResult.Success).data.text)
 
         val actionRes = apiClient.triggerMapPresenceAction(baseUrl, "tok-123", "enter_room", roomId = "music_room", placeId = "harbor:apt")
         assertTrue(actionRes is GatewayResult.Success)

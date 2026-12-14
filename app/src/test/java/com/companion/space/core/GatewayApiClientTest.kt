@@ -603,11 +603,15 @@ class GatewayApiClientTest {
 
         val chatRes = client.sendMapSceneChat(baseUrl, "sess_map_token", "在想什么呢？")
         assertTrue("Expected Success on delayed scene chat, got $chatRes", chatRes is GatewayResult.Success)
-        assertEquals("慢慢想清楚啦，窗边泡好了热茶。", (chatRes as GatewayResult.Success).data)
+        assertEquals("慢慢想清楚啦，窗边泡好了热茶。", (chatRes as GatewayResult.Success).data.text)
         assertEquals(90_000, observedTimeouts["/map/api/scene/chat"])
 
         val recorded = server.takeRequest()
         assertEquals("/map/api/scene/chat", recorded.path)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"ok":false,"status":"unavailable","message":"offline"}}"""))
+        assertTrue(client.sendMapSceneChat(baseUrl, "sess_map_token", "test") is GatewayResult.Error)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"scene_snapshot":{"status_line":"status"}}}"""))
+        assertTrue(client.sendMapSceneChat(baseUrl, "sess_map_token", "test") is GatewayResult.Error)
         assertEquals("POST", recorded.method)
         val sentJson = json.parseToJsonElement(recorded.body.readUtf8()).jsonObject
         assertEquals("在想什么呢？", sentJson["text"]?.jsonPrimitive?.content)

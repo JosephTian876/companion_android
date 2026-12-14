@@ -114,6 +114,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
@@ -1096,7 +1097,7 @@ fun MapStageScreen(
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = "仅在地图内温柔回复并悄悄同步记忆上下文",
+                            text = "在当前地图场景里轻聊，记忆保存以小屋回执为准",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
@@ -1179,7 +1180,7 @@ private fun NativeSceneStageContent(
     bottomClearance: androidx.compose.ui.unit.Dp,
     onRefreshScene: () -> Unit,
     onOpenIndoor: () -> Unit,
-    onTriggerAction: (String) -> Unit,
+    onTriggerAction: (com.companion.space.core.model.SceneAction) -> Unit,
     onSendChat: (String) -> Unit,
 ) {
     val colors = BotanicalTheme.colors
@@ -1277,9 +1278,7 @@ private fun NativeSceneStageContent(
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
-                    val actions = scene?.actions.orEmpty().ifEmpty {
-                        listOf("泡杯热茶", "窗边看雨", "靠过来休息", "聊会儿天")
-                    }
+                    val actions = scene?.actions.orEmpty()
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1289,7 +1288,7 @@ private fun NativeSceneStageContent(
                             AssistChip(
                                 onClick = { onTriggerAction(action) },
                                 shape = MaterialTheme.shapes.small,
-                                label = { Text(action, maxLines = 1, softWrap = false) },
+                                label = { Text(action.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                     }
@@ -1340,7 +1339,7 @@ private fun IndoorStageContent(
     bottomClearance: androidx.compose.ui.unit.Dp,
     onRefreshScene: () -> Unit,
     onInviteToRoom: (IndoorRoomLayout, String) -> Unit,
-    onTriggerAction: (String) -> Unit,
+    onTriggerAction: (com.companion.space.core.model.SceneAction) -> Unit,
     onSendChat: (String) -> Unit,
 ) {
     val colors = BotanicalTheme.colors
@@ -1457,9 +1456,7 @@ private fun IndoorStageContent(
                         onInviteToRoom = onInviteToRoom,
                     )
 
-                    val actions = scene?.actions.orEmpty().ifEmpty {
-                        listOf("泡杯热茶", "窗边看雨", "靠过来休息", "聊会儿天")
-                    }
+                    val actions = scene?.actions.orEmpty()
                     Spacer(modifier = Modifier.height(12.dp))
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -1470,7 +1467,7 @@ private fun IndoorStageContent(
                             AssistChip(
                                 onClick = { onTriggerAction(action) },
                                 shape = MaterialTheme.shapes.small,
-                                label = { Text(action, maxLines = 1, softWrap = false) },
+                                label = { Text(action.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                     }
