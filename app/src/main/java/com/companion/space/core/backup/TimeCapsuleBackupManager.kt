@@ -11,6 +11,7 @@ import com.companion.space.core.database.AnniversaryDao
 import com.companion.space.core.database.AnniversaryEntity
 import com.companion.space.core.database.CompanionDatabase
 import com.companion.space.core.database.DiaryEntryDao
+import com.companion.space.core.location.CoordinateSystemDetector
 import com.companion.space.core.database.DiaryEntryEntity
 import com.companion.space.core.database.GameStatsDao
 import com.companion.space.core.database.GameStatsEntity
@@ -700,6 +701,7 @@ data class TimeCapsuleSummary(
     val archiveBytes: Int = 0,
     val archiveBytesLong: Long = archiveBytes.toLong(),
     val formatVersion: Int = TimeCapsuleCrypto.FORMAT_VERSION_V2,
+    val pausedCount: Int = 0,
 ) {
     val totalRecords: Int
         get() = diaryCount + anniversaryCount + gameStatsCount + localBookCount + savedPlaceCount + momentCount
@@ -710,7 +712,8 @@ data class TimeCapsuleSummary(
     }
 
     fun toRestoreSuccessMessage(): String {
-        return "已安全恢复时光胶囊（新增/合并 手记 $diaryCount · 纪念日 $anniversaryCount · 战绩 $gameStatsCount · 地点 $savedPlaceCount · 附件 $mediaFileCount）"
+        val paused = if (pausedCount > 0) "。$pausedCount 篇待发手记仅保存在本机，确认后再分享" else ""
+        return "已恢复手记 $diaryCount · 纪念日 $anniversaryCount · 战绩 $gameStatsCount · 书籍 $localBookCount · 地点 $savedPlaceCount · 此刻 $momentCount · 附件 $mediaFileCount$paused"
     }
 }
 
@@ -852,15 +855,17 @@ class TimeCapsuleBackupManager private constructor(
 
                 val staged = stageExportMedia(
                     rawPath = clean,
-                    currentTotalBytes = mediaBytesTotal,
                     tempExportFiles = tempExportFiles,
-                ) ?: return clean
+                ) ?: throw TimeCapsuleFormatException("存在无法读取或过大的附件，备份未完成。请检查附件后重试。")
 
                 val existingByHash = mediaBySha256[staged.sha256]
                 val effectiveEntryName = if (existingByHash != null) {
                     if (staged.deleteAfterExport) runCatching { staged.sourceFile.delete() }
                     existingByHash.entryName
                 } else {
+                    if (mediaBytesTotal + staged.byteLength > MAX_TOTAL_MEDIA_BYTES) {
+                        throw TimeCapsuleFormatException("附件总量超过上限，备份未完成")
+                    }
                     mediaBytesTotal += staged.byteLength
                     mediaBySha256[staged.sha256] = staged
                     staged.entryName
@@ -981,29 +986,29 @@ class TimeCapsuleBackupManager private constructor(
                 // 2. records.ndjson (streamed line-by-line, zero giant JSON allocation)
                 zos.putNextEntry(ZipEntry(ZIP_ENTRY_RECORDS))
                 val writer = BufferedWriter(OutputStreamWriter(zos, StandardCharsets.UTF_8))
-                diaryRecords.forEach { r ->
-                    writer.write(json.encodeToString(TimeCapsuleNdjsonLine(kind = KIND_DIARY, diary = r)))
+                fun writeRecord(record: TimeCapsuleNdjsonLine) {
+                    val line = json.encodeToString(record)
+                    if (line.length > MAX_RECORD_CHARS) throw TimeCapsuleFormatException("有一条记录过大，备份未完成")
+                    writer.write(line)
                     writer.newLine()
+                }
+                diaryRecords.forEach { r ->
+                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_DIARY, diary = r))
                 }
                 anniversaryRecords.forEach { r ->
-                    writer.write(json.encodeToString(TimeCapsuleNdjsonLine(kind = KIND_ANNIVERSARY, anniversary = r)))
-                    writer.newLine()
+                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_ANNIVERSARY, anniversary = r))
                 }
                 gameStatsRecords.forEach { r ->
-                    writer.write(json.encodeToString(TimeCapsuleNdjsonLine(kind = KIND_GAME_STATS, gameStats = r)))
-                    writer.newLine()
+                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_GAME_STATS, gameStats = r))
                 }
                 localBookRecords.forEach { r ->
-                    writer.write(json.encodeToString(TimeCapsuleNdjsonLine(kind = KIND_LOCAL_BOOK, localBook = r)))
-                    writer.newLine()
+                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_LOCAL_BOOK, localBook = r))
                 }
                 savedPlaceRecords.forEach { r ->
-                    writer.write(json.encodeToString(TimeCapsuleNdjsonLine(kind = KIND_SAVED_PLACE, savedPlace = r)))
-                    writer.newLine()
+                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_SAVED_PLACE, savedPlace = r))
                 }
                 momentRecords.forEach { r ->
-                    writer.write(json.encodeToString(TimeCapsuleNdjsonLine(kind = KIND_MOMENT, moment = r)))
-                    writer.newLine()
+                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_MOMENT, moment = r))
                 }
                 writer.flush()
                 zos.closeEntry()
@@ -1013,12 +1018,17 @@ class TimeCapsuleBackupManager private constructor(
                 val ioBuf = ByteArray(STREAM_BUFFER_BYTES)
                 for (staged in mediaBySha256.values) {
                     zos.putNextEntry(ZipEntry("$ZIP_MEDIA_DIR_PREFIX${staged.entryName}"))
+                    val digest = MessageDigest.getInstance("SHA-256")
                     FileInputStream(staged.sourceFile).use { fis ->
                         while (true) {
                             val read = fis.read(ioBuf)
                             if (read == -1) break
+                            digest.update(ioBuf, 0, read)
                             zos.write(ioBuf, 0, read)
                         }
+                    }
+                    if (bytesToHex(digest.digest()) != staged.sha256) {
+                        throw TimeCapsuleFormatException("导出时附件发生变化，请重新备份")
                     }
                     zos.closeEntry()
                 }
@@ -1100,7 +1110,6 @@ class TimeCapsuleBackupManager private constructor(
         newlyCreatedMediaFiles: MutableList<File>,
     ): TimeCapsuleSummary {
         val restoredDir = File(mediaRootDir, "restored_media").apply { mkdirs() }
-        val restoredDirCanonical = restoredDir.canonicalPath
 
         val diaries = mutableListOf<TimeCapsuleDiaryRecord>()
         val anniversaries = mutableListOf<TimeCapsuleAnniversaryRecord>()
@@ -1110,7 +1119,8 @@ class TimeCapsuleBackupManager private constructor(
         val moments = mutableListOf<TimeCapsuleMomentRecord>()
         val entryNameToRestoredPath = mutableMapOf<String, String>()
         var restoredMediaCount = 0
-        var sawManifest = false
+        var inventory: TimeCapsuleManifestV2? = null
+        val archiveEntries = mutableSetOf<String>()
         var totalMediaBytesRestored = 0L
 
         val decIn = TimeCapsuleCrypto.openV2DecryptingStream(input, passphrase)
@@ -1120,10 +1130,9 @@ class TimeCapsuleBackupManager private constructor(
             val ioBuf = ByteArray(STREAM_BUFFER_BYTES)
             while (true) {
                 val entry = zis.nextEntry ?: break
-                val name = entry.name.replace('\\', '/').trimStart('/')
-                if (entry.isDirectory || name.contains("..")) {
-                    zis.closeEntry()
-                    continue
+                val name = entry.name
+                if (entry.isDirectory || !archiveEntries.add(name)) {
+                    throw TimeCapsuleFormatException("备份包含重复或无效的文件")
                 }
                 when {
                     name == ZIP_ENTRY_MANIFEST -> {
@@ -1134,23 +1143,30 @@ class TimeCapsuleBackupManager private constructor(
                         if (manifest.schemaVersion > TimeCapsuleCrypto.FORMAT_VERSION_V2) {
                             throw TimeCapsuleFormatException("该备份由更新版本创建（schema v${manifest.schemaVersion}），请升级应用后恢复")
                         }
-                        sawManifest = true
+                        if (manifest.schemaVersion != TimeCapsuleCrypto.FORMAT_VERSION_V2 || manifest.format != "cspace-v2") {
+                            throw TimeCapsuleFormatException("备份清单版本不匹配")
+                        }
+                        inventory = manifest
                     }
 
                     name == ZIP_ENTRY_RECORDS -> {
                         val reader = BufferedReader(InputStreamReader(zis, StandardCharsets.UTF_8))
                         while (true) {
-                            val line = reader.readLine() ?: break
+                            val line = readRecordLine(reader) ?: break
                             val trimmed = line.trim()
                             if (trimmed.isEmpty()) continue
                             val record = json.decodeFromString<TimeCapsuleNdjsonLine>(trimmed)
+                            if (listOfNotNull(record.diary, record.anniversary, record.gameStats,
+                                    record.localBook, record.savedPlace, record.moment).size != 1
+                            ) throw TimeCapsuleFormatException("备份记录内容不完整")
                             when (record.kind) {
-                                KIND_DIARY -> record.diary?.let { diaries += it }
-                                KIND_ANNIVERSARY -> record.anniversary?.let { anniversaries += it }
-                                KIND_GAME_STATS -> record.gameStats?.let { gameStats += it }
-                                KIND_LOCAL_BOOK -> record.localBook?.let { localBooks += it }
-                                KIND_SAVED_PLACE -> record.savedPlace?.let { savedPlaces += it }
-                                KIND_MOMENT -> record.moment?.let { moments += it }
+                                KIND_DIARY -> diaries += requireNotNull(record.diary)
+                                KIND_ANNIVERSARY -> anniversaries += requireNotNull(record.anniversary)
+                                KIND_GAME_STATS -> gameStats += requireNotNull(record.gameStats)
+                                KIND_LOCAL_BOOK -> localBooks += requireNotNull(record.localBook)
+                                KIND_SAVED_PLACE -> savedPlaces += requireNotNull(record.savedPlace)
+                                KIND_MOMENT -> moments += requireNotNull(record.moment)
+                                else -> throw TimeCapsuleFormatException("备份包含未知类型的记录，请检查应用版本")
                             }
                         }
                     }
@@ -1158,8 +1174,7 @@ class TimeCapsuleBackupManager private constructor(
                     name.startsWith(ZIP_MEDIA_DIR_PREFIX) -> {
                         val rawEntryFileName = name.removePrefix(ZIP_MEDIA_DIR_PREFIX)
                         if (rawEntryFileName.isBlank() || rawEntryFileName.contains('/')) {
-                            zis.closeEntry()
-                            continue
+                            throw TimeCapsuleFormatException("备份附件名称无效")
                         }
                         val ext = extractSafeExtension(rawEntryFileName)
                         val tmpFile = File(restoredDir, ".tmp_${UUID.randomUUID()}.part")
@@ -1180,37 +1195,22 @@ class TimeCapsuleBackupManager private constructor(
                                     fos.write(ioBuf, 0, read)
                                 }
                             }
-                            if (fileBytes <= 0L) {
-                                runCatching { tmpFile.delete() }
-                                zis.closeEntry()
-                                continue
-                            }
                             val sha256Hex = bytesToHex(digest.digest())
-                            val targetFile = File(restoredDir, "$sha256Hex.$ext")
-                            if (!targetFile.canonicalPath.startsWith(restoredDirCanonical + File.separator)) {
-                                runCatching { tmpFile.delete() }
-                                zis.closeEntry()
-                                continue
+                            if (fileBytes <= 0L || rawEntryFileName != "$sha256Hex.$ext") {
+                                throw TimeCapsuleFormatException("备份附件校验失败")
                             }
-                            if (targetFile.isFile && targetFile.length() == fileBytes) {
-                                // Content-addressed deduplication: identical SHA-256 already exists on disk!
-                                runCatching { tmpFile.delete() }
-                            } else {
-                                if (!tmpFile.renameTo(targetFile)) {
-                                    tmpFile.copyTo(targetFile, overwrite = false)
-                                    runCatching { tmpFile.delete() }
-                                }
-                                newlyCreatedMediaFiles += targetFile
-                            }
+                            val targetFile = installRestoredFile(
+                                restoredDir, tmpFile, sha256Hex, ext, newlyCreatedMediaFiles,
+                            )
                             totalMediaBytesRestored += fileBytes
                             entryNameToRestoredPath["$MEDIA_REF_PREFIX$rawEntryFileName"] = targetFile.absolutePath
-                            entryNameToRestoredPath["$MEDIA_REF_PREFIX$sha256Hex.$ext"] = targetFile.absolutePath
                             restoredMediaCount++
                         } catch (e: Throwable) {
                             runCatching { tmpFile.delete() }
                             throw e
                         }
                     }
+                    else -> throw TimeCapsuleFormatException("备份包含未知文件")
                 }
                 zis.closeEntry()
             }
@@ -1219,11 +1219,13 @@ class TimeCapsuleBackupManager private constructor(
             totalWireBytes = stream.totalWireBytesRead
         }
 
-        if (!sawManifest && diaries.isEmpty() && anniversaries.isEmpty() && gameStats.isEmpty() &&
-            localBooks.isEmpty() && savedPlaces.isEmpty() && moments.isEmpty()
-        ) {
-            throw TimeCapsuleFormatException("备份容器缺少有效清单数据")
-        }
+        val manifest = inventory ?: throw TimeCapsuleFormatException("备份缺少清单")
+        if (ZIP_ENTRY_RECORDS !in archiveEntries ||
+            manifest.diaryCount != diaries.size || manifest.anniversaryCount != anniversaries.size ||
+            manifest.gameStatsCount != gameStats.size || manifest.localBookCount != localBooks.size ||
+            manifest.savedPlaceCount != savedPlaces.size || manifest.momentCount != moments.size ||
+            manifest.mediaFileCount != restoredMediaCount
+        ) throw TimeCapsuleFormatException("备份内容和清单不一致，已取消恢复")
 
         return commitRestoredEntitiesAtomically(
             diaries = diaries,
@@ -1249,31 +1251,34 @@ class TimeCapsuleBackupManager private constructor(
         val payload = json.decodeFromString<TimeCapsulePayload>(
             String(plainJsonBytes, StandardCharsets.UTF_8),
         )
-        if (payload.schemaVersion > 1) {
+        if (payload.schemaVersion != 1) {
             throw TimeCapsuleFormatException("该备份由更新版本创建（schema v${payload.schemaVersion}），请升级应用后恢复")
         }
 
         val restoredDir = File(mediaRootDir, "restored_media").apply { mkdirs() }
-        val restoredDirCanonical = restoredDir.canonicalPath
         val keyToRestoredPath = mutableMapOf<String, String>()
         var restoredMediaCount = 0
         payload.mediaFiles.forEach { attachment ->
-            val decoded = runCatching { Base64.getDecoder().decode(attachment.base64Content) }.getOrNull()
-                ?: return@forEach
-            if (decoded.isEmpty() || decoded.size.toLong() > MAX_SINGLE_MEDIA_BYTES) return@forEach
-            val sha256Hex = sha256HexOfBytes(decoded)
-            val ext = extractSafeExtension(attachment.fileName)
-            // Content-addressed filename guarantees importing multiple v1 backups NEVER overwrites old photos!
-            val targetFile = File(restoredDir, "$sha256Hex.$ext")
-            if (!targetFile.canonicalPath.startsWith(restoredDirCanonical + File.separator)) {
-                return@forEach
+            val ref = MEDIA_REF_PREFIX + attachment.key
+            if (attachment.key.isBlank() || ref in keyToRestoredPath) {
+                throw TimeCapsuleFormatException("旧版备份的附件编号无效")
             }
-            if (!targetFile.isFile || targetFile.length() != decoded.size.toLong()) {
-                targetFile.writeBytes(decoded)
-                newlyCreatedMediaFiles += targetFile
+            val decoded = Base64.getDecoder().decode(attachment.base64Content)
+            if (decoded.isEmpty() || decoded.size.toLong() > MAX_SINGLE_MEDIA_BYTES) {
+                throw TimeCapsuleFormatException("旧版备份的附件大小无效")
             }
-            keyToRestoredPath["$MEDIA_REF_PREFIX${attachment.key}"] = targetFile.absolutePath
-            restoredMediaCount++
+            val tmpFile = File.createTempFile("restore-", ".part", restoredDir)
+            try {
+                tmpFile.writeBytes(decoded)
+                val file = installRestoredFile(
+                    restoredDir, tmpFile, sha256HexOfBytes(decoded),
+                    extractSafeExtension(attachment.fileName), newlyCreatedMediaFiles,
+                )
+                keyToRestoredPath[ref] = file.absolutePath
+                restoredMediaCount++
+            } finally {
+                tmpFile.delete()
+            }
         }
 
         return commitRestoredEntitiesAtomically(
@@ -1303,12 +1308,21 @@ class TimeCapsuleBackupManager private constructor(
         formatVersion: Int,
     ): TimeCapsuleSummary {
         fun resolveRestoredRef(ref: String): String {
-            if (ref.startsWith(MEDIA_REF_PREFIX)) {
-                return refToRestoredPath[ref].orEmpty()
-            }
-            return ref
+            if (ref.isBlank()) return ""
+            return refToRestoredPath[ref]
+                ?: throw TimeCapsuleFormatException("备份中有附件缺失，已保留现有资料")
+        }
+        // Validate even records that would be skipped in favor of a newer local edit.
+        val references = buildSet {
+            diaries.forEach { add(it.imageRef); add(it.audioRef) }
+            localBooks.forEach { add(it.localFileRef) }
+            remove("")
+        }
+        if (references != refToRestoredPath.keys) {
+            throw TimeCapsuleFormatException("备份中的附件与记录不一致，已取消恢复")
         }
 
+        var pausedCount = 0
         var mergedDiaries = 0
         var mergedAnniversaries = 0
         var mergedGameStats = 0
@@ -1362,16 +1376,17 @@ class TimeCapsuleBackupManager private constructor(
                 if (existing == null || d.updatedAtMs > existing.updatedAtMs) {
                     val savedId = diaryEntryDao.upsert(entity)
                     byStableId[stableId] = entity.copy(id = if (savedId > 0L) savedId else entity.id)
+                    if (paused) pausedCount++
                     mergedDiaries++
                 }
             }
 
             // 2. Anniversaries
             val existingAnniversaries = anniversaryDao.getAll()
-                .map { "${it.title}|${it.targetDateIso}" }
+                .map { TimeCapsuleAnniversaryRecord(it.title, it.targetDateIso, it.emoji, it.note) }
                 .toHashSet()
             anniversaries.forEach { a ->
-                if (existingAnniversaries.add("${a.title}|${a.targetDateIso}")) {
+                if (existingAnniversaries.add(a)) {
                     anniversaryDao.upsert(
                         AnniversaryEntity(
                             id = 0L,
@@ -1387,7 +1402,7 @@ class TimeCapsuleBackupManager private constructor(
 
             // 3. Game Stats (monotonic max merge)
             gameStats.forEach { g ->
-                if (g.gameType.isBlank()) return@forEach
+                if (g.gameType.isBlank()) throw TimeCapsuleFormatException("备份中的游戏记录缺少类型")
                 val existing = gameStatsDao.getByType(g.gameType)
                 val merged = if (existing == null) {
                     GameStatsEntity(
@@ -1400,24 +1415,38 @@ class TimeCapsuleBackupManager private constructor(
                     )
                 } else {
                     existing.copy(
-                        gameTitle = g.gameTitle.ifBlank { existing.gameTitle },
+                        gameTitle = if (g.lastPlayedAtMs >= existing.lastPlayedAtMs) {
+                            g.gameTitle.ifBlank { existing.gameTitle }
+                        } else existing.gameTitle,
                         userWins = maxOf(existing.userWins, g.userWins),
                         companionWins = maxOf(existing.companionWins, g.companionWins),
                         draws = maxOf(existing.draws, g.draws),
                         lastPlayedAtMs = maxOf(existing.lastPlayedAtMs, g.lastPlayedAtMs),
                     )
                 }
-                gameStatsDao.upsert(merged)
-                mergedGameStats++
+                if (existing != merged) {
+                    gameStatsDao.upsert(merged)
+                    mergedGameStats++
+                }
             }
 
-            // 4. Local Books
-            val existingBooks = localBookDao.getAll()
-                .associateBy { "${it.title}|${it.fileName}" }
-            localBooks.forEach { b ->
-                val existing = existingBooks["${b.title}|${b.fileName}"]
+            // Compare file contents as well as display names. Never attach a different
+            // file to a newer bookmark just because its title and filename happen to match.
+            fun bookKey(title: String, name: String, path: String): Triple<String, String, String> {
+                val file = resolveSafeLocalFile(path)
+                val hash = if (file?.isFile == true) sha256HexOfFile(file) else path
+                return Triple(title, name, hash)
+            }
+            val existingBooks = localBookDao.getAll().groupBy {
+                bookKey(it.title, it.fileName, it.localPath)
+            }.mapValues { (_, editions) -> editions.maxBy { it.updatedAtMs } }
+            val incomingBooks = localBooks.groupBy {
+                bookKey(it.title, it.fileName, resolveRestoredRef(it.localFileRef))
+            }
+            incomingBooks.forEach { (key, editions) ->
+                val b = editions.maxBy { it.updatedAtMs }
+                val existing = existingBooks[key]
                 if (existing == null || b.updatedAtMs > existing.updatedAtMs) {
-                    val resolvedBookPath = resolveRestoredRef(b.localFileRef).ifBlank { existing?.localPath.orEmpty() }
                     localBookDao.upsert(
                         LocalBookEntity(
                             id = existing?.id ?: 0L,
@@ -1427,8 +1456,8 @@ class TimeCapsuleBackupManager private constructor(
                             chapterTitle = b.chapterTitle,
                             paragraphIndex = b.paragraphIndex,
                             totalParagraphs = b.totalParagraphs,
-                            localPath = resolvedBookPath,
-                            syncedToServer = b.syncedToServer,
+                            localPath = resolveRestoredRef(b.localFileRef),
+                            syncedToServer = existing?.syncedToServer == true,
                             updatedAtMs = b.updatedAtMs,
                         ),
                     )
@@ -1438,10 +1467,16 @@ class TimeCapsuleBackupManager private constructor(
 
             // 5. Saved Places
             val existingPlaces = savedPlaceDao.getAll()
-                .map { "${it.name}|${it.kind}" }
+                .map { TimeCapsuleSavedPlaceRecord(it.name, it.kind, it.latitude, it.longitude,
+                    it.radiusMeters, it.aliasesCsv, it.parentName, it.coordSystem) }
                 .toHashSet()
-            savedPlaces.forEach { p ->
-                if (existingPlaces.add("${p.name}|${p.kind}")) {
+            savedPlaces.forEach { place ->
+                val (latitude, longitude) = CoordinateSystemDetector.toCanonicalWgs84(
+                    place.latitude, place.longitude, place.coordSystem,
+                )
+                require(latitude in -90.0..90.0 && longitude in -180.0..180.0 && place.radiusMeters > 0f)
+                val p = place.copy(latitude = latitude, longitude = longitude, coordSystem = "wgs84")
+                if (existingPlaces.add(p)) {
                     savedPlaceDao.upsert(
                         SavedPlaceEntity(
                             id = 0L,
@@ -1460,12 +1495,11 @@ class TimeCapsuleBackupManager private constructor(
             }
 
             // 6. Moment History
-            val existingMoments = momentHistoryDao.getAll()
-                .map { it.momentId.ifBlank { "${it.createdAtMs}|${it.caption}" } }
-                .toHashSet()
+            val existingMoments = momentHistoryDao.getAll().map {
+                TimeCapsuleMomentRecord(it.momentId, it.kind, it.caption, it.locationLabel, it.pinnedToMap, it.createdAtMs)
+            }.toHashSet()
             moments.forEach { m ->
-                val key = m.momentId.ifBlank { "${m.createdAtMs}|${m.caption}" }
-                if (existingMoments.add(key)) {
+                if (existingMoments.add(m)) {
                     momentHistoryDao.insert(
                         MomentHistoryEntity(
                             id = 0L,
@@ -1484,6 +1518,7 @@ class TimeCapsuleBackupManager private constructor(
 
         return TimeCapsuleSummary(
             diaryCount = mergedDiaries,
+            pausedCount = pausedCount,
             anniversaryCount = mergedAnniversaries,
             gameStatsCount = mergedGameStats,
             localBookCount = mergedBooks,
@@ -1496,9 +1531,45 @@ class TimeCapsuleBackupManager private constructor(
         )
     }
 
+    private fun installRestoredFile(
+        directory: File,
+        staged: File,
+        digest: String,
+        extension: String,
+        created: MutableList<File>,
+    ): File {
+        val target = File(directory, "$digest.$extension")
+        if (target.canonicalFile.parentFile != directory.canonicalFile) {
+            throw TimeCapsuleFormatException("备份附件路径无效")
+        }
+        if (target.exists()) {
+            if (!target.isFile || target.length() != staged.length() || sha256HexOfFile(target) != digest) {
+                throw TimeCapsuleFormatException("本机有同名但内容不同的附件，已保留原件并取消恢复")
+            }
+            staged.delete()
+        } else {
+            java.nio.file.Files.move(staged.toPath(), target.toPath())
+            created += target
+        }
+        return target
+    }
+
+    private fun readRecordLine(reader: BufferedReader): String? {
+        val line = StringBuilder()
+        while (true) {
+            when (val ch = reader.read()) {
+                -1 -> return if (line.isEmpty()) null else line.toString()
+                10 -> return line.toString()
+                else -> {
+                    if (line.length >= MAX_RECORD_CHARS) throw TimeCapsuleFormatException("备份中单条记录过大")
+                    line.append(ch.toChar())
+                }
+            }
+        }
+    }
+
     private fun stageExportMedia(
         rawPath: String,
-        currentTotalBytes: Long,
         tempExportFiles: MutableList<File>,
     ): StagedExportMedia? {
         // 1. Android gallery / SAF content:// URI streaming export
@@ -1517,7 +1588,7 @@ class TimeCapsuleBackupManager private constructor(
                             val read = ins.read(buf)
                             if (read == -1) break
                             total += read
-                            if (total > MAX_SINGLE_MEDIA_BYTES || currentTotalBytes + total > MAX_TOTAL_MEDIA_BYTES) {
+                            if (total > MAX_SINGLE_MEDIA_BYTES) {
                                 return@runCatching false
                             }
                             digest.update(buf, 0, read)
@@ -1548,7 +1619,7 @@ class TimeCapsuleBackupManager private constructor(
         val file = resolveSafeLocalFile(rawPath) ?: return null
         if (!file.isFile || !file.canRead()) return null
         val len = file.length()
-        if (len <= 0L || len > MAX_SINGLE_MEDIA_BYTES || currentTotalBytes + len > MAX_TOTAL_MEDIA_BYTES) {
+        if (len <= 0L || len > MAX_SINGLE_MEDIA_BYTES) {
             return null
         }
         val sha256 = runCatching { sha256HexOfFile(file) }.getOrNull() ?: return null
@@ -1658,6 +1729,7 @@ class TimeCapsuleBackupManager private constructor(
         private const val MAX_SINGLE_MEDIA_BYTES = 128L * 1024L * 1024L
         private const val MAX_TOTAL_MEDIA_BYTES = 256L * 1024L * 1024L
         private const val MAX_V1_ARCHIVE_READ_BYTES = 48 * 1024 * 1024
+        private const val MAX_RECORD_CHARS = 2 * 1024 * 1024
         private const val MAX_MANIFEST_BYTES = 256 * 1024
 
         private const val ZIP_ENTRY_MANIFEST = "manifest.json"

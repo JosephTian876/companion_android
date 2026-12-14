@@ -826,6 +826,19 @@ class V100Beta3FlagshipSuiteTest {
             assertTrue(truncRes.exceptionOrNull() is TimeCapsulePassphraseException)
             assertEquals(0, dstDb.diaryEntryDao().getAll().size)
 
+            // Authenticated bytes are insufficient if the manifest and actual records disagree.
+            val invalid = ByteArrayOutputStream()
+            val encrypted = TimeCapsuleCrypto.openV2EncryptingStream(invalid, "capsule-v2-pass", 10_000)
+            java.util.zip.ZipOutputStream(encrypted).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+                zip.write("""{"schemaVersion":2,"format":"cspace-v2","diaryCount":1}""".encodeToByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("records.ndjson"))
+                zip.closeEntry()
+            }
+            assertTrue(dstManager.importFromStream(ByteArrayInputStream(invalid.toByteArray()), "capsule-v2-pass").isFailure)
+            assertTrue(dstDb.diaryEntryDao().getAll().isEmpty())
+
             // Import valid backup A into dstDb
             val importA = FileInputStream(archiveAFile).use { fis ->
                 dstManager.importFromStream(fis, "capsule-v2-pass")
@@ -839,6 +852,14 @@ class V100Beta3FlagshipSuiteTest {
             assertTrue(restoredContentPhotoFile.isFile)
             assertArrayEquals(bytesA, restoredPhotoAFile.readBytes())
             assertArrayEquals(contentPhotoBytes, restoredContentPhotoFile.readBytes())
+
+            val damaged = bytesA.copyOf().also { it[0] = (it[0] + 1).toByte() }
+            restoredPhotoAFile.writeBytes(damaged)
+            FileInputStream(archiveAFile).use {
+                assertTrue(dstManager.importFromStream(it, "capsule-v2-pass").isFailure)
+            }
+            assertArrayEquals(damaged, restoredPhotoAFile.readBytes())
+            restoredPhotoAFile.writeBytes(bytesA)
 
             // Rename diary title locally -> re-import backup A -> MUST NOT duplicate diary!
             val renamed = restoredAfterA[0].copy(
