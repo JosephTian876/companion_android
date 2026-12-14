@@ -437,9 +437,9 @@ class Beta4GatewayContractTest {
                 authRepository = fakeAuth,
                 apiClient = apiClient,
                 momentHistoryDao = fakeDao,
-                hapticFeedbackEngine = object : HapticFeedbackEngine {
-                    override fun perform(emotion: HapticEmotion) = Unit
-                },
+                settings = store,
+                delivery = mockk(),
+                context = mockk(),
                 mapFeatureGate = mapGate,
             )
             val momRes = momentRepo.sendMoment(

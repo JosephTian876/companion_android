@@ -547,6 +547,11 @@ class Wave2BFlagshipIdeasTest {
         override suspend fun getAll(): List<DiaryEntryEntity> = items.toList()
         override suspend fun getById(id: Long): DiaryEntryEntity? = items.firstOrNull { it.id == id }
         override suspend fun insert(entity: DiaryEntryEntity): Long = upsert(entity)
+        override suspend fun cancelShare(id: Long, key: String) = error("unused")
+        override suspend fun pendingIds(pairing: String, after: Long, limit: Int) = emptyList<Long>()
+        override suspend fun queueShare(id: Long, stableId: String, version: Long, pairing: String, key: String, payload: String) = error("unused")
+        override suspend fun setDelivery(id: Long, key: String, state: String) = error("unused")
+        override suspend fun finishShare(id: Long, key: String, state: String, momentId: String, syncedAt: Long) = error("unused")
         override suspend fun attachmentInUse(path: String) = items.any { it.imageUri == path || it.audioUri == path }
         override suspend fun updateExisting(entity: DiaryEntryEntity): Int {
             if (getById(entity.id) == null) return 0

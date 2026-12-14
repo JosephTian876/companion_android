@@ -228,6 +228,10 @@ interface LocationRepository {
 interface MomentRepository {
     val recentMoments: Flow<List<MomentHistoryRecord>>
     suspend fun sendMoment(request: MomentUploadRequest): GatewayResult<MomentUploadResult>
+    suspend fun sendDiary(entry: DiaryEntry, request: MomentUploadRequest): GatewayResult<MomentUploadResult> =
+        sendMoment(request)
+    suspend fun retryDiary(id: Long): GatewayResult<MomentUploadResult> = GatewayResult.Error("请重新确认分享")
+    suspend fun cancelDiary(id: Long): Boolean = false
 }
 
 interface TogetherRepository {

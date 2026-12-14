@@ -21,6 +21,9 @@ import com.companion.space.core.model.TravelReactionMode
 import com.companion.space.core.model.TripPlan
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
+import com.companion.space.core.sync.TravelReplay
+import com.companion.space.core.model.PrivacySettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,8 +33,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -167,7 +168,9 @@ class TravelCompanionCoordinator private constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMachine = TravelStateMachine()
-    private val replayMutex = Mutex()
+    private val travelReplay by lazy {
+        TravelReplay(authRepository, apiClient, pendingTravelEventDao, privacySettingsStore, json)
+    }
     private val started = AtomicBoolean(false)
 
     private val _travelState = MutableStateFlow(
@@ -335,7 +338,7 @@ class TravelCompanionCoordinator private constructor(
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
         val settings = privacySettingsStore.currentSettings()
-        if (!settings.systemContextSignalsEnabled || settings.isLocationStealthActive(nowMs)) {
+        if (!settings.systemContextSignalsEnabled || settings.homeWifiAnchorHash.isBlank() || settings.isLocationStealthActive(nowMs)) {
             return false
         }
         val baro = barometerSensorMonitor.currentAnalysis(nowMs)
@@ -358,7 +361,12 @@ class TravelCompanionCoordinator private constructor(
         hapticFeedbackEngine.perform(HapticEmotion.HOME_ARRIVAL)
         var anyDelivered = false
         step.emittedEvents.forEach { event ->
-            if (dispatchOrQueueTravelEvent(event)) {
+            // A selected Wi-Fi anchor grants an arrival event, never the last GPS fix or active itinerary.
+            val arrival = TravelEventUploadRequest(
+                eventId = event.eventId, eventType = event.eventType, occurredAt = event.occurredAt,
+                source = "wifi_anchor", reactionMode = event.reactionMode,
+            )
+            if (dispatchOrQueueTravelEvent(arrival)) {
                 anyDelivered = true
             }
         }
@@ -461,12 +469,20 @@ class TravelCompanionCoordinator private constructor(
      * Queues a failed `POST /location` request into Room `pending_travel_events` so offline fixes
      * (tunnel / airplane mode) replay automatically upon reconnect.
      */
-    suspend fun enqueueFailedLocationUpload(request: LocationUploadRequest) {
+    suspend fun enqueueFailedLocationUpload(request: LocationUploadRequest, original: PrivacySettings) {
+        val current = privacySettingsStore.currentSettings()
+        val owner = authRepository.authState.value
+        if (!owner.hasVerifiedOwner || !current.allowsBackgroundLocationWork() ||
+            current.locationGrantId != original.locationGrantId || current.pairingId != original.pairingId ||
+            current.pairingId != owner.pairingId
+        ) return
         val nowMs = System.currentTimeMillis()
         val occurredAtMs = (request.capturedAt * 1000.0).toLong().takeIf { it > 0L } ?: nowMs
         val entity = PendingTravelEventEntity(
             eventId = "uloc_${occurredAtMs}_${UUID.randomUUID().toString().take(8)}",
             eventKind = PendingTravelEventEntity.KIND_LOCATION_FIX,
+            pairingId = owner.pairingId,
+            grantId = current.locationGrantId,
             eventType = request.travelPhase ?: "location",
             payloadJson = json.encodeToString(request),
             occurredAtMs = occurredAtMs,
@@ -486,14 +502,26 @@ class TravelCompanionCoordinator private constructor(
     suspend fun dispatchOrQueueTravelEvent(event: TravelEventUploadRequest): Boolean {
         val nowMs = System.currentTimeMillis()
         val baseUrl = authRepository.getGatewayBaseUrl()
+        val owner = authRepository.authState.value
+        val settings = privacySettingsStore.currentSettings()
+        val wifi = event.source == "wifi_anchor"
+        fun allowed(current: PrivacySettings): Boolean {
+            if (authRepository.authState.value.pairingId != owner.pairingId || current.pairingId != owner.pairingId ||
+                current.isLocationStealthActive() || current.locationGrantId != settings.locationGrantId
+            ) return false
+            return if (wifi) current.systemContextSignalsEnabled && current.homeWifiAnchorHash.isNotBlank()
+            else current.locationSharingEnabled
+        }
+        if (!allowed(settings)) return false
         val shouldTryNow = baseUrl.isNotBlank() && networkReconnectMonitor.isOnline.value
 
         if (shouldTryNow) {
             val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
-                apiClient.uploadTravelEvent(activeBase, token, event)
+                if (allowed(privacySettingsStore.currentSettings())) apiClient.uploadTravelEvent(activeBase, token, event)
+                else GatewayResult.Error("授权已变化", httpCode = 403)
             }
             if (result is GatewayResult.Success) {
-                return true
+                return result.data.accepted && !result.data.serverUnsupported && result.data.eventId == event.eventId
             }
             // Permanent client error (4xx except 401/408/429): do not loop forever
             if (result is GatewayResult.Error && result.httpCode in 400..499 &&
@@ -503,7 +531,12 @@ class TravelCompanionCoordinator private constructor(
             }
         }
 
+        if (wifi || !owner.hasVerifiedOwner || !settings.allowsBackgroundLocationWork() ||
+            !allowed(privacySettingsStore.currentSettings())
+        ) return false
         val entity = PendingTravelEventEntity(
+            pairingId = owner.pairingId,
+            grantId = settings.locationGrantId,
             eventId = event.eventId,
             eventKind = PendingTravelEventEntity.KIND_TRAVEL_EVENT,
             eventType = event.eventType,
@@ -519,83 +552,8 @@ class TravelCompanionCoordinator private constructor(
         return false
     }
 
-    override suspend fun replayPendingQueueNow(): Int = replayMutex.withLock {
-        val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return@withLock 0
-        val nowMs = System.currentTimeMillis()
-        pendingTravelEventDao.pruneExpired(nowMs - MAX_QUEUE_AGE_MS)
-        val pending = pendingTravelEventDao.getPending(limit = 40)
-        if (pending.isEmpty()) return@withLock 0
-
-        var replayed = 0
-        for (item in pending) {
-            when (item.eventKind) {
-                PendingTravelEventEntity.KIND_TRAVEL_EVENT -> {
-                    val req = runCatching {
-                        json.decodeFromString(TravelEventUploadRequest.serializer(), item.payloadJson)
-                    }.getOrNull()
-                    if (req == null) {
-                        pendingTravelEventDao.deleteById(item.id)
-                        continue
-                    }
-                    val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-                        apiClient.uploadTravelEvent(activeBase, token, req)
-                    }
-                    when {
-                        res is GatewayResult.Success -> {
-                            pendingTravelEventDao.deleteById(item.id)
-                            replayed++
-                        }
-                        res is GatewayResult.Error && res.httpCode in 400..499 &&
-                            res.httpCode !in setOf(401, 408, 429) -> {
-                            pendingTravelEventDao.deleteById(item.id)
-                        }
-                        else -> {
-                            pendingTravelEventDao.markAttemptFailed(item.id, item.retryCount + 1, nowMs)
-                            // Stop replay batch early on network drop to preserve chronological order
-                            if (res is GatewayResult.Error && res.httpCode == 0) break
-                        }
-                    }
-                }
-
-                PendingTravelEventEntity.KIND_LOCATION_FIX -> {
-                    val req = runCatching {
-                        json.decodeFromString(LocationUploadRequest.serializer(), item.payloadJson)
-                    }.getOrNull()
-                    if (req == null) {
-                        pendingTravelEventDao.deleteById(item.id)
-                        continue
-                    }
-                    val ageMs = nowMs - item.occurredAtMs
-                    if (ageMs > MAX_LOCATION_REPLAY_AGE_MS) {
-                        // Stale raw location point (>9 min) would be rejected by /location; drop cleanly
-                        pendingTravelEventDao.deleteById(item.id)
-                        continue
-                    }
-                    val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-                        apiClient.uploadLocation(activeBase, token, req)
-                    }
-                    when {
-                        res is GatewayResult.Success -> {
-                            pendingTravelEventDao.deleteById(item.id)
-                            replayed++
-                        }
-                        res is GatewayResult.Error && res.httpCode in 400..499 &&
-                            res.httpCode !in setOf(401, 408, 429) -> {
-                            pendingTravelEventDao.deleteById(item.id)
-                        }
-                        else -> {
-                            pendingTravelEventDao.markAttemptFailed(item.id, item.retryCount + 1, nowMs)
-                            if (res is GatewayResult.Error && res.httpCode == 0) break
-                        }
-                    }
-                }
-
-                else -> pendingTravelEventDao.deleteById(item.id)
-            }
-        }
-        replayed
-    }
+    override suspend fun replayPendingQueueNow(): Int =
+        offlineOutboxDrainer?.drainTravel() ?: travelReplay.drain(System.currentTimeMillis()).travelEventsSynced
 
     override suspend fun refreshTripPlan(): GatewayResult<TripPlan?> {
         val baseUrl = authRepository.getGatewayBaseUrl()
@@ -802,26 +760,12 @@ class TravelCompanionCoordinator private constructor(
     private suspend fun <T> withAutoAuthRetry(
         initialBaseUrl: String,
         call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val currentBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
-        val token = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(currentBase, token)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { currentBase }
-                return call(latestBase, refreshed.data.sessionToken)
-            }
-        }
-        return first
-    }
+    ): GatewayResult<T> = authRepository.executeWithAutoAuthRetry(initialBaseUrl, call = call)
 
     companion object {
         const val LIVE_UPDATE_ID_TRAVEL = 3107
         const val RECONNECT_MIN_OFFLINE_MS = 10_000L
         private const val MAX_QUEUE_AGE_MS = 12L * 60L * 60L * 1000L
-        private const val MAX_LOCATION_REPLAY_AGE_MS = 9L * 60L * 1000L
 
         /**
          * Determines whether a network/VPN recovery event should immediately trigger a fresh

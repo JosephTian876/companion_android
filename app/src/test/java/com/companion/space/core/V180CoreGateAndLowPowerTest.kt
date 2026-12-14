@@ -405,7 +405,7 @@ class V180CoreGateAndLowPowerTest {
             assertTrue(tr1 is GatewayResult.Success && tr1.data.serverUnsupported)
 
             val authRepo = StaticTestAuthRepo(baseUrl = s1Url, initialToken = "tok")
-            val momentRepo = MomentRepositoryImpl(authRepo, api, db.momentHistoryDao(), NoOpHapticEngine, gate)
+            val momentRepo = MomentRepositoryImpl(authRepo, api, db.momentHistoryDao(), gate, store, mockk(), context)
             val mom1 = momentRepo.sendMoment(momentReq)
             assertTrue("Moment 404 must degrade to local-only Success, got $mom1", mom1 is GatewayResult.Success)
             val mom1Data = (mom1 as GatewayResult.Success).data

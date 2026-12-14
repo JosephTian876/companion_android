@@ -850,12 +850,7 @@ class GatewayApiClient(
                     )
                 }
                 val root = raw.parseJsonObjectOrError()
-                    ?: return if (raw.code in 200..299) {
-                        capabilityCache?.markTravelEventsSupported(baseUrl)
-                        GatewayResult.Success(TravelEventResponse(accepted = true, eventId = normalized.eventId))
-                    } else {
-                        raw.toHttpError("旅途事件上报失败 (HTTP ${raw.code})")
-                    }
+                    ?: return raw.toHttpError("小屋未返回行程回执")
                 if (!raw.isEnvelopeOk(root)) {
                     return raw.toEnvelopeError(root)
                 }
@@ -863,7 +858,7 @@ class GatewayApiClient(
                 val dataObj = root["data"] as? JsonObject
                 GatewayResult.Success(
                     TravelEventResponse(
-                        accepted = dataObj?.booleanField("accepted") ?: true,
+                        accepted = dataObj?.booleanField("accepted") == true,
                         deduplicated = dataObj?.booleanField("deduplicated") == true,
                         eventId = firstNonBlank(
                             dataObj?.stringField("event_id"),
@@ -1056,6 +1051,21 @@ class GatewayApiClient(
             capabilityCache?.markMomentSupported(baseUrl)
         }
         return decoded
+    }
+
+    suspend fun fetchMomentReceipt(
+        baseUrl: String,
+        sessionToken: String,
+        key: String,
+    ): GatewayResult<MomentUploadResult> {
+        val encoded = java.net.URLEncoder.encode(key, Charsets.UTF_8.name())
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/moment/receipt?idempotency_key=$encoded",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        ).decodeEnvelopeData(MomentUploadResult.serializer())
     }
 
     suspend fun sendScreenHeartbeat(

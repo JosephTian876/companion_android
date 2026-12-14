@@ -730,6 +730,7 @@ class LocationRepositoryImpl private constructor(
 
         val uploadResult = if (forceUpload) {
             executeLocationUpload(
+                original = settings,
                 baseUrl = baseUrl,
                 request = request,
                 fix = fix,
@@ -742,6 +743,7 @@ class LocationRepositoryImpl private constructor(
         } else {
             uploadCoalescer.execute(bypassCoalesceWindow = decision.geofenceEvent != null) {
                 executeLocationUpload(
+                    original = settings,
                     baseUrl = baseUrl,
                     request = request,
                     fix = fix,
@@ -761,6 +763,7 @@ class LocationRepositoryImpl private constructor(
     }
 
     private suspend fun executeLocationUpload(
+        original: com.companion.space.core.model.PrivacySettings,
         baseUrl: String,
         request: LocationUploadRequest,
         fix: RawLocationFix,
@@ -771,10 +774,14 @@ class LocationRepositoryImpl private constructor(
         decision: MotionGeofenceDecision,
     ): GatewayResult<LocationSnapshot> {
         val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.uploadLocation(activeBase, token, request)
+            val latest = privacySettingsStore.currentSettings()
+            if (original.pairingId != latest.pairingId || original.locationGrantId != latest.locationGrantId ||
+                latest.isLocationStealthActive()
+            ) GatewayResult.Error("位置授权已变更", httpCode = 403)
+            else apiClient.uploadLocation(activeBase, token, request)
         }
         if (result is GatewayResult.Error && (result.httpCode == 0 || result.httpCode >= 500)) {
-            travelCompanionCoordinator.enqueueFailedLocationUpload(request)
+            travelCompanionCoordinator.enqueueFailedLocationUpload(request, original)
         }
         if (result is GatewayResult.Success) {
             val serverSnap = result.data

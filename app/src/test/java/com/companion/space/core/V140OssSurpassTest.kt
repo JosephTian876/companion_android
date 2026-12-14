@@ -1,5 +1,16 @@
 package com.companion.space.core
 
+import com.companion.space.core.sync.DiaryDelivery
+import com.companion.space.core.sync.TravelReplay
+import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.model.ConnectionState
+import com.companion.space.core.model.LocationShareMode
+import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.MomentUploadRequest
+import io.mockk.mockk
+import io.mockk.coEvery
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
@@ -452,15 +463,16 @@ class V140OssSurpassTest {
                 capturedPaths += path
                 capturedBodies += body
                 return when {
-                    path.startsWith("/location/travel-event") -> MockResponse().setResponseCode(200)
+                    path.startsWith("/travel/event") -> MockResponse().setResponseCode(200)
                         .setBody("""{"status":"ok","data":{"accepted":true,"event_id":"utrv_outbox_1"}}""")
                     path.startsWith("/location") -> MockResponse().setResponseCode(200)
                         .setBody("""{"status":"ok","data":{"available":true}}""")
                     path.startsWith("/moment") -> if (failMomentsWith503) {
                         MockResponse().setResponseCode(503).setBody("""{"status":"error","message":"busy"}""")
                     } else {
+                        val key = json.parseToJsonElement(body).jsonObject["idempotency_key"]!!.jsonPrimitive.content
                         MockResponse().setResponseCode(200)
-                            .setBody("""{"status":"ok","data":{"moment_id":"mom_outbox_${capturedPaths.size}","kind":"text","delivered_to_chat":true}}""")
+                            .setBody("""{"status":"ok","data":{"idempotency_key":"$key","moment_id":"mom_outbox_${capturedPaths.size}","kind":"text","delivered_to_chat":true}}""")
                     }
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -477,14 +489,28 @@ class V140OssSurpassTest {
                 .build()
             val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO)
 
-            val drainer = OfflineOutboxDrainer(
-                authRepository = authRepo,
-                apiClient = apiClient,
-                pendingTravelEventDao = db.pendingTravelEventDao(),
-                diaryEntryDao = db.diaryEntryDao(),
-                momentHistoryDao = db.momentHistoryDao(),
-                json = json,
+            val settingsStore = mockk<PrivacySettingsStore>()
+            coEvery { settingsStore.currentSettings() } returns PrivacySettings(
+                locationSharingEnabled = true,
+                locationShareMode = LocationShareMode.CONTINUOUS_BACKGROUND,
+                pairingId = "pair-a", locationGrantId = "grant-a",
             )
+            val delivery = DiaryDelivery(
+                authRepo, apiClient, db.diaryEntryDao(), db.momentHistoryDao(), settingsStore, mockk(), json,
+            )
+            val drainer = OfflineOutboxDrainer(
+                authRepo, db.pendingTravelEventDao(), db.diaryEntryDao(), delivery,
+                TravelReplay(authRepo, apiClient, db.pendingTravelEventDao(), settingsStore, json),
+            )
+            suspend fun prepare(id: Long): String {
+                val note = db.diaryEntryDao().getById(id)!!.toDomain()
+                return delivery.prepare(
+                    note, MomentUploadRequest(
+                        kind = "text", caption = note.content, capturedAt = note.createdAtMs / 1000.0, pairingId = "pair-a",
+                    ),
+                )!!
+            }
+            val grant = settingsStore.currentSettings().locationGrantId
 
             // Seed 1 travel event + 1 fresh location fix + 1 stale (>9min) location fix
             val travelReq = TravelEventUploadRequest(
@@ -503,6 +529,7 @@ class V140OssSurpassTest {
             )
             db.pendingTravelEventDao().enqueue(
                 PendingTravelEventEntity(
+                    pairingId = "pair-a", grantId = grant,
                     eventId = travelReq.eventId,
                     eventKind = PendingTravelEventEntity.KIND_TRAVEL_EVENT,
                     eventType = travelReq.eventType,
@@ -513,6 +540,7 @@ class V140OssSurpassTest {
             )
             db.pendingTravelEventDao().enqueue(
                 PendingTravelEventEntity(
+                    pairingId = "pair-a", grantId = grant,
                     eventId = "uloc_fresh_1",
                     eventKind = PendingTravelEventEntity.KIND_LOCATION_FIX,
                     eventType = "commuting",
@@ -523,6 +551,7 @@ class V140OssSurpassTest {
             )
             db.pendingTravelEventDao().enqueue(
                 PendingTravelEventEntity(
+                    pairingId = "pair-a", grantId = grant,
                     eventId = "uloc_stale_1",
                     eventKind = PendingTravelEventEntity.KIND_LOCATION_FIX,
                     eventType = "commuting",
@@ -567,8 +596,8 @@ class V140OssSurpassTest {
             )
             assertTrue(drainer.hasPendingWork())
 
-            val expectedKey1 = OfflineOutboxDrainer.buildDiaryIdempotencyKey(db.diaryEntryDao().getById(diaryId1)!!)
-            val expectedKey2 = OfflineOutboxDrainer.buildDiaryIdempotencyKey(db.diaryEntryDao().getById(diaryId2)!!)
+            val expectedKey1 = prepare(diaryId1)
+            val expectedKey2 = prepare(diaryId2)
 
             // Drain BOTH DAOs in one unified run!
             val report = drainer.drainAll(nowMs = nowMs)
@@ -605,6 +634,7 @@ class V140OssSurpassTest {
                     syncMomentId = DiaryEntry.PENDING_SYNC_MARKER,
                 ),
             )
+            prepare(retryDiaryId)
             val retryReport = drainer.drainAll(nowMs = nowMs + 2_000L)
             assertEquals(0, retryReport.diaryEntriesSynced)
             assertEquals(1, retryReport.transientFailures)
@@ -657,7 +687,7 @@ class V140OssSurpassTest {
         private val baseUrl: String,
         private val token: String,
     ) : AuthRepository {
-        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(baseUrl = baseUrl))
+        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, baseUrl = baseUrl, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true))
         override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? = null
         override suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String): GatewayResult<AuthSessionData> =
             GatewayResult.Error("unused")

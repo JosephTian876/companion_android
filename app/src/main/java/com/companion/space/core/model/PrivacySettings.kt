@@ -258,6 +258,7 @@ data class PrivacySettings(
 
     // Location & Activity explicit consent switches (DEFAULT OFF)
     val locationSharingEnabled: Boolean = false,
+    val locationGrantId: String = "",
     val locationShareMode: LocationShareMode = LocationShareMode.OFF,
     val locationPausedUntilEpochMs: Long = 0L,
     val locationActivityNote: String = "",

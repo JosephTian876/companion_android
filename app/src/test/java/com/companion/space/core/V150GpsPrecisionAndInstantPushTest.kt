@@ -1,5 +1,12 @@
 package com.companion.space.core
 
+import com.companion.space.core.sync.DiaryDelivery
+import com.companion.space.core.sync.TravelReplay
+import com.companion.space.core.model.ConnectionState
+import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.MomentUploadRequest
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import android.Manifest
 import android.app.Application
 import android.content.Context
@@ -433,6 +440,7 @@ class V150GpsPrecisionAndInstantPushTest {
         val settingsStore = PrivacySettingsStore(dataStore)
         settingsStore.update {
             it.copy(
+                pairingId = "pair-a",
                 locationSharingEnabled = true,
                 locationShareMode = LocationShareMode.CONTINUOUS_BACKGROUND,
                 locationPausedUntilEpochMs = 0L,
@@ -448,8 +456,10 @@ class V150GpsPrecisionAndInstantPushTest {
                 return when {
                     path.startsWith("/travel/event") || path.startsWith("/location/travel-event") ->
                         MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"accepted":true}}""")
-                    path.startsWith("/moment") ->
-                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"moment_id":"mom_vpn_1","kind":"text"}}""")
+                    path.startsWith("/moment") -> {
+                        val key = json.parseToJsonElement(request.body.readUtf8()).jsonObject["idempotency_key"]!!.jsonPrimitive.content
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"idempotency_key":"$key","moment_id":"mom_vpn_1","delivered_to_chat":true,"kind":"text"}}""")
+                    }
                     else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"available":true}}""")
                 }
             }
@@ -470,19 +480,28 @@ class V150GpsPrecisionAndInstantPushTest {
             val authRepo = StaticAuthRepo(baseUrl)
             val okHttp = OkHttpClient.Builder().addInterceptor(PrivateCleartextGuardInterceptor()).build()
             val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO)
-            val drainer = OfflineOutboxDrainer(
-                authRepository = authRepo,
-                apiClient = apiClient,
-                pendingTravelEventDao = db.pendingTravelEventDao(),
-                diaryEntryDao = db.diaryEntryDao(),
-                momentHistoryDao = db.momentHistoryDao(),
-                json = json,
+            val delivery = DiaryDelivery(
+                authRepo, apiClient, db.diaryEntryDao(), db.momentHistoryDao(), settingsStore, mockk(), json,
             )
+            val drainer = OfflineOutboxDrainer(
+                authRepo, db.pendingTravelEventDao(), db.diaryEntryDao(), delivery,
+                TravelReplay(authRepo, apiClient, db.pendingTravelEventDao(), settingsStore, json),
+            )
+            suspend fun prepare(id: Long): String {
+                val note = db.diaryEntryDao().getById(id)!!.toDomain()
+                return delivery.prepare(
+                    note, MomentUploadRequest(
+                        kind = "text", caption = note.content, capturedAt = note.createdAtMs / 1000.0, pairingId = "pair-a",
+                    ),
+                )!!
+            }
+            val grant = settingsStore.currentSettings().locationGrantId
 
             // Seed 1 pending travel event + 1 pending offline diary entry
             val nowMs = 1_775_000_000_000L
             db.pendingTravelEventDao().enqueue(
                 PendingTravelEventEntity(
+                    pairingId = "pair-a", grantId = grant,
                     eventId = "utrv_vpn_attach_1",
                     eventKind = PendingTravelEventEntity.KIND_TRAVEL_EVENT,
                     eventType = "departed",
@@ -497,7 +516,7 @@ class V150GpsPrecisionAndInstantPushTest {
                     createdAtMs = nowMs - 30_000L,
                 ),
             )
-            db.diaryEntryDao().upsert(
+            val noteId = db.diaryEntryDao().upsert(
                 DiaryEntryEntity(
                     title = "连上私网自动同步",
                     content = "测试 VPN 重连即刻清空离线队列。",
@@ -507,6 +526,7 @@ class V150GpsPrecisionAndInstantPushTest {
                     syncMomentId = DiaryEntry.PENDING_SYNC_MARKER,
                 ),
             )
+            prepare(noteId)
             assertTrue(drainer.hasPendingWork())
 
             val coordinator = TravelCompanionCoordinator(
@@ -1347,7 +1367,7 @@ class V150GpsPrecisionAndInstantPushTest {
     }
 
     private class StaticAuthRepo(private val baseUrl: String) : AuthRepository {
-        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(baseUrl = baseUrl))
+        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, baseUrl = baseUrl, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true))
         override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? = null
         override suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String) =
             GatewayResult.Error("unused")

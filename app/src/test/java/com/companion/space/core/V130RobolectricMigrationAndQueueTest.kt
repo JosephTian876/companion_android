@@ -1,5 +1,6 @@
 package com.companion.space.core
 
+import com.companion.space.core.model.LocationShareMode
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
@@ -279,6 +280,10 @@ class V130RobolectricMigrationAndQueueTest {
             produceFile = { File(tempFolder.root, "travel_coord.preferences_pb") },
         )
         val settingsStore = PrivacySettingsStore(dataStore)
+        settingsStore.update {
+            it.copy(pairingId = "pair-a", locationSharingEnabled = true,
+                locationShareMode = LocationShareMode.CONTINUOUS_BACKGROUND)
+        }
         val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         val apiClient = GatewayApiClient(OkHttpClient(), json)
         val barometer = BarometerSensorMonitor(context)
@@ -403,7 +408,7 @@ class V130RobolectricMigrationAndQueueTest {
     private class StaticAuthRepo(
         private val urlFlow: MutableStateFlow<String>,
     ) : AuthRepository {
-        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2))
+        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true))
         override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? = null
         override suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String): GatewayResult<AuthSessionData> =
             GatewayResult.Error("stub")

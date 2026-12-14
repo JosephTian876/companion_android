@@ -127,6 +127,37 @@ interface DiaryEntryDao {
     )
     suspend fun attachmentInUse(path: String): Boolean
 
+    @Query(
+        "SELECT id FROM diary_entries WHERE share_pairing = :pairing AND sync_moment_id = 'pending' " +
+            "AND share_id != '' AND id > :after ORDER BY id LIMIT :limit"
+    )
+    suspend fun pendingIds(pairing: String, after: Long, limit: Int): List<Long>
+
+    @Query(
+        "UPDATE diary_entries SET share_pairing = :pairing, share_id = :key, share_payload = :payload, " +
+            "delivery = 'queued', sync_moment_id = 'pending', synced_at_ms = 0, is_draft = 0 " +
+            "WHERE id = :id AND stable_id = :stableId AND updated_at_ms = :version AND share_id = ''"
+    )
+    suspend fun queueShare(id: Long, stableId: String, version: Long, pairing: String, key: String, payload: String): Int
+
+    @Query(
+        "UPDATE diary_entries SET delivery = :state WHERE id = :id AND share_id = :key " +
+            "AND sync_moment_id = 'pending'"
+    )
+    suspend fun setDelivery(id: Long, key: String, state: String): Int
+
+    @Query(
+        "UPDATE diary_entries SET delivery = :state, sync_moment_id = :momentId, synced_at_ms = :syncedAt, " +
+            "share_id = '', share_payload = '', share_pairing = '' WHERE id = :id AND share_id = :key"
+    )
+    suspend fun finishShare(id: Long, key: String, state: String, momentId: String, syncedAt: Long): Int
+
+    @Query(
+        "UPDATE diary_entries SET delivery = 'paused', sync_moment_id = '', share_id = '', " +
+            "share_payload = '', share_pairing = '' WHERE id = :id AND share_id = :key AND delivery = 'queued'"
+    )
+    suspend fun cancelShare(id: Long, key: String): Int
+
     @androidx.room.Update
     suspend fun updateExisting(entity: DiaryEntryEntity): Int
 
@@ -237,6 +268,16 @@ interface GeofenceEventDao {
 
 @Dao
 interface PendingTravelEventDao {
+    @Query("SELECT * FROM pending_travel_events WHERE pairing_id = :pairing ORDER BY occurred_at_ms, id LIMIT :limit")
+    suspend fun pendingForPairing(pairing: String, limit: Int): List<PendingTravelEventEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_travel_events WHERE pairing_id = :pairing")
+    suspend fun countForPairing(pairing: String): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM pending_travel_events WHERE id = :id)")
+    suspend fun contains(id: Long): Boolean
+
+
     @Query("SELECT COUNT(*) FROM pending_travel_events")
     fun observePendingCount(): Flow<Int>
 

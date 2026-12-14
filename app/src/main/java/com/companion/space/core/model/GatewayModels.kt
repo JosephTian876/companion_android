@@ -825,6 +825,11 @@ data class MomentUploadRequest(
     @SerialName("pin_to_map") val pinToMap: Boolean = false,
     @SerialName("deliver_to_chat") val deliverToChat: Boolean = true,
     @SerialName("idempotency_key") val idempotencyKey: String? = null,
+    @SerialName("expected_gateway_id") val expectedGatewayId: String? = null,
+    @SerialName("expected_user_id") val expectedUserId: String? = null,
+    @SerialName("expected_persona_id") val expectedPersonaId: String? = null,
+    @kotlinx.serialization.Transient val pairingId: String = "",
+    @kotlinx.serialization.Transient val locationGrantId: String = "",
     // CEP v2 voice & media contract fields
     @SerialName("media_type") val mediaType: String? = null,
     @SerialName("audio_base64") val audioBase64: String? = null,
@@ -849,9 +854,31 @@ data class MomentUploadResult(
     val mapPinId: String? = null,
     @SerialName("map_pin_reason") val mapPinReason: String? = null,
     @SerialName("received_at") val receivedAt: Double = 0.0,
+    @SerialName("idempotency_key") val idempotencyKey: String? = null,
+    @SerialName("delivery_status") val deliveryStatus: String = "",
+    @kotlinx.serialization.Transient val historySaved: Boolean = true,
     val unsupportedOnServer: Boolean = false,
     val savedLocalOnly: Boolean = false,
 ) {
+    val confirmedChat: Boolean
+        get() = !isSavedLocalOnly && momentId.isNotBlank() && deliveredToChat &&
+            (deliveryStatus.isBlank() || deliveryStatus == "delivered")
+
+    fun receiptLabel(requestedMap: Boolean = false): String {
+        val chat = when {
+            isSavedLocalOnly -> "仅保存在本机"
+            confirmedChat -> "已记入对话"
+            momentId.isNotBlank() && deliveryStatus in setOf("failed", "not_requested") -> "小屋已收到，未记入对话"
+            momentId.isNotBlank() -> "小屋已收到，对话状态待确认"
+            else -> "暂时无法确认送达"
+        }
+        return when {
+            !requestedMap || isSavedLocalOnly -> chat
+            pinnedToMap -> "$chat，已保存到地图"
+            else -> "$chat，地图未确认保存"
+        }
+    }
+
     val isSavedLocalOnly: Boolean
         get() = savedLocalOnly || unsupportedOnServer
 

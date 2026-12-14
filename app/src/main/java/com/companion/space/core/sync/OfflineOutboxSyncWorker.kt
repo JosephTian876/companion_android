@@ -12,18 +12,15 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.companion.space.core.database.DiaryEntryDao
-import com.companion.space.core.database.DiaryEntryEntity
-import com.companion.space.core.database.MomentHistoryDao
-import com.companion.space.core.database.MomentHistoryEntity
 import com.companion.space.core.database.PendingTravelEventDao
 import com.companion.space.core.database.PendingTravelEventEntity
+import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.LocationUploadRequest
 import com.companion.space.core.model.TravelEventUploadRequest
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.data.repository.AuthRepository
-import com.companion.space.feature.notebook.NotebookFormatter
-import com.companion.space.feature.notebook.NotebookMediaStorage
+import com.companion.space.data.repository.executeWithAutoAuthRetry
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.sync.Mutex
@@ -43,211 +40,145 @@ data class OfflineOutboxDrainReport(
         get() = travelEventsSynced + diaryEntriesSynced
 }
 
-/**
- * Concurrency-safe, idempotency-keyed unified offline outbox drainer serving both:
- * 1. [PendingTravelEventDao] (chronological travel milestones & fresh location fixes), and
- * 2. [DiaryEntryDao] (pending offline notebook entries marked `sync_moment_id = 'pending'`).
- */
+/** A single bounded reader for user-initiated retries, reconnect and scheduled work. */
 @Singleton
 class OfflineOutboxDrainer @Inject constructor(
     private val authRepository: AuthRepository,
-    private val apiClient: GatewayApiClient,
     private val pendingTravelEventDao: PendingTravelEventDao,
     private val diaryEntryDao: DiaryEntryDao,
-    private val momentHistoryDao: MomentHistoryDao,
-    private val json: Json,
+    private val delivery: DiaryDelivery,
+    private val travel: TravelReplay,
 ) {
     private val drainMutex = Mutex()
 
-    suspend fun hasPendingWork(): Boolean =
-        pendingTravelEventDao.count() > 0 || diaryEntryDao.getPendingSync().isNotEmpty()
+    suspend fun hasPendingWork(): Boolean {
+        authRepository.getGatewayBaseUrl()
+        val owner = authRepository.authState.value
+        if (!owner.hasSession || owner.pairingId.isBlank()) return false
+        return pendingTravelEventDao.countForPairing(owner.pairingId) > 0 ||
+            diaryEntryDao.pendingIds(owner.pairingId, 0, 1).isNotEmpty()
+    }
+
+    suspend fun drainTravel(): Int = travel.drain(System.currentTimeMillis()).travelEventsSynced
 
     suspend fun drainAll(nowMs: Long = System.currentTimeMillis()): OfflineOutboxDrainReport =
         drainMutex.withLock {
-            val baseUrl = authRepository.getGatewayBaseUrl()
-            if (baseUrl.isBlank()) {
-                return@withLock OfflineOutboxDrainReport()
+            authRepository.getGatewayBaseUrl()
+            val owner = authRepository.authState.value
+            if (!owner.hasSession || owner.pairingId.isBlank()) return@withLock OfflineOutboxDrainReport()
+
+            val report = travel.drain(nowMs)
+            var sent = 0
+            var failed = report.transientFailures
+            var held = report.droppedExpired
+            var lastId = 0L
+            while (owner.pairingId == authRepository.authState.value.pairingId) {
+                val page = diaryEntryDao.pendingIds(owner.pairingId, lastId, PAGE_SIZE)
+                if (page.isEmpty()) break
+                for (id in page) {
+                    if (owner.pairingId != authRepository.authState.value.pairingId) break
+                    when (val result = delivery.retry(id, nowMs)) {
+                        is GatewayResult.Success -> if (result.data.confirmedChat) sent++
+                        is GatewayResult.Error -> if (result.errorCode == "checking") failed++ else held++
+                    }
+                }
+                lastId = page.last()
+                if (page.size < PAGE_SIZE || failed > 0) break
             }
+            report.copy(diaryEntriesSynced = sent, transientFailures = failed, droppedExpired = held)
+        }
 
-            var travelSynced = 0
-            var diarySynced = 0
-            var transientFailures = 0
-            var droppedExpired = 0
+    private companion object {
+        const val PAGE_SIZE = 40
+    }
+}
 
-            // 1. Drain PendingTravelEventDao in strict chronological order (each carries deterministic eventId)
-            pendingTravelEventDao.pruneExpired(nowMs - MAX_TRAVEL_QUEUE_AGE_MS)
-            val pendingTravel = pendingTravelEventDao.getPending(limit = MAX_TRAVEL_BATCH_SIZE)
-            for (item in pendingTravel) {
-                when (item.eventKind) {
-                    PendingTravelEventEntity.KIND_TRAVEL_EVENT -> {
-                        val req = runCatching {
-                            json.decodeFromString(TravelEventUploadRequest.serializer(), item.payloadJson)
-                        }.getOrNull()
-                        if (req == null) {
-                            pendingTravelEventDao.deleteById(item.id)
-                            droppedExpired++
-                            continue
-                        }
-                        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-                            apiClient.uploadTravelEvent(activeBase, token, req)
-                        }
-                        when {
-                            res is GatewayResult.Success -> {
-                                pendingTravelEventDao.deleteById(item.id)
-                                travelSynced++
-                            }
-                            isPermanentClientFailure(res) -> {
-                                pendingTravelEventDao.deleteById(item.id)
-                                droppedExpired++
-                            }
-                            else -> {
-                                pendingTravelEventDao.markAttemptFailed(item.id, item.retryCount + 1, nowMs)
-                                transientFailures++
-                                if (isNetworkOfflineError(res)) break
-                            }
-                        }
+@Singleton
+class TravelReplay @Inject constructor(
+    private val auth: AuthRepository,
+    private val api: GatewayApiClient,
+    private val dao: PendingTravelEventDao,
+    private val settings: PrivacySettingsStore,
+    private val json: Json,
+) {
+    private val lock = Mutex()
+
+    suspend fun drain(nowMs: Long): OfflineOutboxDrainReport = lock.withLock {
+        val owner = auth.authState.value
+        if (!owner.hasSession || owner.pairingId.isBlank()) return@withLock OfflineOutboxDrainReport()
+        var sent = 0
+        var failed = 0
+        var discarded = 0
+        dao.pruneExpired(nowMs - MAX_TRAVEL_AGE_MS)
+        while (auth.authState.value.pairingId == owner.pairingId) {
+            val page = dao.pendingForPairing(owner.pairingId, PAGE_SIZE)
+            if (page.isEmpty()) break
+            for (item in page) {
+                if (auth.authState.value.pairingId != owner.pairingId) break
+                val result = auth.executeWithAutoAuthRetry { url, token ->
+                    val current = settings.currentSettings()
+                    if (!current.allowsBackgroundLocationWork(nowMs) || current.pairingId != owner.pairingId ||
+                        item.grantId.isBlank() || item.grantId != current.locationGrantId ||
+                        auth.authState.value.pairingId != owner.pairingId || !dao.contains(item.id)
+                    ) GatewayResult.Error("授权已变更", httpCode = 403)
+                    else send(item, nowMs, url, token)
+                }
+                when {
+                    result is GatewayResult.Success && result.data -> {
+                        dao.deleteById(item.id)
+                        sent++
                     }
-
-                    PendingTravelEventEntity.KIND_LOCATION_FIX -> {
-                        val req = runCatching {
-                            json.decodeFromString(LocationUploadRequest.serializer(), item.payloadJson)
-                        }.getOrNull()
-                        if (req == null || (nowMs - item.occurredAtMs) > MAX_LOCATION_REPLAY_AGE_MS) {
-                            pendingTravelEventDao.deleteById(item.id)
-                            droppedExpired++
-                            continue
-                        }
-                        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-                            apiClient.uploadLocation(activeBase, token, req)
-                        }
-                        when {
-                            res is GatewayResult.Success -> {
-                                pendingTravelEventDao.deleteById(item.id)
-                                travelSynced++
-                            }
-                            isPermanentClientFailure(res) -> {
-                                pendingTravelEventDao.deleteById(item.id)
-                                droppedExpired++
-                            }
-                            else -> {
-                                pendingTravelEventDao.markAttemptFailed(item.id, item.retryCount + 1, nowMs)
-                                transientFailures++
-                                if (isNetworkOfflineError(res)) break
-                            }
-                        }
+                    result is GatewayResult.Success ||
+                        (result is GatewayResult.Error && result.httpCode in 400..499 && result.httpCode !in setOf(401, 408, 429)) -> {
+                        dao.deleteById(item.id)
+                        discarded++
                     }
-
                     else -> {
-                        pendingTravelEventDao.deleteById(item.id)
-                        droppedExpired++
+                        dao.markAttemptFailed(item.id, item.retryCount + 1, nowMs)
+                        failed++
+                        break
                     }
                 }
             }
-
-            // 2. Drain pending offline DiaryEntryDao entries with deterministic idempotency keys
-            val pendingDiary = diaryEntryDao.getPendingSync()
-            for (entity in pendingDiary) {
-                val entry = entity.toDomain()
-                val attachment = NotebookMediaStorage.encodeAttachmentForMoment(
-                    imagePath = entry.imageUri,
-                    audioPath = entry.audioUri,
-                )
-                val idempotencyKey = buildDiaryIdempotencyKey(entity)
-                val originalCapturedAtMs = entity.createdAtMs.takeIf { it > 0L } ?: nowMs
-                val request = NotebookFormatter.buildMomentRequest(
-                    entry = entry,
-                    mediaBase64 = attachment?.first,
-                    mimeType = attachment?.second,
-                    locationSnapshot = null,
-                    nowMs = originalCapturedAtMs,
-                    idempotencyKey = idempotencyKey,
-                ).copy(capturedAt = originalCapturedAtMs / 1000.0)
-                val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-                    apiClient.uploadMoment(activeBase, token, request)
-                }
-                when (res) {
-                    is GatewayResult.Success -> {
-                        val momentId = res.data.momentId.ifBlank { "mom_${entity.id}_$nowMs" }
-                        diaryEntryDao.markSynced(
-                            id = entity.id,
-                            momentId = momentId,
-                            syncedAtMs = nowMs,
-                        )
-                        momentHistoryDao.insert(
-                            MomentHistoryEntity(
-                                momentId = momentId,
-                                kind = res.data.kind.ifBlank { request.kind },
-                                caption = request.caption.take(300),
-                                locationLabel = entry.locationLabel,
-                                pinnedToMap = res.data.pinnedToMap,
-                                createdAtMs = originalCapturedAtMs,
-                            ),
-                        )
-                        diarySynced++
-                    }
-
-                    is GatewayResult.Error -> {
-                        if (isPermanentClientFailure(res)) {
-                            // Clear 'pending' so permanent 4xx (e.g. 413 payload too large) never
-                            // loops infinitely re-encoding images on every network restore!
-                            diaryEntryDao.clearPendingSync(entity.id, nowMs)
-                            droppedExpired++
-                        } else {
-                            transientFailures++
-                            if (isNetworkOfflineError(res)) break
-                        }
-                    }
-                }
-            }
-
-            OfflineOutboxDrainReport(
-                travelEventsSynced = travelSynced,
-                diaryEntriesSynced = diarySynced,
-                transientFailures = transientFailures,
-                droppedExpired = droppedExpired,
-            )
+            if (page.size < PAGE_SIZE || failed > 0) break
         }
-
-    private fun isPermanentClientFailure(result: GatewayResult<*>): Boolean =
-        result is GatewayResult.Error &&
-            result.httpCode in 400..499 &&
-            result.httpCode !in RETRYABLE_CLIENT_CODES
-
-    private fun isNetworkOfflineError(result: GatewayResult<*>): Boolean =
-        result is GatewayResult.Error && result.httpCode == 0
-
-    private suspend fun <T> withAutoAuthRetry(
-        initialBaseUrl: String,
-        call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val currentBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
-        val token = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴空间", httpCode = 401)
-        val first = call(currentBase, token)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { currentBase }
-                return call(latestBase, refreshed.data.sessionToken)
-            }
-        }
-        return first
+        OfflineOutboxDrainReport(travelEventsSynced = sent, transientFailures = failed, droppedExpired = discarded)
     }
 
-    companion object {
-        private const val MAX_TRAVEL_BATCH_SIZE = 40
-        private const val MAX_TRAVEL_QUEUE_AGE_MS = 12L * 60L * 60L * 1000L
-        private const val MAX_LOCATION_REPLAY_AGE_MS = 9L * 60L * 1000L
-        private val RETRYABLE_CLIENT_CODES = setOf(401, 408, 429)
-
-        /**
-         * Stable deterministic idempotency key per pending diary entry so retries never
-         * create duplicate moments on the gateway.
-         */
-        fun buildDiaryIdempotencyKey(entity: DiaryEntryEntity): String {
-            val anchorTs = entity.createdAtMs.takeIf { it > 0L } ?: entity.updatedAtMs
-            return "diary_${entity.id}_$anchorTs"
+    private suspend fun send(
+        item: PendingTravelEventEntity,
+        nowMs: Long,
+        url: String,
+        token: String,
+    ): GatewayResult<Boolean> {
+        return when (item.eventKind) {
+            PendingTravelEventEntity.KIND_TRAVEL_EVENT -> {
+                val request = runCatching { json.decodeFromString<TravelEventUploadRequest>(item.payloadJson) }
+                    .getOrNull() ?: return GatewayResult.Success(false)
+                when (val result = api.uploadTravelEvent(url, token, request)) {
+                    is GatewayResult.Error -> result
+                    is GatewayResult.Success -> GatewayResult.Success(
+                        result.data.accepted && !result.data.serverUnsupported && result.data.eventId == request.eventId,
+                    )
+                }
+            }
+            PendingTravelEventEntity.KIND_LOCATION_FIX -> {
+                if (nowMs - item.occurredAtMs !in 0L..MAX_LOCATION_AGE_MS) return GatewayResult.Success(false)
+                val request = runCatching { json.decodeFromString<LocationUploadRequest>(item.payloadJson) }
+                    .getOrNull() ?: return GatewayResult.Success(false)
+                when (val result = api.uploadLocation(url, token, request)) {
+                    is GatewayResult.Error -> result
+                    is GatewayResult.Success -> GatewayResult.Success(result.data.available)
+                }
+            }
+            else -> GatewayResult.Success(false)
         }
+    }
+
+    private companion object {
+        const val PAGE_SIZE = 40
+        const val MAX_TRAVEL_AGE_MS = 12L * 60L * 60L * 1000L
+        const val MAX_LOCATION_AGE_MS = 9L * 60L * 1000L
     }
 }
 

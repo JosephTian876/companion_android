@@ -1,5 +1,11 @@
 package com.companion.space.core
 
+import com.companion.space.core.sync.DiaryDelivery
+import com.companion.space.core.sync.TravelReplay
+import com.companion.space.core.model.LocationShareMode
+import com.companion.space.core.model.MomentUploadRequest
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import com.companion.space.core.database.DiaryEntryDao
 import com.companion.space.core.database.DiaryEntryEntity
 import com.companion.space.core.database.MomentHistoryDao
@@ -260,6 +266,8 @@ class P2AuthSocketOutboxResilienceTest {
     @Test
     fun offlineOutboxDrainer_clearsPermanent4xxDiaryEntryInsteadOfInfiniteRetryLoop() = runBlocking {
         val authRepo = mockk<AuthRepository>(relaxed = true)
+        val state = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true))
+        every { authRepo.authState } returns state
         coEvery { authRepo.getGatewayBaseUrl() } returns "http://127.0.0.1:6322"
         coEvery { authRepo.getActiveSessionToken() } returns "tok_ok"
 
@@ -267,7 +275,7 @@ class P2AuthSocketOutboxResilienceTest {
         coEvery { apiClient.uploadMoment(any(), any(), any()) } returns GatewayResult.Error("Payload Too Large", httpCode = 413)
 
         val travelDao = mockk<PendingTravelEventDao>(relaxed = true)
-        coEvery { travelDao.getPending(any()) } returns emptyList()
+        coEvery { travelDao.pendingForPairing(any(), any()) } returns emptyList()
 
         val diaryEntity = DiaryEntryEntity(
             id = 42L,
@@ -279,20 +287,26 @@ class P2AuthSocketOutboxResilienceTest {
             syncedAtMs = 0L,
         )
         val diaryDao = mockk<DiaryEntryDao>(relaxed = true)
-        coEvery { diaryDao.getPendingSync() } returns listOf(diaryEntity)
-        val momentDao = mockk<MomentHistoryDao>(relaxed = true)
-
-        val drainer = OfflineOutboxDrainer(
-            authRepository = authRepo,
-            apiClient = apiClient,
-            pendingTravelEventDao = travelDao,
-            diaryEntryDao = diaryDao,
-            momentHistoryDao = momentDao,
-            json = json,
-        )
+        val prefs = mockk<PrivacySettingsStore>()
+        coEvery { prefs.currentSettings() } returns PrivacySettings(pairingId = "pair-a")
+        val delivery = DiaryDelivery(authRepo, apiClient, diaryDao, mockk(relaxed = true), prefs, mockk(), json)
+        val drainer = OfflineOutboxDrainer(authRepo, travelDao, diaryDao, delivery, TravelReplay(authRepo, apiClient, travelDao, prefs, json))
+        var queued = diaryEntity
+        coEvery { diaryDao.queueShare(any(), any(), any(), any(), any(), any()) } answers {
+            queued = diaryEntity.copy(shareId = arg(4), sharePairing = arg(3), sharePayload = arg(5), delivery = "queued")
+            1
+        }
+        coEvery { diaryDao.getById(42L) } answers { queued }
+        coEvery { diaryDao.pendingIds("pair-a", 0L, 40) } returns listOf(42L)
+        coEvery { diaryDao.setDelivery(42L, any(), "checking") } returns 1
+        delivery.prepare(diaryEntity.toDomain(), MomentUploadRequest("text", capturedAt = 1.0, pairingId = "pair-a"))
+        state.value = state.value.copy(pairingId = "pair-b")
+        assertTrue(delivery.retry(42L) is GatewayResult.Error)
+        coVerify(exactly = 0) { apiClient.uploadMoment(any(), any(), any()) }
+        state.value = state.value.copy(pairingId = "pair-a")
         val report = drainer.drainAll(nowMs = 1_700_000_600_000L)
         assertEquals(0, report.transientFailures)
         assertEquals(1, report.droppedExpired)
-        coVerify(exactly = 1) { diaryDao.clearPendingSync(42L, 1_700_000_600_000L) }
+        coVerify(exactly = 1) { diaryDao.finishShare(42L, queued.shareId, "paused", "", 0L) }
     }
 }
