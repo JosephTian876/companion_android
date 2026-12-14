@@ -254,6 +254,7 @@ class Wave2AFlagshipHardeningTest {
         assertNotNull(payload)
         assertFalse("musicPlaying must be false when nowPlayingEnabled=false", payload!!.musicPlaying)
         assertNull("nowPlaying must be null when nowPlayingEnabled=false", payload.nowPlaying)
+        assertEquals("", payload.musicSource)
     }
 
     // -------------------------------------------------------------------------

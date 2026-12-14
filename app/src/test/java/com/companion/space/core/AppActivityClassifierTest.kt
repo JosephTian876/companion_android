@@ -18,6 +18,10 @@ class AppActivityClassifierTest {
             rawAppLabel = "QQ音乐",
             privacyMode = true,
         )
+        val sensitive = AppActivityClassifier.classify("org.example.bank.musicplayer", "测试应用", true)
+        assertEquals("private", sensitive.appId)
+        assertTrue(sensitive.isPrivateRedacted)
+        assertFalse(sensitive.isMusicApp)
         assertEquals("music", result.category)
         assertEquals("QQ音乐", result.appLabel)
         assertEquals("QQ音乐", result.displayTitle)
@@ -108,5 +112,15 @@ class AppActivityClassifierTest {
             GentleRoutineDetector.SIGNAL_MORNING_AWAKE,
             detector.evaluate(enabled = true, observation = morningUnplug),
         )
+        val retried = morningUnplug.copy(nowMs = morningUnplug.nowMs + 2 * 60_000)
+        assertNull(detector.evaluate(enabled = true, observation = morningUnplug))
+        assertEquals(GentleRoutineDetector.SIGNAL_MORNING_AWAKE, detector.evaluate(true, retried))
+        detector.confirm(GentleRoutineDetector.SIGNAL_MORNING_AWAKE, retried.nowMs)
+        assertNull(detector.evaluate(true, retried.copy(nowMs = retried.nowMs + 2 * 60_000)))
+        detector.reset()
+        detector.evaluate(true, nightHomeCharging)
+        detector.evaluate(true, morningUnplug)
+        assertNull(detector.evaluate(true, retried.copy(hourOfDay = 13, nowMs = retried.nowMs + 5 * 3_600_000)))
+        assertFalse(detector.canRetry(retried.nowMs + 5 * 3_600_000))
     }
 }

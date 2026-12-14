@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -110,6 +112,8 @@ class DeviceContextSyncManager @Inject constructor(
     }
 
     private var nowPlayingDebounceJob: Job? = null
+    private val activityWrites = Mutex()
+    @Volatile private var retryRoutine: Job? = null
 
     private val systemStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent?) {
@@ -233,14 +237,15 @@ class DeviceContextSyncManager @Inject constructor(
         // even when continuous background location sharing is OFF!
         scope.launch {
             privacySettingsStore.settings
-                .map { it.gentleRoutineEnabled }
+                .map { it.pairingId to it.gentleRoutineEnabled }
                 .distinctUntilChanged()
-                .collect { enabled ->
+                .collect { (_, enabled) ->
+                    retryRoutine?.cancel()
+                    routineDetector.reset()
                     if (enabled) {
                         GentleRoutineWorker.schedulePeriodicCheck(context)
                     } else {
                         GentleRoutineWorker.cancelPeriodicCheck(context)
-                        routineDetector.reset()
                     }
                 }
         }
@@ -349,7 +354,12 @@ class DeviceContextSyncManager @Inject constructor(
         }
     }
 
-    suspend fun syncDeviceActivity(force: Boolean = false): GatewayResult<Boolean> {
+    suspend fun syncDeviceActivity(force: Boolean = false): GatewayResult<Boolean> =
+        activityWrites.withLock { uploadActivity(force, retryOnly = false) }
+
+    internal fun mayRetryRoutine(): Boolean = routineDetector.canRetry(System.currentTimeMillis())
+
+    private suspend fun uploadActivity(force: Boolean, retryOnly: Boolean): GatewayResult<Boolean> {
         val settings = privacySettingsStore.currentSettings()
         if (!hasAnyActivityOptIn(settings)) {
             return GatewayResult.Success(false)
@@ -369,8 +379,9 @@ class DeviceContextSyncManager @Inject constructor(
             null
         }
 
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val audioMusicActive = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+        val audioMusicActive = settings.nowPlayingEnabled && runCatching {
+            (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive == true
+        }.getOrDefault(false)
         val nowPlaying = if (settings.nowPlayingEnabled) {
             NowPlayingListenerService.nowPlaying.value
         } else {
@@ -413,6 +424,7 @@ class DeviceContextSyncManager @Inject constructor(
             null
         }
 
+        if (retryOnly && routineSignal == null) return GatewayResult.Success(false)
         val payload = buildDeviceActivityPayload(
             settings = settings,
             usageSample = usageSample,
@@ -436,13 +448,29 @@ class DeviceContextSyncManager @Inject constructor(
         val res = withAuthRetry(baseUrl, settings) { activeBase, tok ->
             apiClient.uploadDeviceActivity(activeBase, tok, payload)
         }
-        return when (res) {
-            is GatewayResult.Success -> {
-                lastActivityUploadAtMs = nowMs
-                GatewayResult.Success(true)
-            }
-            is GatewayResult.Error -> res
+        val acknowledged = res is GatewayResult.Success && res.data.available &&
+            (routineSignal == null || res.data.routineSignal == routineSignal)
+        if (acknowledged) {
+            if (routineSignal != null) routineDetector.confirm(routineSignal, nowMs)
+            lastActivityUploadAtMs = nowMs
+            return GatewayResult.Success(true)
         }
+        if (routineSignal != null) {
+            val temporary = res is GatewayResult.Error &&
+                (res.httpCode == 0 || res.httpCode == 429 || res.httpCode in 500..599)
+            if (temporary && mayRetryRoutine()) {
+                retryRoutine = scope.launch {
+                    delay(GentleRoutineDetector.RETRY_INTERVAL_MS)
+                    activityWrites.withLock {
+                        val current = privacySettingsStore.currentSettings()
+                        if (current.gentleRoutineEnabled && current.pairingId == settings.pairingId && mayRetryRoutine()) {
+                            uploadActivity(force = true, retryOnly = true)
+                        }
+                    }
+                }
+            } else routineDetector.stopRetrying(nowMs)
+        }
+        return if (res is GatewayResult.Error) res else GatewayResult.Error("小屋未确认活动摘要")
     }
 
     suspend fun syncScreenHeartbeatIfEnabled(streaming: Boolean = false): GatewayResult<Boolean> {
@@ -605,7 +633,7 @@ class DeviceContextSyncManager @Inject constructor(
                 allowedRoutine != null -> "routine"
                 else -> "other"
             }
-            val musicSource = allowedNowPlaying?.app?.takeIf { it.isNotBlank() }
+            val musicSource = if (!settings.nowPlayingEnabled) "" else allowedNowPlaying?.app?.takeIf { it.isNotBlank() }
                 ?: if (classified?.isMusicApp == true) classified.appLabel else ""
 
             return DeviceActivityRequest(
