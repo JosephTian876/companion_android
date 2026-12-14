@@ -579,22 +579,16 @@ class HomeViewModel private constructor(
         }
     }
 
-    fun savePlace(place: SavedPlace) {
-        viewModelScope.launch {
-            runCatching { locationRepository.savePlace(place) }
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-            val msg = "已保存常用地点「${place.name}」"
-            _toastEvents.tryEmit(msg)
-            statusBundle.update { it.copy(feedbackMessage = msg) }
-        }
+    suspend fun savePlace(place: SavedPlace) {
+        locationRepository.savePlace(place)
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        statusBundle.update { it.copy(feedbackMessage = "已保存常用地点") }
     }
 
-    fun deletePlace(id: Long) {
-        viewModelScope.launch {
-            runCatching { locationRepository.deletePlace(id) }
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-            statusBundle.update { it.copy(feedbackMessage = "已删除该常用地点") }
-        }
+    suspend fun deletePlace(id: Long) {
+        locationRepository.deletePlace(id)
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        statusBundle.update { it.copy(feedbackMessage = "已移除常用地点") }
     }
 
     fun saveTripPlan(plan: TripPlan) {

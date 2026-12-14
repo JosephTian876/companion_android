@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +57,10 @@ import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.components.CompanionSegmentedBar
 import com.companion.space.ui.components.SegmentedTabItem
 import com.companion.space.ui.theme.BotanicalTheme
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.util.Locale
 import androidx.compose.foundation.shape.CircleShape
 
@@ -63,8 +68,8 @@ import androidx.compose.foundation.shape.CircleShape
 fun PlacesSheet(
     places: List<SavedPlace>,
     currentSnapshot: LocationSnapshot?,
-    onSavePlace: (SavedPlace) -> Unit,
-    onDeletePlace: (Long) -> Unit,
+    onSavePlace: suspend (SavedPlace) -> Unit,
+    onDeletePlace: suspend (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
@@ -78,19 +83,22 @@ fun PlacesSheet(
     val curLat = curWgs?.first
     val curLon = curWgs?.second
 
-    var editingPlaceId by remember { mutableStateOf<Long?>(null) }
-    var name by remember { mutableStateOf("") }
-    var parentName by remember { mutableStateOf("") }
-    var kind by remember { mutableStateOf("home") }
-    var latText by remember {
+    val scope = rememberCoroutineScope()
+    var writing by remember { mutableStateOf(false) }
+    var editingPlaceId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editing = places.firstOrNull { it.id == editingPlaceId }
+    var name by rememberSaveable { mutableStateOf("") }
+    var parentName by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf("home") }
+    var latText by rememberSaveable {
         mutableStateOf(curLat?.let { String.format(Locale.US, "%.6f", it) }.orEmpty())
     }
-    var lonText by remember {
+    var lonText by rememberSaveable {
         mutableStateOf(curLon?.let { String.format(Locale.US, "%.6f", it) }.orEmpty())
     }
-    var radiusMeters by remember { mutableFloatStateOf(150f) }
-    var aliasesText by remember { mutableStateOf("") }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    var radiusMeters by rememberSaveable { mutableFloatStateOf(150f) }
+    var aliasesText by rememberSaveable { mutableStateOf("") }
+    var validationError by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun resetFormToNew() {
         editingPlaceId = null
@@ -102,6 +110,24 @@ fun PlacesSheet(
         radiusMeters = 150f
         aliasesText = ""
         validationError = null
+    }
+
+    fun writePlace(clearDraft: Boolean, operation: suspend () -> Unit) {
+        if (writing) return
+        writing = true
+        validationError = null
+        scope.launch {
+            try {
+                operation()
+                if (clearDraft) resetFormToNew()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                validationError = "地点未能保存，请稍后重试。"
+            } finally {
+                writing = false
+            }
+        }
     }
 
     CompanionBottomSheet(
@@ -127,7 +153,7 @@ fun PlacesSheet(
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "仅保存在本机，到达后自动省电并显示温馨地点称呼",
+                        text = "地点列表保存在本机。共享位置时，小屋也能收到匹配地点的称呼和别名。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -250,6 +276,7 @@ fun PlacesSheet(
                                 }
                             }
                             IconButton(
+                                enabled = !writing,
                                 onClick = {
                                     editingPlaceId = place.id
                                     name = place.name
@@ -257,29 +284,29 @@ fun PlacesSheet(
                                     kind = place.kind
                                     latText = String.format(Locale.US, "%.6f", place.latitude)
                                     lonText = String.format(Locale.US, "%.6f", place.longitude)
-                                    radiusMeters = place.radiusMeters.coerceIn(50f, 500f)
+                                    radiusMeters = place.radiusMeters
                                     aliasesText = place.aliases.joinToString(", ")
                                     validationError = null
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "编辑地点",
+                                    contentDescription = "编辑地点 ${place.name}",
                                     tint = colors.accentPrimary,
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
                             IconButton(
+                                enabled = !writing,
                                 onClick = {
-                                    if (editingPlaceId == place.id) resetFormToNew()
-                                    onDeletePlace(place.id)
+                                    writePlace(clearDraft = editingPlaceId == place.id) { onDeletePlace(place.id) }
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "删除地点",
+                                    contentDescription = "删除地点 ${place.name}",
                                     tint = colors.coralAlert,
                                     modifier = Modifier.size(19.dp),
                                 )
@@ -303,6 +330,7 @@ fun PlacesSheet(
                 if (editingPlaceId != null) {
                     OutlinedButton(
                         onClick = ::resetFormToNew,
+                    enabled = !writing,
                         shape = MaterialTheme.shapes.extraSmall,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     ) {
@@ -319,10 +347,11 @@ fun PlacesSheet(
                     SegmentedTabItem("custom", "常去", Icons.Rounded.Place),
                 ),
                 selectedValue = kind,
-                onSelect = { kind = it },
+                onSelect = { if (!writing) kind = it },
             )
 
             OutlinedTextField(
+                enabled = !writing,
                 value = name,
                 onValueChange = {
                     name = it
@@ -335,6 +364,7 @@ fun PlacesSheet(
             )
 
             OutlinedTextField(
+                enabled = !writing,
                 value = parentName,
                 onValueChange = { parentName = it },
                 label = { Text("所属片区 / 建筑（可选，如：大学城 / 科技园）") },
@@ -343,11 +373,18 @@ fun PlacesSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            val datum = editing?.coordSystem ?: "wgs84"
+            Text(
+                text = "坐标系 · ${datum.uppercase(Locale.ROOT)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedTextField(
+                    enabled = !writing,
                     value = latText,
                     onValueChange = {
                         latText = it
@@ -359,6 +396,7 @@ fun PlacesSheet(
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
+                    enabled = !writing,
                     value = lonText,
                     onValueChange = {
                         lonText = it
@@ -378,14 +416,15 @@ fun PlacesSheet(
                     color = colors.textSecondary,
                 )
                 Slider(
+                    enabled = !writing,
                     value = radiusMeters,
                     onValueChange = { radiusMeters = it },
-                    valueRange = 50f..500f,
-                    steps = 8,
+                    valueRange = minOf(50f, editing?.radiusMeters ?: 50f)..maxOf(500f, editing?.radiusMeters ?: 500f),
                 )
             }
 
             OutlinedTextField(
+                enabled = !writing,
                 value = aliasesText,
                 onValueChange = { aliasesText = it },
                 label = { Text("别名（逗号分隔，最多 8 个，可选）") },
@@ -419,21 +458,24 @@ fun PlacesSheet(
                         .map { it.trim() }
                         .filter { it.isNotBlank() }
                         .take(8)
-                    onSavePlace(
-                        SavedPlace(
-                            id = editingPlaceId ?: 0L,
-                            name = cleanName,
-                            kind = kind,
-                            latitude = lat,
-                            longitude = lon,
-                            radiusMeters = radiusMeters,
-                            aliases = aliases,
-                            parentName = parentName.trim(),
-                            coordSystem = "wgs84",
-                        ),
+                    if (editingPlaceId != null && editing == null) {
+                        validationError = "这处地点已移除，取消编辑后可重新添加。"
+                        return@Button
+                    }
+                    val place = SavedPlace(
+                        id = editingPlaceId ?: 0L,
+                        name = cleanName,
+                        kind = kind,
+                        latitude = editing?.latitude?.takeIf { String.format(Locale.US, "%.6f", it) == latText.trim() } ?: lat,
+                        longitude = editing?.longitude?.takeIf { String.format(Locale.US, "%.6f", it) == lonText.trim() } ?: lon,
+                        radiusMeters = radiusMeters,
+                        aliases = aliases,
+                        parentName = parentName.trim(),
+                        coordSystem = datum,
                     )
-                    resetFormToNew()
+                    writePlace(clearDraft = true) { onSavePlace(place) }
                 },
+                enabled = !writing,
                 shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
@@ -441,7 +483,7 @@ fun PlacesSheet(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .heightIn(min = 48.dp),
             ) {
                 Icon(
                     imageVector = if (editingPlaceId != null) Icons.Rounded.Save else Icons.Rounded.AddLocationAlt,
@@ -450,9 +492,7 @@ fun PlacesSheet(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (editingPlaceId != null) "保存地点修改" else "保存常用地点",
-                    maxLines = 1,
-                    softWrap = false,
+                    text = if (writing) "保存中…" else if (editingPlaceId != null) "保存地点修改" else "保存常用地点",
                 )
             }
 

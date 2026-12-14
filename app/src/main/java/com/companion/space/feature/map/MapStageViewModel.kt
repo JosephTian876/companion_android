@@ -912,20 +912,16 @@ class MapStageViewModel @Inject constructor(
         }
     }
 
-    fun savePlace(place: SavedPlace) {
-        viewModelScope.launch {
-            locationRepository.savePlace(place)
-            hapticEngine.perform(HapticEmotion.HOME_ARRIVAL)
-            internal.update { it.copy(actionFeedback = "已保存常用地点「${place.name}」") }
-        }
+    suspend fun savePlace(place: SavedPlace) {
+        locationRepository.savePlace(place)
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        internal.update { it.copy(actionFeedback = "已保存常用地点") }
     }
 
-    fun deletePlace(id: Long) {
-        viewModelScope.launch {
-            locationRepository.deletePlace(id)
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-            internal.update { it.copy(actionFeedback = "已移除常用地点") }
-        }
+    suspend fun deletePlace(id: Long) {
+        locationRepository.deletePlace(id)
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        internal.update { it.copy(actionFeedback = "已移除常用地点") }
     }
 
     fun saveTripPlan(plan: TripPlan) {
