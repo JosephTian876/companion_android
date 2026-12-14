@@ -17,7 +17,10 @@ import com.companion.space.core.model.RoomCreateResult
 import com.companion.space.core.model.VirtualWorldNode
 import com.companion.space.core.model.WatchDuckingSessionController
 import com.companion.space.core.model.WatchResumeRecord
+import com.companion.space.core.model.WatchAccountMode
+import com.companion.space.core.model.WatchMediaOffer
 import com.companion.space.core.model.WatchSyncEvent
+import kotlinx.coroutines.test.runCurrent
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.security.PrivateCleartextGuardInterceptor
 import com.companion.space.data.repository.CompanionRepository
@@ -408,6 +411,38 @@ class V123UiSyncAndTilesTest {
         advanceUntilIdle()
         assertFalse(vm.uiState.value.playOnOpen)
         assertEquals(0L, vm.uiState.value.initialSeekPositionMs)
+
+        duckController.emitEvent(WatchSyncEvent(isConnected = true))
+        runCurrent()
+        assertEquals(null, vm.requestMediaAccess())
+        duckController.canControlRoom = true
+        val permission = checkNotNull(vm.requestMediaAccess())
+        vm.selectMedia("https://b23.tv/synthetic-one", "", permission)
+        runCurrent()
+        val olderRequest = duckController.request
+        assertEquals("synthetic", duckController.selectedOffer)
+        assertEquals(null, permission.take())
+        vm.selectMedia("https://b23.tv/synthetic-two", "")
+        runCurrent()
+        assertEquals(null, duckController.selectedOffer)
+        duckController.emitEvent(WatchSyncEvent(requestId = olderRequest, errorMessage = "stale"))
+        runCurrent()
+        assertTrue(vm.uiState.value.isResolvingMedia)
+        val target = "https://example.invalid/media/placeholder"
+        duckController.emitEvent(WatchSyncEvent(
+            requestId = duckController.request, accountMode = WatchAccountMode.ANONYMOUS, mediaUrl = target,
+        ))
+        runCurrent()
+        assertEquals(target, vm.uiState.value.mediaUrl)
+        assertEquals("本次以访客身份观看", vm.uiState.value.statusNote)
+        vm.selectMedia("https://b23.tv/synthetic-three", "", vm.requestMediaAccess())
+        runCurrent()
+        duckController.emitEvent(WatchSyncEvent(
+            requestId = duckController.request, accountMode = WatchAccountMode.AUTHORIZATION_CHANGED, mediaUrl = target,
+        ))
+        runCurrent()
+        assertFalse(vm.uiState.value.isResolvingMedia)
+        assertEquals("授权已变化，当前为访客", vm.uiState.value.statusNote)
         vm.leaveWatch()
     }
 
@@ -565,6 +600,14 @@ class V123UiSyncAndTilesTest {
         override val events: Flow<WatchSyncEvent> = _events
         override val isCompanionSpeaking: StateFlow<Boolean> = MutableStateFlow(false)
         override val currentDuckVolume = MutableStateFlow(1.0f)
+        override var canControlRoom = false
+        var request: String? = null
+        var selectedOffer: String? = null
+        override suspend fun requestMediaAccess() = WatchMediaOffer("synthetic", 120) { canControlRoom }
+        override suspend fun resolveMedia(url: String, requestId: String, offer: WatchMediaOffer?) {
+            request = requestId
+            selectedOffer = offer?.take()
+        }
         var duckTrueCount = 0
         var duckFalseCount = 0
 

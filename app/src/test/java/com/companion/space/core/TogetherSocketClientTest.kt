@@ -307,12 +307,25 @@ class TogetherSocketClientTest {
         assertEquals(TogetherSocketFrame.StopAudio(interrupted = true), stopFrames[0])
         assertEquals(TogetherSocketFrame.SpeakingState(companionSpeaking = false), stopFrames[1])
 
+        val access = async(start = CoroutineStart.UNDISPATCHED) { client.frames.take(2).toList() }
+        client.decodeTextFrameOnIo("""{"type":"media_access","request_id":"a","available":"true","offer_id":"fake","expires_in_seconds":120}""")
+        client.decodeTextFrameOnIo("""{"type":"media_access","request_id":"b","available":true,"offer_id":"once","expires_in_seconds":120}""")
+        val responses = withTimeout(2_000L) { access.await() }.filterIsInstance<TogetherSocketFrame.MediaAccess>()
+        assertEquals(null, responses.first().offerId)
+        assertEquals("once", responses.last().offerId)
+        assertEquals(null, client.roomMediaUrl("file:///private"))
+        assertEquals(null, client.roomMediaUrl("//example.invalid/media/ticket"))
+        assertEquals(null, client.roomMediaUrl("/media/../room"))
+
         // 5. media_ready emits MediaReady + PlaybackSync
         val mediaDeferred = async(start = CoroutineStart.UNDISPATCHED) { client.frames.take(2).toList() }
         client.decodeTextFrameOnIo(
             """
             {
               "type": "media_ready",
+              "account_mode": "anonymous",
+              "account_reason": "authorization_changed",
+              "request_id": "request",
               "url": "/media/tok_123",
               "audio_url": "/media/tok_123/audio",
               "title": "雪夜音乐会",
@@ -325,6 +338,9 @@ class TogetherSocketClientTest {
         val mediaFrames = withTimeout(2_000L) { mediaDeferred.await() }
         val mediaReady = mediaFrames[0] as TogetherSocketFrame.MediaReady
         assertEquals("/media/tok_123", mediaReady.url)
+        assertEquals("anonymous", mediaReady.accountMode)
+        assertEquals("authorization_changed", mediaReady.accountReason)
+        assertEquals("request", mediaReady.requestId)
         assertEquals("/media/tok_123/audio", mediaReady.audioUrl)
         assertEquals("雪夜音乐会", mediaReady.title)
         assertEquals(360.5, mediaReady.durationSeconds, 1e-6)

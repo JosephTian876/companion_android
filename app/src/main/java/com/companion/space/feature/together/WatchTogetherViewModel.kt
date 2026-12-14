@@ -11,7 +11,9 @@ import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LiveUpdatesController
+import com.companion.space.core.model.WatchAccountMode
 import com.companion.space.core.model.WatchDuckingSessionController
+import com.companion.space.core.model.WatchMediaOffer
 import com.companion.space.core.model.WatchResumeRecord
 import com.companion.space.core.model.WatchSyncEvent
 import com.companion.space.data.repository.CompanionRepository
@@ -96,6 +98,7 @@ class WatchTogetherViewModel @Inject constructor(
     private var connecting: Job? = null
     private var pendingResolveUrl: String? = null
     private var pendingId: String? = null
+    private var requestedAccount = false
     private var allowLegacyReply = true
     private var resolutionTimeout: Job? = null
     private val saveLock = Mutex()
@@ -151,12 +154,22 @@ class WatchTogetherViewModel @Inject constructor(
                 if (hasLeftWatch.get()) return@collect
                 val media = event.mediaUrl?.takeIf { it.isNotBlank() }
                 val different = media != null && media != internal.value.mediaUrl
-                val resolved = media != null && pendingId != null &&
-                    (event.requestId == pendingId || (event.requestId == null && allowLegacyReply))
-                if (event.requestId != null && !resolved && different) return@collect
+                if (event.requestId != null && event.requestId != pendingId &&
+                    (pendingId != null || hasUserSelection || duckingController.canControlRoom)
+                ) return@collect
+                val matches = pendingId != null && (event.requestId == pendingId ||
+                    (event.requestId == null && allowLegacyReply))
+                val resolved = media != null && matches
+                if (pendingId != null && !matches && (event.isResolving || event.errorMessage != null)) return@collect
                 if (different && hasUserSelection && !resolved) return@collect
                 if (event.isResolving && pendingId == null && hasUserSelection) return@collect
-                if (resolved || (pendingId != null && event.errorMessage != null)) {
+                val accountNote = if (!resolved) null else when (event.accountMode) {
+                    WatchAccountMode.AUTHORIZED -> "本次使用已授权账号"
+                    WatchAccountMode.AUTHORIZATION_CHANGED -> "授权已变化，当前为访客"
+                    WatchAccountMode.ANONYMOUS -> if (requestedAccount) "授权已变化，当前为访客" else "本次以访客身份观看"
+                    null -> if (requestedAccount) "小屋未确认本次账号状态" else null
+                }
+                if (resolved || (matches && event.errorMessage != null)) {
                     resolutionTimeout?.cancel()
                     pendingId = null
                     pendingResolveUrl = null
@@ -193,13 +206,13 @@ class WatchTogetherViewModel @Inject constructor(
                         qualityLabel = event.qualityLabel?.takeIf { it.isNotBlank() }
                             ?: if (hasNewMedia) "" else cur.qualityLabel,
                         initialSeekPositionMs = if (hasNewMedia) (event.positionMs ?: 0L) else cur.initialSeekPositionMs,
-                        isResolvingMedia = if (event.isResolving) true else if (hasNewMedia || event.errorMessage != null) false else cur.isResolvingMedia,
-                        resolvingMessage = if (event.isResolving) event.resolvingMessage else if (hasNewMedia || event.errorMessage != null) null else cur.resolvingMessage,
+                        isResolvingMedia = if (event.isResolving) true else if (resolved || hasNewMedia || event.errorMessage != null) false else cur.isResolvingMedia,
+                        resolvingMessage = if (event.isResolving) event.resolvingMessage else if (resolved || hasNewMedia || event.errorMessage != null) null else cur.resolvingMessage,
                         isConnectedToRoom = event.isConnected ?: cur.isConnectedToRoom,
                         reconnectingInSeconds = if (event.isConnected == true) null else event.reconnectingInSeconds ?: cur.reconnectingInSeconds,
                         comments = nextComments,
                         latestSyncEvent = if (event.positionMs != null || event.isPlaying != null) event else cur.latestSyncEvent,
-                        statusNote = event.errorMessage ?: if (hasNewMedia) null else cur.statusNote,
+                        statusNote = event.errorMessage ?: accountNote ?: if (hasNewMedia) null else cur.statusNote,
                     )
                 }
                 if (!event.companionComment.isNullOrBlank()) {
@@ -298,7 +311,11 @@ class WatchTogetherViewModel @Inject constructor(
         lastPlaybackRate = 1f
     }
 
-    private fun resolvePending() {
+    suspend fun requestMediaAccess(): WatchMediaOffer? =
+        if (hasLeftWatch.get() || !duckingController.canControlRoom) null
+        else duckingController.requestMediaAccess()
+
+    private fun resolvePending(offer: WatchMediaOffer? = null) {
         val url = pendingResolveUrl ?: return
         val request = pendingId ?: return
         pendingResolveUrl = null
@@ -308,8 +325,9 @@ class WatchTogetherViewModel @Inject constructor(
             return
         }
         resolutionTimeout?.cancel()
+        requestedAccount = offer != null
         resolutionTimeout = viewModelScope.launch {
-            val sent = runCatching { duckingController.resolveMedia(url, request) }.isSuccess
+            val sent = runCatching { duckingController.resolveMedia(url, request, offer) }.isSuccess
             if (sent) kotlinx.coroutines.delay(30_000L)
             if (pendingId == request) {
                 allowLegacyReply = false
@@ -319,7 +337,7 @@ class WatchTogetherViewModel @Inject constructor(
         }
     }
 
-    fun selectMedia(url: String, title: String) {
+    fun selectMedia(url: String, title: String, offer: WatchMediaOffer? = null) {
         val clean = url.trim()
         if (clean.isBlank() || hasLeftWatch.get()) return
         hasUserSelection = true
@@ -347,7 +365,7 @@ class WatchTogetherViewModel @Inject constructor(
                     statusNote = null,
                 )
             }
-            resolvePending()
+            resolvePending(offer)
             return
         }
 

@@ -162,6 +162,23 @@ interface CallSessionController {
     suspend fun reconnectNow() {}
 }
 
+/** Held by one open dialog. Never persisted or included in a sync event. */
+class WatchMediaOffer internal constructor(
+    private val offerId: String,
+    val expiresInSeconds: Int,
+    private val stillCurrent: () -> Boolean,
+) {
+    private val issuedAt = System.nanoTime()
+    private val used = java.util.concurrent.atomic.AtomicBoolean()
+
+    internal fun take(): String? = offerId.takeIf {
+        System.nanoTime() - issuedAt < expiresInSeconds * 1_000_000_000L &&
+            stillCurrent() && used.compareAndSet(false, true)
+    }
+}
+
+enum class WatchAccountMode { AUTHORIZED, ANONYMOUS, AUTHORIZATION_CHANGED }
+
 data class WatchSyncEvent(
     val isPlaying: Boolean? = null,
     val positionMs: Long? = null,
@@ -172,6 +189,7 @@ data class WatchSyncEvent(
     val audioUrl: String? = null,
     val mediaTitle: String? = null,
     val qualityLabel: String? = null,
+    val accountMode: WatchAccountMode? = null,
     val isResolving: Boolean = false,
     val resolvingMessage: String? = null,
     val errorMessage: String? = null,
@@ -192,7 +210,8 @@ interface WatchDuckingSessionController {
     suspend fun disconnect()
     val canControlRoom: Boolean get() = false
     fun setWatchVisible(visible: Boolean) {}
-    suspend fun resolveMedia(url: String, requestId: String) {}
+    suspend fun requestMediaAccess(): WatchMediaOffer? = null
+    suspend fun resolveMedia(url: String, requestId: String, offer: WatchMediaOffer? = null) {}
     suspend fun sendPlaybackState(
         isPlaying: Boolean,
         positionMs: Long,

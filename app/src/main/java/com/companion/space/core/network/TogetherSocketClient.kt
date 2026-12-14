@@ -1,6 +1,10 @@
 package com.companion.space.core.network
 
+import com.companion.space.core.model.WatchMediaOffer
 import com.companion.space.core.security.PrivateNetworkPolicy
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filterIsInstance
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import kotlinx.coroutines.CancellationException
@@ -100,7 +104,7 @@ sealed interface TogetherSocketFrame {
     ) : TogetherSocketFrame
     data class StopAudio(val interrupted: Boolean = true) : TogetherSocketFrame
     data class SpeakingState(val companionSpeaking: Boolean) : TogetherSocketFrame
-    data class StatusUpdate(val state: String, val text: String) : TogetherSocketFrame
+    data class StatusUpdate(val state: String, val text: String, val requestId: String? = null) : TogetherSocketFrame
     data class Transcript(
         val text: String,
         val fromCompanion: Boolean,
@@ -121,6 +125,12 @@ sealed interface TogetherSocketFrame {
         val requestId: String? = null,
     ) : TogetherSocketFrame
 
+    class MediaAccess(
+        val requestId: String,
+        val offerId: String?,
+        val expiresInSeconds: Int,
+    ) : TogetherSocketFrame
+
     data class MediaReady(
         val url: String,
         val audioUrl: String = "",
@@ -130,13 +140,15 @@ sealed interface TogetherSocketFrame {
         val resumeTimeSeconds: Double = 0.0,
         val qualityLabel: String = "",
         val requestId: String? = null,
+        val accountMode: String? = null,
+        val accountReason: String? = null,
     ) : TogetherSocketFrame
 
     data class CompanionComment(val text: String) : TogetherSocketFrame
     data class NovelUpdate(val frameType: String, val payload: JsonObject) : TogetherSocketFrame
     data class ModeChanged(val mode: String) : TogetherSocketFrame
     data class Pong(val timestampSeconds: Double?) : TogetherSocketFrame
-    data class ErrorNotice(val message: String, val code: String? = null) : TogetherSocketFrame
+    data class ErrorNotice(val message: String, val code: String? = null, val requestId: String? = null) : TogetherSocketFrame
 }
 
 /**
@@ -494,16 +506,57 @@ class TogetherSocketClient @Inject constructor(
         )
     }
 
-    suspend fun sendResolveMedia(url: String, requestId: String) = withContext(Dispatchers.IO) {
-        val socket = activeSocket(ownerOnly = true) ?: return@withContext
-        val clean = url.trim()
-        if (clean.isEmpty()) return@withContext
-        val payload = buildJsonObject {
-            put("type", "resolve_media")
+    suspend fun requestMediaAccess(): WatchMediaOffer? {
+        val socket = activeSocket(ownerOnly = true) ?: return null
+        if (!onPairedGateway || currentMember?.mode != "watch") return null
+        val requestId = UUID.randomUUID().toString()
+        val request = buildJsonObject {
+            put("type", "media_access")
             put("request_id", requestId)
-            put("url", clean)
-        }.toString()
-        socket.send(payload)
+        }
+        val offer = withTimeoutOrNull(4_000L) {
+            val response = async(start = CoroutineStart.UNDISPATCHED) {
+                frames.filterIsInstance<TogetherSocketFrame.MediaAccess>().first { it.requestId == requestId }
+            }
+            if (!socket.send(request.toString())) {
+                response.cancel()
+                return@withTimeoutOrNull null
+            }
+            response.await()
+        } ?: return null
+        val id = offer.offerId ?: return null
+        if (socket !== activeSocket(ownerOnly = true)) return null
+        return WatchMediaOffer(id, offer.expiresInSeconds) {
+            socket === activeSocket(ownerOnly = true)
+        }
+    }
+
+    suspend fun sendResolveMedia(url: String, requestId: String, offer: WatchMediaOffer? = null): Boolean =
+        withContext(Dispatchers.IO) {
+            val socket = activeSocket(ownerOnly = true) ?: return@withContext false
+            val clean = url.trim()
+            if (clean.isEmpty()) return@withContext false
+            val payload = buildJsonObject {
+                put("type", "resolve_media")
+                put("request_id", requestId)
+                put("url", clean)
+                if (onPairedGateway) offer?.take()?.let { put("offer_id", it) }
+            }
+            socket.send(payload.toString())
+        }
+
+    /** Resolve room-local media against the verified room mount, without copying the join ticket. */
+    internal fun roomMediaUrl(value: String): String? {
+        val address = runCatching { URI(value.trim()) }.getOrNull() ?: return null
+        if (address.isAbsolute) {
+            return value.takeIf { address.scheme in setOf("http", "https") &&
+                address.host != null && address.rawUserInfo == null }
+        }
+        if (!ROOM_MEDIA_PATH.matches(value)) return null
+        val target = room ?: return null
+        val ws = URI(deriveTogetherWebSocketUrl(target.url, null))
+        val scheme = if (ws.scheme == "wss") "https" else "http"
+        return "$scheme://${ws.rawAuthority}${ws.rawPath.removeSuffix("/ws")}$value"
     }
 
     suspend fun sendNovelLibraryRequest() = withContext(Dispatchers.IO) {
@@ -896,6 +949,17 @@ class TogetherSocketClient @Inject constructor(
                 }
             }
 
+            "media_access" -> {
+                val id = (dataObj["offer_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val available = (dataObj["available"] as? JsonPrimitive)?.let { !it.isString && it.booleanOrNull == true }
+                val seconds = (dataObj["expires_in_seconds"] as? JsonPrimitive)?.intOrNull ?: 0
+                _frames.emit(TogetherSocketFrame.MediaAccess(
+                    requestId = dataObj.stringField("request_id") ?: return,
+                    offerId = id?.takeIf { available == true && it.isNotBlank() && it.length <= 256 && seconds in 1..120 },
+                    expiresInSeconds = seconds,
+                ))
+            }
+
             "media_ready" -> {
                 val url = dataObj.stringField("url").orEmpty()
                 val audioUrl = dataObj.stringField("audio_url").orEmpty()
@@ -914,6 +978,8 @@ class TogetherSocketClient @Inject constructor(
                         resumeTimeSeconds = resumeTime,
                         qualityLabel = qualityLabel,
                         requestId = dataObj.stringField("request_id"),
+                        accountMode = dataObj.stringField("account_mode"),
+                        accountReason = dataObj.stringField("account_reason"),
                     )
                 )
                 _frames.emit(
@@ -930,7 +996,7 @@ class TogetherSocketClient @Inject constructor(
 
             "media_resolving" -> {
                 val text = dataObj.stringField("message") ?: dataObj.stringField("text") ?: "正在解析视频…"
-                _frames.emit(TogetherSocketFrame.StatusUpdate(state = "media_resolving", text = text))
+                _frames.emit(TogetherSocketFrame.StatusUpdate(state = "media_resolving", text = text, requestId = dataObj.stringField("request_id")))
             }
 
             "media_error", "error" -> {
@@ -938,7 +1004,7 @@ class TogetherSocketClient @Inject constructor(
                     dataObj.stringField("message") ?: dataObj.stringField("text") ?: "房间发生异常",
                 ).ifBlank { "房间发生异常" }
                 val code = dataObj.stringField("code")
-                _frames.emit(TogetherSocketFrame.ErrorNotice(message = msg, code = code))
+                _frames.emit(TogetherSocketFrame.ErrorNotice(message = msg, code = code, requestId = dataObj.stringField("request_id")))
             }
 
             "notice" -> {
@@ -1209,6 +1275,7 @@ class TogetherSocketClient @Inject constructor(
     }
 
     companion object {
+        private val ROOM_MEDIA_PATH = Regex("/media/[A-Za-z0-9_-]{1,128}(?:/audio)?")
         const val HEADER_NATIVE_CLIENT = "X-Together-Native-Client"
         private const val PROXY_FRAME_BYTES = 16L * 1024 * 1024
         const val CLIENT_HEADER_CALL = "android-v1"

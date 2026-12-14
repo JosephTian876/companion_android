@@ -6,7 +6,9 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.model.WatchAccountMode
 import com.companion.space.core.model.WatchDuckingSessionController
+import com.companion.space.core.model.WatchMediaOffer
 import com.companion.space.core.model.WatchSyncEvent
 import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
@@ -172,11 +174,24 @@ class AudioDuckingController @Inject constructor(
                         _reconnectingInSeconds.value = null
                     }
                     is TogetherSocketFrame.MediaReady -> {
+                        val mediaUrl = togetherSocketClient.roomMediaUrl(frame.url)
+                        if (mediaUrl == null) {
+                            _events.emit(WatchSyncEvent(requestId = frame.requestId, errorMessage = "无法识别房间视频链接"))
+                            return@collect
+                        }
+                        val account = when (frame.accountMode) {
+                            "authorized" -> WatchAccountMode.AUTHORIZED
+                            "anonymous" -> if (frame.accountReason == "authorization_changed") {
+                                WatchAccountMode.AUTHORIZATION_CHANGED
+                            } else WatchAccountMode.ANONYMOUS
+                            else -> null
+                        }
                         _events.emit(
                             WatchSyncEvent(
-                                mediaUrl = frame.url.takeIf { it.isNotBlank() },
+                                mediaUrl = mediaUrl,
+                                accountMode = account,
                                 requestId = frame.requestId,
-                                audioUrl = frame.audioUrl.takeIf { it.isNotBlank() },
+                                audioUrl = togetherSocketClient.roomMediaUrl(frame.audioUrl),
                                 mediaTitle = frame.title.takeIf { it.isNotBlank() },
                                 qualityLabel = frame.qualityLabel.takeIf { it.isNotBlank() },
                                 positionMs = (frame.resumeTimeSeconds * 1000.0).toLong().takeIf { it > 0L },
@@ -186,13 +201,14 @@ class AudioDuckingController @Inject constructor(
                         )
                     }
                     is TogetherSocketFrame.PlaybackSync -> {
+                        val mediaUrl = frame.mediaUrl?.let { togetherSocketClient.roomMediaUrl(it) ?: return@collect }
                         _events.emit(
                             WatchSyncEvent(
                                 isPlaying = frame.isPlaying,
                                 positionMs = frame.positionMs,
-                                mediaUrl = frame.mediaUrl,
+                                mediaUrl = mediaUrl,
                                 requestId = frame.requestId,
-                                audioUrl = frame.audioUrl,
+                                audioUrl = frame.audioUrl?.let(togetherSocketClient::roomMediaUrl),
                                 mediaTitle = frame.mediaTitle,
                                 companionAudioSpeaking = _isCompanionSpeaking.value,
                             ),
@@ -203,6 +219,7 @@ class AudioDuckingController @Inject constructor(
                             _events.emit(
                                 WatchSyncEvent(
                                     isResolving = true,
+                                    requestId = frame.requestId,
                                     resolvingMessage = frame.text.ifBlank { "正在解析视频链接…" },
                                 ),
                             )
@@ -212,6 +229,7 @@ class AudioDuckingController @Inject constructor(
                         _events.emit(
                             WatchSyncEvent(
                                 isResolving = false,
+                                requestId = frame.requestId,
                                 errorMessage = frame.message,
                             ),
                         )
@@ -292,10 +310,11 @@ class AudioDuckingController @Inject constructor(
         togetherSocketClient.disconnect()
     }
 
-    override suspend fun resolveMedia(url: String, requestId: String) {
-        val clean = url.trim()
-        if (clean.isBlank()) return
-        if (canControlRoom) togetherSocketClient.sendResolveMedia(clean, requestId)
+    override suspend fun requestMediaAccess(): WatchMediaOffer? =
+        if (activeWatchSession && visible) togetherSocketClient.requestMediaAccess() else null
+
+    override suspend fun resolveMedia(url: String, requestId: String, offer: WatchMediaOffer?) {
+        check(activeWatchSession && canControlRoom && togetherSocketClient.sendResolveMedia(url, requestId, offer))
     }
 
     override suspend fun sendPlaybackState(

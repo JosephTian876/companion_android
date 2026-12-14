@@ -256,6 +256,10 @@ class ParityV12CapabilitiesTest {
         assertTrue(WatchMediaSourceHelper.isBilibiliUrl("https://b23.tv/abc123"))
         assertTrue(WatchMediaSourceHelper.isBilibiliUrl("https://m.bilibili.com/video/BV123"))
         assertFalse(WatchMediaSourceHelper.isBilibiliUrl("https://cdn.example.com/movie.mp4"))
+        assertFalse(WatchMediaSourceHelper.isBilibiliUrl("https://example.invalid/?next=//www.bilibili.com/"))
+        assertFalse(WatchMediaSourceHelper.isBilibiliUrl("https://www.bilibili.com@example.invalid/video"))
+        assertTrue(WatchMediaSourceHelper.isBilibiliUrl("b23.tv/synthetic"))
+        assertEquals(null, WatchMediaSourceHelper.networkLink("file:///private"))
         assertFalse(WatchMediaSourceHelper.isBilibiliUrl("content://media/external/video/media/42"))
 
         assertTrue(

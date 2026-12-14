@@ -18,17 +18,28 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
  */
 object WatchMediaSourceHelper {
 
-    private val BILIBILI_URL_REGEX = Regex("""(?i)(?:^|//|\.)(?:bilibili\.com|b23\.tv)(?:/|$|\?)""")
     private val BILIBILI_CDN_REGEX = Regex("""(?i)(?:bilivideo\.com|bilivideo\.cn|bilibili\.com|hdslb\.com|akamaized\.net)""")
 
     private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    fun isBilibiliUrl(rawUrl: String): Boolean {
-        val clean = rawUrl.trim()
-        if (clean.isEmpty()) return false
-        return BILIBILI_URL_REGEX.containsMatchIn(clean)
+    fun networkLink(rawUrl: String): String? {
+        val value = rawUrl.trim()
+        if (value.isBlank()) return null
+        val link = if ("://" in value) value else "https://$value"
+        val uri = runCatching { java.net.URI(link) }.getOrNull() ?: return null
+        if (uri.scheme?.lowercase() !in setOf("http", "https") ||
+            uri.host == null || uri.rawUserInfo != null
+        ) return null
+        return link.takeIf { "://" in value || isBilibiliHost(uri.host) }
     }
+
+    private fun isBilibiliHost(host: String): Boolean =
+        host.equals("bilibili.com", true) || host.endsWith(".bilibili.com", true) ||
+            host.equals("b23.tv", true) || host.endsWith(".b23.tv", true)
+
+    fun isBilibiliUrl(rawUrl: String): Boolean =
+        networkLink(rawUrl)?.let { isBilibiliHost(java.net.URI(it).host) } ?: false
 
     fun classifySource(rawUrl: String, resolvedFromBilibili: Boolean = false): String {
         val lower = rawUrl.trim().lowercase()
