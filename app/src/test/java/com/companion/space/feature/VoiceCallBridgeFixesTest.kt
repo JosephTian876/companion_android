@@ -16,6 +16,7 @@ import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.security.PrivateCleartextGuardInterceptor
 import com.companion.space.feature.together.CallViewModel
+import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
@@ -251,19 +252,23 @@ class VoiceCallBridgeFixesTest {
         )
 
         // 1. Ready frame updates plugin & effective TTS language
-        engine.handleIncomingFrameOnIo(
-            TogetherSocketFrame.Ready(
-                resumeToken = "res_1",
-                roomId = "room_1",
-                mode = "call",
-                resumed = false,
-                memberRole = "owner",
-                callTtsEnabled = true,
-                callTtsLanguage = "follow_plugin_tts",
-                effectiveTtsLanguage = "ja",
-                pluginTtsLanguage = "ja",
-            ),
+        coEvery { mockStore.currentSettings() } returns com.companion.space.core.model.PrivacySettings(
+            callTalkMode = CallTalkMode.PUSH_TO_TALK,
         )
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                serverSockets += webSocket
+                webSocket.send(
+                    """{"type":"ready","room":{"id":"room_1","mode":"call","call":{"tts_enabled":true,
+                        "tts_language":"follow_plugin_tts","effective_tts_language":"ja","plugin_tts_language":"ja"}},
+                        "resume_token":"res_1","member_role":"owner","member_id":"local"}""",
+                )
+            }
+        }))
+        engine.setMuted(true)
+        engine.connect(server.url("/join/fixture").toString(), "伙伴")
+        withTimeout(3_000) { engine.state.first { it.isRoomOwner && it.isConnected } }
+        assertTrue(engine.state.value.isMuted)
         assertEquals(CallTtsLanguage.FOLLOW_PLUGIN, engine.state.value.callTtsLanguage)
         assertEquals("ja", engine.state.value.effectiveTtsLanguage)
         assertEquals("ja", engine.state.value.pluginTtsLanguage)
@@ -322,6 +327,17 @@ class VoiceCallBridgeFixesTest {
         engine.clearErrorNotice()
         assertNull(engine.state.value.lastErrorMessage)
         assertNull(engine.state.value.lastErrorCode)
+        engine.setCompanionTtsEnabled(false)
+        engine.handleIncomingFrameOnIo(TogetherSocketFrame.CallTtsChanged(enabled = true))
+        assertFalse("Local subtitles stay selected", engine.state.value.isCompanionTtsEnabled)
+        for (person in listOf("other", "local", "other")) {
+            val id = if (person == "local") "u2" else "u1"
+            engine.handleIncomingFrameOnIo(
+                TogetherSocketFrame.Transcript("同一句", false, memberId = person, utteranceId = id),
+            )
+        }
+        assertEquals(listOf("房间成员", "你"), engine.state.value.transcriptHistory.map { it.speakerLabel })
+        engine.disconnect()
     }
 
     @Test

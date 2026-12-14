@@ -717,44 +717,54 @@ class ParityV12CapabilitiesTest {
                 val collectJob = backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
 
                 // Camera enable -> default front camera -> front soft flash works, rear torch ignored
-                vm.setCameraEnabled(true)
-                assertTrue(vm.uiState.value.isCameraEnabled)
-                assertTrue(lastCameraActive)
-                assertTrue(vm.uiState.value.useFrontCamera)
+                try {
+                    vm.setCameraEnabled(true)
+                    assertTrue(vm.uiState.value.isCameraEnabled)
+                    assertFalse("A pending camera bind must not claim an active frame", lastCameraActive)
+                    vm.onCameraFrame(byteArrayOf(1), periodic = false)
+                    assertTrue(lastCameraActive)
+                    assertTrue(vm.uiState.value.useFrontCamera)
 
-                vm.toggleFrontScreenFlash()
-                assertTrue(vm.uiState.value.isFrontScreenFlashOn)
-                vm.toggleRearTorch()
-                assertFalse("Rear torch must NOT turn on when front camera is active", vm.uiState.value.isRearTorchOn)
+                    vm.toggleFrontScreenFlash()
+                    assertTrue(vm.uiState.value.isFrontScreenFlashOn)
+                    vm.toggleRearTorch()
+                    assertFalse("Rear torch must NOT turn on when front camera is active", vm.uiState.value.isRearTorchOn)
 
-                // Flip camera -> switches to rear, resets flash & zoom -> rear torch works, front flash ignored
-                vm.updateZoomRatio(3.5f)
-                assertEquals(3.5f, vm.uiState.value.zoomRatio, 1e-4f)
-                vm.flipCamera()
-                assertFalse(vm.uiState.value.useFrontCamera)
-                assertFalse(vm.uiState.value.isFrontScreenFlashOn)
-                assertEquals(1.0f, vm.uiState.value.zoomRatio, 1e-4f)
+                    // Flip camera -> switches to rear, resets flash & zoom -> rear torch works, front flash ignored
+                    vm.updateZoomRatio(3.5f)
+                    assertEquals(3.5f, vm.uiState.value.zoomRatio, 1e-4f)
+                    vm.flipCamera()
+                    assertFalse("Switching lenses retires the old frame", lastCameraActive)
+                    vm.onCameraFrame(byteArrayOf(2), periodic = false)
+                    assertTrue(lastCameraActive)
+                    assertFalse(vm.uiState.value.useFrontCamera)
+                    assertFalse(vm.uiState.value.isFrontScreenFlashOn)
+                    assertEquals(1.0f, vm.uiState.value.zoomRatio, 1e-4f)
 
-                vm.toggleRearTorch()
-                assertTrue(vm.uiState.value.isRearTorchOn)
-                vm.toggleFrontScreenFlash()
-                assertFalse("Front screen flash must NOT turn on when rear camera is active", vm.uiState.value.isFrontScreenFlashOn)
+                    vm.toggleRearTorch()
+                    assertTrue(vm.uiState.value.isRearTorchOn)
+                    vm.toggleFrontScreenFlash()
+                    assertFalse("Front screen flash must NOT turn on when rear camera is active", vm.uiState.value.isFrontScreenFlashOn)
 
-                // Talk mode PTT <-> VAD, PTT hold, companion TTS mute, barge-in interrupt
-                vm.setTalkMode(CallTalkMode.PUSH_TO_TALK)
-                assertEquals(CallTalkMode.PUSH_TO_TALK, lastTalkMode)
-                vm.setPttPressed(true)
-                assertTrue(lastPttPressed)
-                vm.setPttPressed(false)
-                assertFalse(lastPttPressed)
+                    // Talk mode PTT <-> VAD, PTT hold, companion TTS mute, barge-in interrupt
+                    vm.setTalkMode(CallTalkMode.PUSH_TO_TALK)
+                    assertEquals(CallTalkMode.PUSH_TO_TALK, lastTalkMode)
+                    vm.setPttPressed(true)
+                    assertTrue(lastPttPressed)
+                    vm.setPttPressed(false)
+                    assertFalse(lastPttPressed)
 
-                vm.toggleCompanionTts()
-                assertFalse(vm.uiState.value.audioState.isCompanionTtsEnabled)
-                vm.interruptCompanionVoice()
-                assertEquals(1, interruptedCount)
-
-                collectJob.cancel()
-                vm.viewModelScope.cancel()
+                    vm.toggleCompanionTts()
+                    assertFalse(vm.uiState.value.audioState.isCompanionTtsEnabled)
+                    vm.interruptCompanionVoice()
+                    assertEquals(1, interruptedCount)
+                    vm.setCameraEnabled(false)
+                    vm.onCameraFrame(byteArrayOf(3), periodic = true)
+                    assertFalse(lastCameraActive)
+                } finally {
+                    collectJob.cancel()
+                    vm.viewModelScope.cancel()
+                }
             }
         } finally {
             Dispatchers.resetMain()
