@@ -62,7 +62,11 @@ data class DiaryEntry(
     val syncMomentId: String = "",
     val stableId: String = java.util.UUID.randomUUID().toString(),
     val delivery: String = "",
+    val sharePairing: String = "",
 ) {
+    fun pendingFor(pairing: String): Boolean =
+        pairing.isNotBlank() && sharePairing == pairing && syncStatus == NoteSyncStatus.PENDING_SYNC
+
     val tags: List<String>
         get() = tagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 

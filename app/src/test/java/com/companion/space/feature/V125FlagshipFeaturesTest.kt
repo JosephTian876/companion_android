@@ -201,6 +201,7 @@ class V125FlagshipFeaturesTest {
         advanceUntilIdle()
         assertEquals(NoteSyncStatus.PENDING_SYNC, editorVm.uiState.value.syncStatus)
         assertEquals(1, journalRepo.getPendingSync().size)
+        assertFalse(journalRepo.getPendingSync().single().pendingFor("other-pair"))
 
         // Online batch sync via NotebookViewModel flushes pending queue and marks SYNCED!
         shouldFailMoment = false
@@ -409,7 +410,7 @@ private class V125InMemoryJournalRepo : LocalJournalRepository {
 
     override suspend fun markPendingSync(id: Long, updatedAtMs: Long) {
         entries.value = entries.value.map {
-            if (it.id == id) it.copy(syncedAtMs = 0L, syncMomentId = DiaryEntry.PENDING_SYNC_MARKER, isDraft = false, updatedAtMs = updatedAtMs) else it
+            if (it.id == id) it.copy(syncedAtMs = 0L, syncMomentId = DiaryEntry.PENDING_SYNC_MARKER, sharePairing = "test-pair", isDraft = false, updatedAtMs = updatedAtMs) else it
         }
     }
 
@@ -492,7 +493,7 @@ private class V125FakeSettingsRepo : PrivacySettingsRepository {
 }
 
 private class V125FakeAuthRepo(connectionState: ConnectionState) : AuthRepository {
-    override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = connectionState))
+    override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = connectionState, pairingId = "test-pair"))
     override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? = null
     override suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String) = GatewayResult.Error("unused")
     override suspend fun pairWithQr(uri: ParsedQrPairingUri) = GatewayResult.Error("unused")

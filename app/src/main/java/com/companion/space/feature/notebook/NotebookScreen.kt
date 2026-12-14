@@ -299,9 +299,9 @@ fun NotebookScreen(
                     selected = !hasAnyFilter,
                     onClick = viewModel::clearFilters,
                 )
-                if (state.pendingSyncCount > 0) {
+                if (state.pendingSyncCount > 0 || state.showPendingOnly) {
                     NotebookFilterPill(
-                        label = "待联网发送 (${state.pendingSyncCount})",
+                        label = if (state.pendingSyncCount > 0) "待同步 (${state.pendingSyncCount})" else "已处理完 · 显示全部",
                         selected = state.showPendingOnly,
                         onClick = viewModel::togglePendingOnlyFilter,
                     )
@@ -655,7 +655,7 @@ private fun CompanionMemorySummaryCard(
                         color = colors.textPrimary,
                     )
                 }
-                if (summary.totalMemories > 0) {
+                if (summary.totalMemories != null) {
                     Text(
                         text = "共 ${summary.totalMemories} 条记忆",
                         style = MaterialTheme.typography.labelSmall,

@@ -64,7 +64,8 @@ class LocalJournalRepositoryImpl @Inject constructor(
 
     override fun search(query: String): Flow<List<DiaryEntry>> {
         val clean = query.trim()
-        val source = if (clean.isEmpty()) diaryEntryDao.observeAll() else diaryEntryDao.search(clean)
+        val literal = clean.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        val source = if (clean.isEmpty()) diaryEntryDao.observeAll() else diaryEntryDao.search(literal)
         return source.map { list -> list.map { it.toDomain() } }
     }
 

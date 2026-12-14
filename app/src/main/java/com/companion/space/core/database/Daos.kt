@@ -82,11 +82,11 @@ interface DiaryEntryDao {
 
     @Query(
         "SELECT * FROM diary_entries " +
-            "WHERE title LIKE '%' || :query || '%' " +
-            "OR content LIKE '%' || :query || '%' " +
-            "OR tags_csv LIKE '%' || :query || '%' " +
-            "OR location_label LIKE '%' || :query || '%' " +
-            "OR weather_label LIKE '%' || :query || '%' " +
+            "WHERE title LIKE '%' || :query || '%' ESCAPE '!' " +
+            "OR content LIKE '%' || :query || '%' ESCAPE '!' " +
+            "OR tags_csv LIKE '%' || :query || '%' ESCAPE '!' " +
+            "OR location_label LIKE '%' || :query || '%' ESCAPE '!' " +
+            "OR weather_label LIKE '%' || :query || '%' ESCAPE '!' " +
             "ORDER BY is_pinned DESC, updated_at_ms DESC, created_at_ms DESC"
     )
     fun search(query: String): Flow<List<DiaryEntryEntity>>

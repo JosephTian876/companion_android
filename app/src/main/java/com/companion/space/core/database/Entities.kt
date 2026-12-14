@@ -188,6 +188,7 @@ data class DiaryEntryEntity(
         syncMomentId = syncMomentId,
         stableId = stableId,
         delivery = delivery,
+        sharePairing = sharePairing,
     )
 
     companion object {

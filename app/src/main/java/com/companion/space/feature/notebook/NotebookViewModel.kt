@@ -71,10 +71,18 @@ private data class NotebookFilterState(
     val feedbackMessage: String? = null,
 )
 
+private data class NotebookOwner(
+    val role: String,
+    val online: Boolean,
+    val pairing: String,
+    val pending: Int,
+)
+
 private data class NotebookContextBundle(
     val roleName: String,
     val isOnline: Boolean,
     val pendingCount: Int,
+    val pairingId: String,
     val anniversaries: List<AnniversaryItem>,
     val recentMoments: List<MomentHistoryRecord>,
     val memorySummary: CompanionMemorySummary?,
@@ -144,7 +152,7 @@ class NotebookViewModel private constructor(
     private val filterState = MutableStateFlow(NotebookFilterState())
 
     private val queriedEntriesFlow = searchQueryFlow.flatMapLatest { q ->
-        localJournalRepository.search(q)
+        localJournalRepository.search(q).map { q to it }
     }
 
     private val baseContextFlow = combine(
@@ -160,7 +168,7 @@ class NotebookViewModel private constructor(
             ConnectionState.CONNECTED_V2,
             ConnectionState.CONNECTED_V1,
         )
-        Triple(role, online, pending.size)
+        NotebookOwner(role, online, auth.pairingId, pending.count { it.pendingFor(auth.pairingId) })
     }
 
     private val contextBundle = combine(
@@ -168,10 +176,11 @@ class NotebookViewModel private constructor(
         anniversariesFlow.onStart { emit(emptyList()) },
         momentRepository.recentMoments.onStart { emit(emptyList()) },
         companionRepository.memorySummary,
-    ) { (role, online, pendingCount), anniversaries, recentMoments, memSummary ->
+    ) { (role, online, pairing, pendingCount), anniversaries, recentMoments, memSummary ->
         NotebookContextBundle(
             roleName = role,
             isOnline = online,
+            pairingId = pairing,
             pendingCount = pendingCount,
             anniversaries = anniversaries,
             recentMoments = recentMoments,
@@ -191,16 +200,17 @@ class NotebookViewModel private constructor(
         filterState,
         contextBundle,
     ) { queried, allEntries, filter, ctx ->
-        val filtered = queried.filter { entry ->
+        val filtered = queried.second.takeIf { queried.first == filter.searchQuery }.orEmpty().filter { entry ->
             val moodMatch = filter.selectedMoodFilter == null || entry.moodEmoji == filter.selectedMoodFilter
             val tagMatch = filter.selectedTagFilter == null || entry.tags.contains(filter.selectedTagFilter)
-            val pendingMatch = !filter.showPendingOnly || entry.syncStatus == NoteSyncStatus.PENDING_SYNC
+            val pendingMatch = !filter.showPendingOnly || entry.pendingFor(ctx.pairingId)
             moodMatch && tagMatch && pendingMatch
         }
         val pinned = filtered.filter { it.isPinned }
         val unpinned = filtered.filterNot { it.isPinned }
         val grouped = NotebookFormatter.groupEntriesByDate(unpinned)
-        val tags = allEntries.flatMap { it.tags }.distinct().take(16)
+        val tags = (listOfNotNull(filter.selectedTagFilter) + allEntries.asSequence()
+            .flatMap { it.tags }.distinct().take(16)).distinct().take(16)
         val nearestAnniversary = AnniversaryCountdownMath.resolveNearest(ctx.anniversaries)
 
         NotebookUiState(
@@ -321,16 +331,18 @@ class NotebookViewModel private constructor(
         if (filterState.value.isBatchSyncing) return
         viewModelScope.launch {
             filterState.update { it.copy(isBatchSyncing = true, feedbackMessage = null) }
-            val pending = localJournalRepository.getPendingSync()
+            val pairing = authRepository.authState.value.pairingId
+            val pending = localJournalRepository.getPendingSync().filter { it.pendingFor(pairing) }
             if (pending.isEmpty()) {
                 filterState.update {
-                    it.copy(isBatchSyncing = false, feedbackMessage = "所有手记都已同步完毕")
+                    it.copy(isBatchSyncing = false, feedbackMessage = "当前小屋没有待同步的手记")
                 }
                 return@launch
             }
             var successCount = 0
             var failCount = 0
             for (entry in pending) {
+                if (authRepository.authState.value.pairingId != pairing) break
                 val result = momentRepository.retryDiary(entry.id)
                 if (result is GatewayResult.Success && result.data.confirmedChat) successCount++ else failCount++
             }
