@@ -449,9 +449,12 @@ class TravelCompanionCoordinator private constructor(
         publishSnapshot(step.snapshot, settings.liveUpdatesEnabled)
 
         // Update active trip plan status locally if flight landed
-        if (step.emittedEvents.any { it.eventType == TravelEventType.LANDED_FLIGHT.wireValue }) {
+        step.emittedEvents.firstOrNull { it.eventType == TravelEventType.LANDED_FLIGHT.wireValue }?.let { arrival ->
             hapticFeedbackEngine.perform(HapticEmotion.HOME_ARRIVAL)
-            activeTripPlanCache?.takeIf { it.mode.equals("flight", ignoreCase = true) }?.let { plan ->
+            activeTripPlanCache?.takeIf {
+                it.planId.isNotBlank() && it.planId == arrival.tripPlanId &&
+                    it.mode.equals("flight", ignoreCase = true) && !it.hasEnded
+            }?.let { plan ->
                 val landedPlan = plan.copy(status = "landed")
                 editTripPlan(landedPlan, _travelState.value.planVersion)
             }

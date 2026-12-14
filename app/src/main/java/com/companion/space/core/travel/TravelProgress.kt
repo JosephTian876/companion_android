@@ -1,6 +1,10 @@
 package com.companion.space.core.travel
 
 import com.companion.space.core.model.TravelLiveSnapshot
+import com.companion.space.core.model.TripPlan
+
+internal val TripPlan.hasEnded: Boolean
+    get() = status.lowercase() in setOf("completed", "cancelled", "landed", "landed_flight")
 
 internal data class TravelProgress(val stage: String, val percent: Int? = null) {
     val label: String get() = when (stage) {
@@ -19,7 +23,7 @@ internal fun TravelLiveSnapshot.progressAt(now: Double): TravelProgress? {
     val plan = activePlan
     val status = plan?.status?.lowercase()
     if (status == "cancelled" || status == "completed") return null
-    if (status == "landed" || phase == "landed") return TravelProgress("landed", 100)
+    if (status == "landed" || status == "landed_flight" || phase == "landed" || phase == "landed_flight") return TravelProgress("landed", 100)
     if (phase == "arrived") return TravelProgress("arrived", 100)
     val confirmed = phase in setOf("commuting", "departed", "in_flight", "airport")
     if (!confirmed && plan == null) return null

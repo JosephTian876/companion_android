@@ -125,6 +125,8 @@ class TravelStateMachine(
     private var airportEventReportedForName: String = ""
 
     private var offlineStartedAtMs: Long = 0L
+    private var reconnectedAtMs: Long = 0L
+    private var lastNetworkEventMs: Long = 0L
     private var flightOfflineReportedAtMs: Long = 0L
     private var lastCommuteEventAtMs: Long = 0L
     private var lastCommuteEventDistanceKm: Double = 0.0
@@ -171,6 +173,8 @@ class TravelStateMachine(
         lastAirportSeenAtMs = 0L
         airportEventReportedForName = ""
         offlineStartedAtMs = 0L
+        reconnectedAtMs = 0L
+        lastNetworkEventMs = 0L
         flightOfflineReportedAtMs = 0L
         lastCommuteEventAtMs = 0L
         lastCommuteEventDistanceKm = 0.0
@@ -181,16 +185,13 @@ class TravelStateMachine(
     }
 
     fun onNetworkConnectivityChanged(isOnline: Boolean, timestampMs: Long) {
+        if (timestampMs < lastNetworkEventMs) return
+        lastNetworkEventMs = timestampMs
         if (!isOnline) {
-            if (offlineStartedAtMs == 0L) {
-                offlineStartedAtMs = timestampMs
-            }
-        } else {
-            // Keep offlineStartedAtMs until the next location observation evaluates the jump gap
-            // so reconnect + fresh GPS fix can accurately measure offlineDuration!
-            if (offlineStartedAtMs > 0L && (timestampMs - offlineStartedAtMs) < 60_000L) {
-                offlineStartedAtMs = 0L
-            }
+            if (offlineStartedAtMs == 0L || reconnectedAtMs != 0L) offlineStartedAtMs = timestampMs
+            reconnectedAtMs = 0L
+        } else if (offlineStartedAtMs > 0L && reconnectedAtMs == 0L) {
+            reconnectedAtMs = timestampMs
         }
     }
 
@@ -210,14 +211,13 @@ class TravelStateMachine(
     ): TravelStepResult {
         val events = mutableListOf<TravelEventUploadRequest>()
         if (airplaneModeOn) {
-            if (offlineStartedAtMs == 0L) {
-                offlineStartedAtMs = timestampMs
-            }
+            onNetworkConnectivityChanged(false, timestampMs)
             val recentAirport = lastAirportSeenAtMs > 0L &&
-                (timestampMs - lastAirportSeenAtMs) <= RECENT_AIRPORT_WINDOW_MS
-            val activeFlightPlan = activeTripPlan?.isFlightPlanActive() == true
-            val shouldEnterInFlight = phase != TravelPhase.IN_FLIGHT &&
-                (phase == TravelPhase.AIRPORT || recentAirport || activeFlightPlan || cabinClimbDetected)
+                (timestampMs - lastAirportSeenAtMs) in 0L..RECENT_AIRPORT_WINDOW_MS
+            val activeFlightPlan = activeTripPlan?.isFlightPlanActive(timestampMs) == true
+            val shouldEnterInFlight = phase != TravelPhase.IN_FLIGHT && timestampMs >= lastTimestampMs &&
+                (activeTripPlan == null || activeFlightPlan) &&
+                (cabinClimbDetected || recentAirport && activeFlightPlan)
 
             if (shouldEnterInFlight && canEmitEvent(TravelEventType.FLIGHT_OFFLINE, timestampMs, COOLDOWN_FLIGHT_OFFLINE_MS)) {
                 phase = TravelPhase.IN_FLIGHT
@@ -357,9 +357,9 @@ class TravelStateMachine(
         val prevLon = lastLon
         if (prevLat != null &&
             prevLon != null &&
-            obs.timestampMs == lastTimestampMs &&
-            abs(obs.latitude - prevLat) < 1e-7 &&
-            abs(obs.longitude - prevLon) < 1e-7
+            (obs.timestampMs < lastTimestampMs ||
+                obs.timestampMs == lastTimestampMs &&
+                abs(obs.latitude - prevLat) < 1e-7 && abs(obs.longitude - prevLon) < 1e-7)
         ) {
             return TravelStepResult(
                 phase = phase,
@@ -388,10 +388,14 @@ class TravelStateMachine(
         } else {
             0L
         }
-        val effectiveOfflineGapMs = maxOf(
-            if (offlineStartedAtMs > 0L && obs.timestampMs > offlineStartedAtMs) obs.timestampMs - offlineStartedAtMs else 0L,
-            if (fixGapMs >= FLIGHT_OFFLINE_GAP_MIN * 60_000L) fixGapMs else 0L,
-        )
+        val reconnected = obs.isNetworkOnline && !obs.airplaneModeOn
+        onNetworkConnectivityChanged(reconnected, obs.timestampMs)
+        val effectiveOfflineGapMs = if (
+            reconnected && offlineStartedAtMs > 0L &&
+            obs.timestampMs - reconnectedAtMs in 0L..RECOVERY_FIX_WINDOW_MS
+        ) {
+            (reconnectedAtMs - offlineStartedAtMs).coerceAtLeast(0L)
+        } else 0L
         val offlineGapMin = (effectiveOfflineGapMs / 60_000L).toInt()
         val avgJumpSpeedKmh = if (effectiveOfflineGapMs > 0L) {
             displacementKm / (effectiveOfflineGapMs / 3_600_000.0)
@@ -404,23 +408,24 @@ class TravelStateMachine(
         val atAirport = isAirportLocation(obs)
         val atHome = obs.matchedPlace.matched && obs.matchedPlace.kind.equals("home", ignoreCase = true)
 
-        if (!obs.isNetworkOnline || obs.airplaneModeOn) {
-            if (offlineStartedAtMs == 0L) offlineStartedAtMs = obs.timestampMs
-        }
-
-        // ------------------------------------------------------------------
-        // 1. Flight Landing Detection (offline-gap jump OR in_flight recovery)
-        // ------------------------------------------------------------------
-        val isFlightJumpLanding = prevLat != null &&
+        // A missing fix is not evidence of an offline flight. Require a plausible ground
+        // arrival and independent evidence of travel before changing any flight plan.
+        val recentAirport = lastAirportSeenAtMs > 0L &&
+            (obs.timestampMs - lastAirportSeenAtMs) in 0L..RECENT_AIRPORT_WINDOW_MS
+        val activeFlightPlan = obs.activeTripPlan?.isFlightPlanActive(obs.timestampMs) == true
+        val flightPossible = obs.activeTripPlan == null || activeFlightPlan
+        val sameAirport = atAirport && lastAirportPlace?.name?.let { it == currentPlaceRef?.name } == true
+        val groundArrival = reconnected && flightPossible && !sameAirport &&
+            obs.speedMps < 18.0 && !obs.cabinClimbDetected &&
+            obs.accuracyMeters <= 250f && lastAccuracyMeters <= 250f
+        val isFlightJumpLanding = groundArrival && prevLat != null &&
             offlineGapMin >= FLIGHT_OFFLINE_GAP_MIN &&
             displacementKm >= FLIGHT_JUMP_DISTANCE_KM &&
-            avgJumpSpeedKmh >= FLIGHT_JUMP_AVG_SPEED_KMH
-
-        val isInFlightRecoveryLanding = phase == TravelPhase.IN_FLIGHT &&
-            !obs.airplaneModeOn &&
-            obs.isNetworkOnline &&
-            (obs.speedMps < 18.0 || atAirport || displacementKm >= 150.0) &&
-            (obs.timestampMs - flightOfflineReportedAtMs >= 10L * 60L * 1000L || displacementKm >= 150.0)
+            avgJumpSpeedKmh in FLIGHT_JUMP_AVG_SPEED_KMH..1_300.0 &&
+            (activeFlightPlan || recentAirport || atAirport || avgJumpSpeedKmh >= 450.0)
+        val isInFlightRecoveryLanding = groundArrival && phase == TravelPhase.IN_FLIGHT &&
+            flightOfflineReportedAtMs > 0L && obs.timestampMs - flightOfflineReportedAtMs >= 10L * 60_000L &&
+            displacementKm >= 150.0 && (atAirport || activeFlightPlan || effectiveOfflineGapMs > 0L)
 
         if ((isFlightJumpLanding || isInFlightRecoveryLanding) &&
             canEmitEvent(TravelEventType.LANDED_FLIGHT, obs.timestampMs, COOLDOWN_LANDED_FLIGHT_MS)
@@ -440,6 +445,8 @@ class TravelStateMachine(
             phase = TravelPhase.ARRIVED
             mode = TravelMode.FLIGHT
             offlineStartedAtMs = 0L
+            reconnectedAtMs = 0L
+            flightOfflineReportedAtMs = 0L
             events += buildEvent(
                 type = TravelEventType.LANDED_FLIGHT,
                 timestampMs = obs.timestampMs,
@@ -481,27 +488,27 @@ class TravelStateMachine(
         }
 
         // Clear stale offline window once online and not a flight jump
-        if (obs.isNetworkOnline && !obs.airplaneModeOn) {
+        if (reconnected) {
             offlineStartedAtMs = 0L
+            reconnectedAtMs = 0L
             // Gate-delay recovery: if airplane mode was briefly toggled off while still at departure airport
             if (phase == TravelPhase.IN_FLIGHT && atAirport && displacementKm < 5.0 && !obs.cabinClimbDetected) {
                 phase = TravelPhase.AIRPORT
+                mode = TravelMode.UNKNOWN
+                flightOfflineReportedAtMs = 0L
             }
         }
 
         // ------------------------------------------------------------------
         // 2. Airborne / Cabin Pressurization / Airplane Mode Takeoff Detection
         // ------------------------------------------------------------------
-        val recentAirport = lastAirportSeenAtMs > 0L &&
-            (obs.timestampMs - lastAirportSeenAtMs) <= RECENT_AIRPORT_WINDOW_MS
-        val activeFlightPlan = obs.activeTripPlan?.isFlightPlanActive() == true
         val highAltitudeFlightGps = (obs.altitudeMeters ?: 0.0) >= 2500.0 && obs.speedMps >= 65.0
         val cabinPressureFlight = obs.cabinClimbDetected &&
             obs.baroHpa != null &&
             obs.baroHpa in BarometerCabinAnalyzer.CABIN_PLATEAU_LOW_HPA..BarometerCabinAnalyzer.CABIN_PLATEAU_HIGH_HPA
-        val airplaneModeFlight = obs.airplaneModeOn && (atAirport || recentAirport || activeFlightPlan || cabinPressureFlight)
+        val airplaneModeFlight = obs.airplaneModeOn && (atAirport || recentAirport) && activeFlightPlan
 
-        if (phase != TravelPhase.IN_FLIGHT &&
+        if (phase != TravelPhase.IN_FLIGHT && flightPossible &&
             (cabinPressureFlight || highAltitudeFlightGps || airplaneModeFlight) &&
             canEmitEvent(TravelEventType.FLIGHT_OFFLINE, obs.timestampMs, COOLDOWN_FLIGHT_OFFLINE_MS)
         ) {
@@ -1007,7 +1014,7 @@ class TravelStateMachine(
             0.0
         }
         val planMode = obs.activeTripPlan
-            ?.takeIf { it.status !in setOf("completed", "cancelled") }
+            ?.takeUnless { it.hasEnded }
             ?.mode
             ?.let { TravelMode.fromWire(it) }
 
@@ -1284,14 +1291,20 @@ class TravelStateMachine(
         return ((nowMs - startMs) / 60_000L).toInt()
     }
 
-    private fun TripPlan.isFlightPlanActive(): Boolean =
-        mode.equals("flight", ignoreCase = true) &&
-            status.lowercase() !in setOf("completed", "cancelled", "landed")
+    private fun TripPlan.isFlightPlanActive(nowMs: Long): Boolean {
+        if (!mode.equals("flight", ignoreCase = true) || hasEnded) return false
+        val now = nowMs / 1000.0
+        val delaySeconds = (delayMinutes ?: 0).coerceAtLeast(0) * 60.0
+        if (departureAt != null && now < departureAt + delaySeconds - 3_600) return false
+        if (etaAt != null && now > etaAt + delaySeconds + 10_800) return false
+        return true
+    }
 
     private fun roundOneDecimal(v: Double): Double = round(v * 10.0) / 10.0
     private fun roundTwoDecimals(v: Double): Double = round(v * 100.0) / 100.0
 
     companion object {
+        private const val RECOVERY_FIX_WINDOW_MS = 10L * 60_000L
         const val FLIGHT_OFFLINE_GAP_MIN = 35
         const val FLIGHT_JUMP_DISTANCE_KM = 250.0
         const val FLIGHT_JUMP_AVG_SPEED_KMH = 250.0
