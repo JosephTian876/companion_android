@@ -167,6 +167,7 @@ class TravelCompanionCoordinator private constructor(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val plans = TripPlanJournal(privacySettingsStore, authRepository, apiClient, json)
     private val stateMachine = TravelStateMachine()
     @Volatile private var placeVersion = 0L
     private val travelReplay by lazy {
@@ -207,11 +208,17 @@ class TravelCompanionCoordinator private constructor(
         // Hydrate persisted TripPlan + reaction mode
         scope.launch {
             privacySettingsStore.settings.collect { settings ->
-                val persistedPlan = decodeTripPlan(settings.activeTripPlanJson)
+                liveUpdatesController.updateLiveUpdatePolicy(settings.pairingId, settings.liveUpdatesEnabled)
+                val local = plans.decode(settings.activeTripPlanJson)
+                val persistedPlan = local?.plan
                 activeTripPlanCache = persistedPlan
                 _travelState.update { cur ->
                     cur.copy(
                         activePlan = persistedPlan,
+                        planVersion = local?.editVersion(settings.pairingId).orEmpty(),
+                        planConflict = local?.conflict,
+                        planSyncMessage = local?.describe(authRepository.authState.value.travelPlanRevision)
+                            ?: "无法读取行程，原记录已保留",
                         reactionMode = settings.travelReactionMode,
                         barometerAvailable = barometerSensorMonitor.isAvailable,
                     )
@@ -277,6 +284,7 @@ class TravelCompanionCoordinator private constructor(
         lastOfflineAtMs = 0L
 
         // Immediately drain unified OfflineOutboxDrainer (travel + location + offline diary)
+        if (_travelState.value.planSyncMessage.isNotBlank()) scope.launch { refreshTripPlan() }
         val drainer = offlineOutboxDrainer
         if (drainer != null) {
             runCatching { drainer.drainAll(nowMs) }
@@ -445,8 +453,7 @@ class TravelCompanionCoordinator private constructor(
             hapticFeedbackEngine.perform(HapticEmotion.HOME_ARRIVAL)
             activeTripPlanCache?.takeIf { it.mode.equals("flight", ignoreCase = true) }?.let { plan ->
                 val landedPlan = plan.copy(status = "landed")
-                persistTripPlanLocally(landedPlan)
-                scope.launch { runCatching { syncTripPlanToGateway(landedPlan) } }
+                editTripPlan(landedPlan, _travelState.value.planVersion)
             }
         }
 
@@ -560,44 +567,53 @@ class TravelCompanionCoordinator private constructor(
         offlineOutboxDrainer?.drainTravel() ?: travelReplay.drain(System.currentTimeMillis()).travelEventsSynced
 
     override suspend fun refreshTripPlan(): GatewayResult<TripPlan?> {
-        val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Success(activeTripPlanCache)
-        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.fetchTravelPlan(activeBase, token)
+        val result = plans.refresh()
+        if (result is GatewayResult.Success) {
+            val current = plans.decode(privacySettingsStore.currentSettings().activeTripPlanJson)
+            if (current?.pending == true && current.conflict == null && current.revision != null &&
+                authRepository.authState.value.travelPlanRevision
+            ) return plans.refresh()
         }
-        if (res is GatewayResult.Success) {
-            val remote = res.data
-            if (remote != null) {
-                persistTripPlanLocally(remote)
-            }
-        }
-        return res
+        return result
     }
+
+    private fun normalizePlan(plan: TripPlan): TripPlan = plan.copy(
+        planId = plan.planId.trim().ifBlank { "tplan_${UUID.randomUUID()}" },
+        title = plan.title.trim().ifBlank { buildDefaultPlanTitle(plan) },
+        flightNo = plan.flightNo.trim().uppercase(),
+        originCity = plan.originCity.trim(),
+        destCity = plan.destCity.trim(),
+        mode = TravelMode.fromWire(plan.mode).wireValue.takeIf { it != "unknown" } ?: "car",
+        status = plan.status.trim().ifBlank { "planned" },
+    )
 
     override suspend fun saveTripPlan(plan: TripPlan): GatewayResult<TripPlan> {
-        val normalized = plan.copy(
-            planId = plan.planId.trim().ifBlank { "tplan_${UUID.randomUUID().toString().replace("-", "").take(12)}" },
-            title = plan.title.trim().ifBlank { buildDefaultPlanTitle(plan) },
-            flightNo = plan.flightNo.trim().uppercase(),
-            originCity = plan.originCity.trim(),
-            destCity = plan.destCity.trim(),
-            mode = TravelMode.fromWire(plan.mode).wireValue.takeIf { it != "unknown" } ?: "car",
-            status = plan.status.trim().ifBlank { "planned" },
-        )
-        persistTripPlanLocally(normalized)
-        hapticFeedbackEngine.perform(HapticEmotion.MOMENT_SENT)
-        return syncTripPlanToGateway(normalized)
+        val normalized = normalizePlan(plan)
+        return when (val result = storePlan(normalized, null)) {
+            is GatewayResult.Error -> result
+            is GatewayResult.Success -> GatewayResult.Success(normalized)
+        }
     }
 
-    override suspend fun clearTripPlan(): GatewayResult<Boolean> {
-        val prevId = activeTripPlanCache?.planId
-        persistTripPlanLocally(null)
-        hapticFeedbackEngine.perform(HapticEmotion.TAB_TICK)
-        val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Success(true)
-        return withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.deleteTravelPlan(activeBase, token, prevId)
+    override suspend fun clearTripPlan(): GatewayResult<Boolean> =
+        storePlan(null, _travelState.value.planVersion)
+
+    override suspend fun editTripPlan(plan: TripPlan?, version: String): GatewayResult<Boolean> =
+        storePlan(plan?.let(::normalizePlan), version)
+
+    private suspend fun storePlan(plan: TripPlan?, version: String?): GatewayResult<Boolean> {
+        val result = plans.edit(plan, version)
+        if (result is GatewayResult.Success) {
+            hapticFeedbackEngine.perform(HapticEmotion.TAB_TICK)
+            scope.launch { refreshTripPlan() }
         }
+        return result
+    }
+
+    override suspend fun resolveTripPlan(version: String, useLocal: Boolean): GatewayResult<Boolean> {
+        val result = plans.resolve(version, useLocal)
+        if (result is GatewayResult.Success && useLocal) scope.launch { refreshTripPlan() }
+        return result
     }
 
     override suspend fun setReactionMode(mode: TravelReactionMode) {
@@ -647,34 +663,15 @@ class TravelCompanionCoordinator private constructor(
         )
     }
 
-    private suspend fun syncTripPlanToGateway(plan: TripPlan): GatewayResult<TripPlan> {
-        val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Success(plan)
-        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.saveTravelPlan(activeBase, token, plan)
-        }
-        if (res is GatewayResult.Success) {
-            persistTripPlanLocally(res.data)
-        }
-        return res
-    }
-
-    private suspend fun persistTripPlanLocally(plan: TripPlan?) {
-        activeTripPlanCache = plan
-        val encoded = plan?.let { runCatching { json.encodeToString(it) }.getOrDefault("") }.orEmpty()
-        privacySettingsStore.update { it.copy(activeTripPlanJson = encoded) }
-        _travelState.update { it.copy(activePlan = plan) }
-        val settings = runCatching { privacySettingsStore.currentSettings() }.getOrNull()
-        refreshLiveUpdateNotification(_travelState.value, settings?.liveUpdatesEnabled ?: true)
-    }
-
-    private fun decodeTripPlan(raw: String): TripPlan? {
-        if (raw.isBlank()) return null
-        return runCatching { json.decodeFromString(TripPlan.serializer(), raw) }.getOrNull()
-    }
-
     private fun publishSnapshot(snapshot: TravelLiveSnapshot, liveUpdatesEnabled: Boolean) {
-        val merged = snapshot.copy(pendingQueueCount = _travelState.value.pendingQueueCount)
+        val current = _travelState.value
+        val merged = snapshot.copy(
+            pendingQueueCount = current.pendingQueueCount,
+            activePlan = current.activePlan,
+            planVersion = current.planVersion,
+            planConflict = current.planConflict,
+            planSyncMessage = current.planSyncMessage,
+        )
         _travelState.value = merged
         refreshLiveUpdateNotification(merged, liveUpdatesEnabled)
     }
@@ -687,15 +684,12 @@ class TravelCompanionCoordinator private constructor(
             liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_ID_TRAVEL)
             return
         }
-        val activePlan = snapshot.activePlan?.takeIf {
-            it.status.lowercase() !in setOf("completed", "cancelled")
-        }
-        val isActivePhase = snapshot.phase in setOf("departed", "commuting", "airport", "in_flight")
-        if (!isActivePhase && activePlan == null) {
+        val progress = snapshot.progressAt(System.currentTimeMillis() / 1000.0)
+        if (progress == null) {
             liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_ID_TRAVEL)
             return
         }
-
+        val activePlan = snapshot.activePlan
         val modeObj = TravelMode.fromWire(
             snapshot.mode.takeIf { it != "unknown" } ?: activePlan?.mode,
         )
@@ -704,75 +698,34 @@ class TravelCompanionCoordinator private constructor(
             ?: snapshot.toPlace?.city?.takeIf { it.isNotBlank() }
             ?: ""
 
-        val title = when {
-            activePlan?.flightNo?.isNotBlank() == true -> {
-                val destPart = if (destLabel.isNotBlank()) " · $destLabel" else ""
-                "${modeObj.label} ${activePlan.flightNo}$destPart"
-            }
-            snapshot.phase == "in_flight" -> if (destLabel.isNotBlank()) "飞行中 · 前往$destLabel" else "航班飞行护航中"
-            snapshot.phase == "airport" -> "机场候机 · 旅途陪伴中"
-            destLabel.isNotBlank() -> "${modeObj.label}前往$destLabel"
-            else -> "${modeObj.label}旅途陪伴中"
-        }
-
+        val service = activePlan?.flightNo?.takeIf { it.isNotBlank() }
+        val title = listOfNotNull(
+            service?.let { "${modeObj.label} $it" } ?: modeObj.label,
+            destLabel.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
         val subtitle = buildString {
-            when (snapshot.phase) {
-                "in_flight" -> append("静默护航中，落地联网后自动报平安")
-                "airport" -> append("已抵达机场区域")
-                "commuting", "departed" -> {
-                    if (snapshot.distanceKm >= 0.5) {
-                        append(String.format(java.util.Locale.US, "已行进 %.1f km", snapshot.distanceKm))
-                        if (snapshot.durationMin > 0) append(" · ${snapshot.durationMin} 分钟")
-                    } else {
-                        append("已出发，按位置共享设置更新近况")
-                    }
+            append(progress.label)
+            if (progress.stage == "planned") {
+                activePlan?.departureAt?.let {
+                    val whenLocal = java.time.Instant.ofEpochSecond(it.toLong()).atZone(java.time.ZoneId.systemDefault())
+                    append(" · ").append(whenLocal.format(java.time.format.DateTimeFormatter.ofPattern("M月d日 HH:mm")))
                 }
-                else -> {
-                    append(activePlan?.title?.ifBlank { "行程计划已就绪" } ?: "旅途状态同步中")
-                }
+            } else if (progress.percent != null && progress.percent < 100) {
+                append(" · 预计 ").append(progress.percent).append('%')
+            } else if (snapshot.distanceKm >= 0.5) {
+                append(String.format(java.util.Locale.US, " · 已行进 %.1f km", snapshot.distanceKm))
             }
-            if (snapshot.pendingQueueCount > 0) {
-                append(" · 待同步 ${snapshot.pendingQueueCount} 条")
-            }
-        }
-
-        val progress = computeLiveUpdateProgress(snapshot, activePlan)
-        val shortCritical = when (snapshot.phase) {
-            "in_flight" -> if (progress != null) "飞行中 ${progress}%" else "飞行中"
-            "airport" -> "机场候机"
-            "arrived" -> "已抵达"
-            else -> if (progress != null) "${modeObj.label} ${progress}%" else "${modeObj.label}出发"
+            if (snapshot.pendingQueueCount > 0) append(" · 待同步 ").append(snapshot.pendingQueueCount).append(" 条")
         }
         liveUpdatesController.showSegmentedLiveUpdate(
             id = LIVE_UPDATE_ID_TRAVEL,
             title = title,
             subtitle = subtitle,
-            progressPercent = progress,
+            progressPercent = progress.percent,
             categoryTag = "travel",
-            stageHint = snapshot.phase,
-            shortCriticalText = shortCritical,
+            stageHint = progress.stage,
+            shortCriticalText = progress.label,
         )
-    }
-
-    private fun computeLiveUpdateProgress(
-        snapshot: TravelLiveSnapshot,
-        plan: TripPlan?,
-        nowSec: Double = System.currentTimeMillis() / 1000.0,
-    ): Int? {
-        val dep = plan?.departureAt
-        val eta = plan?.etaAt
-        if (dep != null && eta != null && eta > dep) {
-            val pct = (((nowSec - dep) / (eta - dep)) * 100.0).toInt().coerceIn(5, 98)
-            return pct
-        }
-        return when (snapshot.phase) {
-            "departed" -> 12
-            "airport" -> 28
-            "commuting" -> (20 + (snapshot.durationMin * 2)).coerceIn(20, 88)
-            "in_flight" -> 58
-            "arrived" -> 100
-            else -> null
-        }
     }
 
     private fun buildDefaultPlanTitle(plan: TripPlan): String {

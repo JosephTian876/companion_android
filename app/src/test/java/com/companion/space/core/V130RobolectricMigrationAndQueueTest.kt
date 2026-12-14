@@ -26,6 +26,9 @@ import com.companion.space.core.model.TravelEventUploadRequest
 import com.companion.space.core.model.TravelLiveSnapshot
 import com.companion.space.core.model.TravelPlaceRef
 import com.companion.space.core.model.TripPlan
+import com.companion.space.core.travel.progressAt
+import com.companion.space.core.travel.TripPlanJournal
+import com.companion.space.feature.home.buildTripPlanDraft
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.travel.AirplaneModeMonitor
 import com.companion.space.core.travel.BarometerSensorMonitor
@@ -48,6 +51,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -353,6 +357,62 @@ class V130RobolectricMigrationAndQueueTest {
             assertTrue("First replayed event must be flight_offline", req1Body.contains("\"utrv_queue_1\""))
             assertTrue("Second replayed event must be landed_flight", req2Body.contains("\"utrv_queue_2\""))
 
+            val original = TripPlan(
+                planId = "leg-a", mode = "rail", flightNo = "D13",
+                originCity = "东港", destCity = "泉城", departureAt = 1_000.0, etaAt = 97_000.0,
+                carriageSeat = "02", gatePlatform = "西", delayMinutes = 8,
+            )
+            val draft = buildTripPlanDraft(original, "car", "", "东港", "泉城", -1, 720, false, 2_000.0)
+            assertEquals(original.departureAt, draft.departureAt)
+            assertEquals(original.etaAt, draft.etaAt)
+            assertEquals("", draft.flightNo)
+            assertEquals("", draft.carriageSeat)
+            assertEquals("", draft.gatePlatform)
+            assertNull(draft.delayMinutes)
+
+            val plans = TripPlanJournal(settingsStore, authRepo, apiClient, json)
+            suspend fun stored() = requireNotNull(plans.decode(settingsStore.currentSettings().activeTripPlanJson))
+            server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"revision":5,"plan":{"plan_id":"leg-a","title":"A"}}}"""))
+            assertTrue(plans.refresh() is GatewayResult.Success)
+            assertEquals("GET", server.takeRequest().method)
+            val base = stored()
+            assertEquals(5L, base.revision)
+            assertTrue(plans.edit(draft, base.editVersion("pair-a")) is GatewayResult.Success)
+            assertTrue(plans.edit(null, base.editVersion("pair-a")) is GatewayResult.Error)
+            val queued = stored()
+            assertEquals(draft, queued.plan)
+            assertTrue(queued.pending)
+
+            val resumed = TripPlanJournal(settingsStore, authRepo, apiClient, json)
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"ok":false,"code":"revision_conflict"}"""))
+            server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"revision":6,"plan":{"plan_id":"leg-b","title":"B"}}}"""))
+            resumed.refresh()
+            val staleRequest = server.takeRequest()
+            assertEquals("POST", staleRequest.method)
+            assertTrue(staleRequest.body.readUtf8().contains(queued.requestId))
+            assertEquals("GET", server.takeRequest().method)
+            val conflict = stored()
+            assertEquals(draft, conflict.plan)
+            assertEquals("leg-b", conflict.conflict?.plan?.planId)
+            assertTrue(resumed.resolve(conflict.editVersion("pair-a"), false) is GatewayResult.Success)
+            val adopted = stored()
+            assertEquals("leg-b", adopted.plan?.planId)
+            assertTrue(resumed.edit(null, adopted.editVersion("pair-a")) is GatewayResult.Success)
+            val request = stored().requestId
+            server.enqueue(MockResponse().setResponseCode(503).setBody("""{"ok":false}"""))
+            assertTrue(resumed.refresh() is GatewayResult.Error)
+            assertEquals(request, stored().requestId)
+            val deletion = server.takeRequest()
+            assertEquals("DELETE", deletion.method)
+            assertTrue(deletion.path.orEmpty().contains("plan_id=leg-b&expected_revision=6"))
+            server.enqueue(MockResponse().setBody(
+                """{"ok":true,"data":{"accepted":true,"deleted":true,"revision":7,"request_id":"$request","plan":null}}""",
+            ))
+            assertTrue(plans.refresh() is GatewayResult.Success)
+            assertEquals(deletion.path, server.takeRequest().path)
+            assertNull(stored().plan)
+            assertFalse(stored().pending)
+
             // 3. Promoted Live Updates pill lifecycle for active flight & clean cancel on idle
             val activeFlightSnap = TravelLiveSnapshot(
                 phase = "in_flight",
@@ -366,6 +426,15 @@ class V130RobolectricMigrationAndQueueTest {
                     status = "in_transit",
                 ),
             )
+            val timetable = TripPlan(departureAt = 100.0, etaAt = 200.0)
+            val waiting = TravelLiveSnapshot(activePlan = timetable)
+            assertEquals("planned", waiting.progressAt(80.0)?.stage)
+            assertNull(waiting.progressAt(80.0)?.percent)
+            val moving = waiting.copy(phase = "commuting", mode = "car")
+            assertEquals(50, moving.progressAt(150.0)?.percent)
+            assertNull(moving.progressAt(300.0)?.percent)
+            assertEquals(100, moving.copy(phase = "arrived").progressAt(140.0)?.percent)
+            assertNull(moving.copy(activePlan = timetable.copy(status = "cancelled")).progressAt(150.0))
             coordinator.refreshLiveUpdateNotification(activeFlightSnap, liveUpdatesEnabled = true)
             assertEquals(TravelCompanionCoordinator.LIVE_UPDATE_ID_TRAVEL, liveUpdates.lastShownId)
             assertTrue(liveUpdates.lastShownTitle.contains("CA1820"))
@@ -408,7 +477,7 @@ class V130RobolectricMigrationAndQueueTest {
     private class StaticAuthRepo(
         private val urlFlow: MutableStateFlow<String>,
     ) : AuthRepository {
-        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true))
+        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true, travelPlanRevision = true))
         override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? = null
         override suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String): GatewayResult<AuthSessionData> =
             GatewayResult.Error("stub")

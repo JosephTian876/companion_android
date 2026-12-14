@@ -95,6 +95,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -161,8 +162,8 @@ fun MapStageScreen(
     val retainedWebHost = LocalRetainedMapWebViewHost.current
     val retainedWebState = retainedWebHost?.state?.collectAsStateWithLifecycle()?.value
         ?: RetainedMapWebState()
-    var showPlacesSheet by remember { mutableStateOf(false) }
-    var showTravelPlanSheet by remember { mutableStateOf(false) }
+    var showPlacesSheet by rememberSaveable { mutableStateOf(false) }
+    var showTravelPlanSheet by rememberSaveable { mutableStateOf(false) }
     var showEarthMenu by remember { mutableStateOf(false) }
     var gpsOverlayState by remember { mutableStateOf(MapGpsHudPolicy.GpsOverlayState()) }
 
@@ -1130,11 +1131,8 @@ fun MapStageScreen(
             roleName = state.roleName,
             travelState = state.travelState,
             defaultOriginCity = defaultOrigin,
-            onSavePlan = { plan ->
-                viewModel.saveTripPlan(plan)
-                showTravelPlanSheet = false
-            },
-            onClearPlan = viewModel::clearTripPlan,
+            onEditPlan = viewModel::editTripPlan,
+            onResolveConflict = viewModel::resolveTripPlan,
             onSelectReactionMode = viewModel::setTravelReactionMode,
             onReplayPendingQueue = viewModel::replayPendingTravelQueue,
             onDismiss = { showTravelPlanSheet = false },

@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -151,10 +152,10 @@ fun HomeScreen(
     var localAvatarZoom by remember { mutableStateOf(false) }
     val avatarZoomActive = if (onOpenAvatarZoom != null) isAvatarZoomOpen else localAvatarZoom
     var showHealthQuickSheet by remember { mutableStateOf(false) }
-    var showTravelPlanSheet by remember { mutableStateOf(false) }
+    var showTravelPlanSheet by rememberSaveable { mutableStateOf(false) }
     var showAnniversarySheet by remember { mutableStateOf(false) }
     var showPrivacyPreviewSheet by remember { mutableStateOf(false) }
-    var showPlacesSheet by remember { mutableStateOf(false) }
+    var showPlacesSheet by rememberSaveable { mutableStateOf(false) }
 
     val effectiveMapEnabled = effectiveMapEnabledOverride ?: state.effectiveMapEnabled
 
@@ -559,11 +560,8 @@ fun HomeScreen(
             roleName = if (isPaired) state.displayRoleName else "伙伴",
             travelState = state.travelState,
             defaultOriginCity = defaultOrigin,
-            onSavePlan = { plan ->
-                viewModel.saveTripPlan(plan)
-                showTravelPlanSheet = false
-            },
-            onClearPlan = viewModel::clearTripPlan,
+            onEditPlan = viewModel::editTripPlan,
+            onResolveConflict = viewModel::resolveTripPlan,
             onSelectReactionMode = viewModel::setTravelReactionMode,
             onReplayPendingQueue = viewModel::replayPendingTravelQueue,
             onDismiss = { showTravelPlanSheet = false },

@@ -253,6 +253,10 @@ class V140OssSurpassTest {
         assertEquals("前往机场", preFlight.activeStageLabel)
         assertEquals(LiveUpdateTrackerIconKind.TRAVEL_PLANE, preFlight.trackerIconKind)
 
+        val commuting = LiveUpdateProgressPlanner.plan("travel", "回家", 85, "commuting")
+        assertEquals("通勤中", commuting.activeStageLabel)
+        assertEquals(LiveUpdateTrackerIconKind.DEFAULT_COMPANION, commuting.trackerIconKind)
+        assertFalse(commuting.segments.any { it.label == "飞行中" })
         val inFlight = LiveUpdateProgressPlanner.plan(
             categoryTag = "travel",
             title = "飞行中 · 海港城",

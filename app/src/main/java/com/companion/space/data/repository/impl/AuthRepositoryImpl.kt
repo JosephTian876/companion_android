@@ -385,6 +385,7 @@ class AuthRepositoryImpl internal constructor(
                 personaId = status.personaId,
                 momentReceipts = caps.momentReceipts,
                 locationReceipts = caps.locationReceipts,
+                travelPlanRevision = caps.travelPlanRevision,
                 healthSnapshotPatch = caps.healthSnapshotPatch,
                 refreshRetryNonce = caps.refreshRetryNonce,
             )
@@ -708,6 +709,7 @@ class AuthRepositoryImpl internal constructor(
             refreshRetryNonce = data.capabilities.refreshRetryNonce || previous?.refreshRetryNonce == true,
             momentReceipts = data.capabilities.momentReceipts || previous?.momentReceipts == true,
             locationReceipts = data.capabilities.locationReceipts || previous?.locationReceipts == true,
+            travelPlanRevision = data.capabilities.travelPlanRevision || previous?.travelPlanRevision == true,
             healthSnapshotPatch = data.capabilities.healthSnapshotPatch || previous?.healthSnapshotPatch == true,
         )
         if (!tokens.sessionValid()) {
@@ -780,6 +782,7 @@ class AuthRepositoryImpl internal constructor(
             personaId = tokens.personaId,
             momentReceipts = tokens.momentReceipts,
             locationReceipts = tokens.locationReceipts,
+            travelPlanRevision = tokens.travelPlanRevision,
             healthSnapshotPatch = tokens.healthSnapshotPatch,
         )
     }

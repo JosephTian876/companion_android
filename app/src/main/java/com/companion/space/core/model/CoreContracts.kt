@@ -251,6 +251,7 @@ interface LiveUpdatesController {
         )
     }
     fun cancelLiveUpdate(id: Int)
+    fun updateLiveUpdatePolicy(pairingId: String, enabled: Boolean) {}
     fun refreshActiveNotifications() {}
     fun isPromotedNotificationSupported(): Boolean
 }
@@ -281,6 +282,10 @@ interface TravelCompanionController {
     suspend fun refreshTripPlan(): GatewayResult<TripPlan?> = GatewayResult.Success(null)
     suspend fun saveTripPlan(plan: TripPlan): GatewayResult<TripPlan> = GatewayResult.Success(plan)
     suspend fun clearTripPlan(): GatewayResult<Boolean> = GatewayResult.Success(true)
+    suspend fun editTripPlan(plan: TripPlan?, version: String): GatewayResult<Boolean> =
+        GatewayResult.Error("当前无法编辑行程")
+    suspend fun resolveTripPlan(version: String, useLocal: Boolean): GatewayResult<Boolean> =
+        GatewayResult.Error("请刷新行程后重试")
     suspend fun setReactionMode(mode: TravelReactionMode) {}
     suspend fun replayPendingQueueNow(): Int = 0
 }

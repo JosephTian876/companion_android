@@ -160,6 +160,7 @@ data class GatewayCapabilities(
     @SerialName("refresh_retry_nonce") val refreshRetryNonce: Boolean = false,
     @SerialName("moment_receipts") val momentReceipts: Boolean = false,
     @SerialName("location_receipts") val locationReceipts: Boolean = false,
+    @SerialName("travel_plan_revision") val travelPlanRevision: Boolean = false,
     @SerialName("health_snapshot_patch") val healthSnapshotPatch: Boolean = false,
     val room: Boolean = false,
     val call: Boolean = false,
@@ -419,6 +420,9 @@ data class TripPlan(
     val source: String = "",
 )
 
+@Serializable
+data class TripPlanRecord(val plan: TripPlan?, val revision: Long? = null)
+
 data class TravelLiveSnapshot(
     val phase: String = "idle", // idle | departed | commuting | airport | in_flight | arrived
     val mode: String = "unknown", // walk | bike | car | transit | rail | flight | unknown
@@ -431,6 +435,9 @@ data class TravelLiveSnapshot(
     val cabinPressureDropDetected: Boolean = false,
     val airplaneModeOn: Boolean = false,
     val activePlan: TripPlan? = null,
+    val planVersion: String = "",
+    val planSyncMessage: String = "",
+    val planConflict: TripPlanRecord? = null,
     val lastEventType: String = "",
     val lastEventAtMs: Long = 0L,
     val pendingQueueCount: Int = 0,

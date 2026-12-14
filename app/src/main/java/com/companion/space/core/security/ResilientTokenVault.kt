@@ -43,6 +43,7 @@ data class VaultTokens(
     val refreshRetryNonce: Boolean = false,
     val momentReceipts: Boolean = false,
     val locationReceipts: Boolean = false,
+    val travelPlanRevision: Boolean = false,
     val healthSnapshotPatch: Boolean = false,
 ) {
     val hasAnyCredential: Boolean

@@ -591,33 +591,17 @@ class HomeViewModel private constructor(
         statusBundle.update { it.copy(feedbackMessage = "已移除常用地点") }
     }
 
-    fun saveTripPlan(plan: TripPlan) {
-        viewModelScope.launch {
-            when (val res = travelCompanionController.saveTripPlan(plan)) {
-                is GatewayResult.Success -> {
-                    statusBundle.update {
-                        it.copy(
-                            feedbackMessage = "已保存出行计划：${res.data.title.ifBlank { res.data.destCity }}",
-                        )
-                    }
-                }
-                is GatewayResult.Error -> {
-                    statusBundle.update {
-                        it.copy(
-                            feedbackMessage = "已保存在本机（联网后自动同步：${res.message}）",
-                        )
-                    }
-                }
-            }
+    suspend fun editTripPlan(plan: TripPlan?, version: String): GatewayResult<Boolean> {
+        val result = travelCompanionController.editTripPlan(plan, version)
+        if (result is GatewayResult.Success) {
+            val message = if (plan == null) "已从本机移除行程" else "已保存到本机"
+            statusBundle.update { it.copy(feedbackMessage = message) }
         }
+        return result
     }
 
-    fun clearTripPlan() {
-        viewModelScope.launch {
-            travelCompanionController.clearTripPlan()
-            statusBundle.update { it.copy(feedbackMessage = "已清除当前出行计划") }
-        }
-    }
+    suspend fun resolveTripPlan(version: String, useLocal: Boolean) =
+        travelCompanionController.resolveTripPlan(version, useLocal)
 
     fun setTravelReactionMode(mode: TravelReactionMode) {
         viewModelScope.launch {

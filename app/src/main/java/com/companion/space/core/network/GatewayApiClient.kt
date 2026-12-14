@@ -48,6 +48,7 @@ import com.companion.space.core.model.TelemetryUploadRequest
 import com.companion.space.core.model.TravelEventResponse
 import com.companion.space.core.model.TravelEventUploadRequest
 import com.companion.space.core.model.TripPlan
+import com.companion.space.core.model.TripPlanRecord
 import com.companion.space.core.preferences.ServerCapabilityCache
 import com.companion.space.core.security.CrossOriginAuthHeaderStripInterceptor
 import com.companion.space.core.security.PrivateNetworkPolicy
@@ -896,46 +897,76 @@ class GatewayApiClient(
      * Fetches the active user trip plan (`GET /travel/plan`).
      * Gracefully returns `null` when no active plan exists or server returns 404/405.
      */
-    suspend fun fetchTravelPlan(
+    suspend fun fetchTravelPlan(baseUrl: String, sessionToken: String): GatewayResult<TripPlan?> =
+        when (val result = readTravelPlan(baseUrl, sessionToken)) {
+            is GatewayResult.Success -> GatewayResult.Success(result.data.plan)
+            is GatewayResult.Error -> if (result.errorCode == "unsupported") GatewayResult.Success(null) else result
+        }
+
+    suspend fun readTravelPlan(baseUrl: String, sessionToken: String): GatewayResult<TripPlanRecord> {
+        val raw = executeJson(baseUrl, "/travel/plan", "GET", authToken = sessionToken, bodyJson = null)
+        return decodeTravelPlan(baseUrl, raw)
+    }
+
+    suspend fun changeTravelPlan(
         baseUrl: String,
         sessionToken: String,
-    ): GatewayResult<TripPlan?> {
-        if (capabilityCache != null && !capabilityCache.get(baseUrl).travelPlanSupported) {
-            return GatewayResult.Success(null)
-        }
-        val raw = executeJson(
-            baseUrl = baseUrl,
-            path = "/travel/plan",
-            method = "GET",
-            authToken = sessionToken,
-            bodyJson = null,
-        )
-        return when (raw) {
-            is RawResponse.Failure -> raw.toError()
-            is RawResponse.Http -> {
-                if (raw.code in setOf(404, 405)) {
-                    capabilityCache?.markTravelPlanUnsupported(baseUrl)
-                    return GatewayResult.Success(null)
-                }
-                val root = raw.parseJsonObjectOrError()
-                    ?: return raw.toHttpError("出行计划响应格式异常")
-                if (!raw.isEnvelopeOk(root)) {
-                    return raw.toEnvelopeError(root)
-                }
-                capabilityCache?.markTravelPlanSupported(baseUrl)
-                val dataElem = root["data"]
-                val planObj: JsonObject? = when {
-                    dataElem is JsonObject -> (dataElem["plan"] as? JsonObject)
-                        ?: (dataElem["trip_plan"] as? JsonObject)
-                        ?: dataElem.takeIf { it.containsKey("dest_city") || it.containsKey("plan_id") || it.containsKey("mode") }
-                    else -> (root["plan"] as? JsonObject) ?: (root["trip_plan"] as? JsonObject)
-                }
-                val decoded = planObj?.let { obj ->
-                    runCatching { json.decodeFromJsonElement(TripPlan.serializer(), obj) }.getOrNull()
-                }?.takeIf { it.destCity.isNotBlank() || it.title.isNotBlank() || it.flightNo.isNotBlank() }
-                GatewayResult.Success(decoded)
+        plan: TripPlan?,
+        planId: String,
+        revision: Long,
+        requestId: String,
+    ): GatewayResult<TripPlanRecord> {
+        require(planId.isNotBlank() && revision >= 0 && requestId.isNotBlank())
+        val raw = if (plan != null) {
+            require(plan.planId == planId)
+            val body = buildJsonObject {
+                json.encodeToJsonElement(TripPlan.serializer(), plan).jsonObject.forEach { (key, value) -> put(key, value) }
+                put("expected_revision", revision)
+                put("request_id", requestId)
             }
+            executeJson(baseUrl, "/travel/plan", "POST", authToken = sessionToken, bodyJson = body.toString())
+        } else {
+            val id = java.net.URLEncoder.encode(planId, "UTF-8")
+            val request = java.net.URLEncoder.encode(requestId, "UTF-8")
+            val path = "/travel/plan?plan_id=$id&expected_revision=$revision&request_id=$request"
+            executeJson(baseUrl, path, "DELETE", authToken = sessionToken, bodyJson = null)
         }
+        return decodeTravelPlan(baseUrl, raw, requestId, revision, plan?.planId)
+    }
+
+    private fun decodeTravelPlan(
+        baseUrl: String,
+        raw: RawResponse,
+        requestId: String? = null,
+        expectedRevision: Long? = null,
+        expectedPlanId: String? = null,
+    ): GatewayResult<TripPlanRecord> {
+        if (raw is RawResponse.Failure) return raw.toError()
+        raw as RawResponse.Http
+        if (raw.code in setOf(404, 405)) {
+            capabilityCache?.markTravelPlanUnsupported(baseUrl)
+            return GatewayResult.Error("小屋暂不支持行程计划", raw.code, "unsupported")
+        }
+        val root = raw.parseJsonObjectOrError() ?: return raw.toHttpError("行程回执不完整")
+        if (!raw.isEnvelopeOk(root)) return raw.toEnvelopeError(root)
+        val data = root["data"] as? JsonObject ?: root
+        val revision = data.stringField("revision")?.toLongOrNull()?.takeIf { it >= 0L }
+        val element = data["plan"] ?: data["trip_plan"] ?: data.takeIf { it.containsKey("plan_id") }
+        val plan = when (element) {
+            kotlinx.serialization.json.JsonNull -> null
+            is JsonObject -> runCatching { json.decodeFromJsonElement(TripPlan.serializer(), element) }.getOrNull()
+                ?.takeIf { it.planId.isNotBlank() || it.destCity.isNotBlank() || it.title.isNotBlank() || it.flightNo.isNotBlank() }
+                ?: return GatewayResult.Error("未能读取小屋行程")
+            else -> return GatewayResult.Error("小屋未返回行程状态")
+        }
+        if (requestId != null && (
+                revision == null || expectedRevision == null || revision <= expectedRevision ||
+                    data.booleanField("accepted") != true || data.stringField("request_id") != requestId ||
+                    plan?.planId != expectedPlanId || (expectedPlanId == null && data.booleanField("deleted") != true)
+            )
+        ) return GatewayResult.Error("小屋尚未确认本次修改", uncertain = true)
+        capabilityCache?.markTravelPlanSupported(baseUrl)
+        return GatewayResult.Success(TripPlanRecord(plan, revision))
     }
 
     /**
