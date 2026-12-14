@@ -7,10 +7,12 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.companion.space.core.backup.TimeCapsuleBackupManager
 import com.companion.space.core.backup.TimeCapsuleCrypto
 import com.companion.space.core.backup.TimeCapsuleDiaryRecord
+import com.companion.space.core.backup.TimeCapsuleLocalBookRecord
 import com.companion.space.core.backup.TimeCapsuleMediaAttachment
 import com.companion.space.core.backup.TimeCapsulePassphraseException
 import com.companion.space.core.backup.TimeCapsulePayload
@@ -839,6 +841,30 @@ class V100Beta3FlagshipSuiteTest {
             assertTrue(dstManager.importFromStream(ByteArrayInputStream(invalid.toByteArray()), "capsule-v2-pass").isFailure)
             assertTrue(dstDb.diaryEntryDao().getAll().isEmpty())
 
+            fun stagingExists() = dstDir.listFiles().orEmpty().any { it.name.startsWith(".cspace_restore_") }
+            suspend fun preview() = FileInputStream(archiveAFile).use {
+                dstManager.prepareRestore(it, "capsule-v2-pass").getOrThrow()
+            }
+            preview().use { candidate ->
+                assertEquals(3, candidate.preview.added)
+                assertEquals(0, candidate.preview.replacements)
+                assertEquals(2, candidate.preview.changes.mediaFileCount)
+                assertTrue(dstDb.diaryEntryDao().getAll().isEmpty())
+                assertFalse(File(dstDir, "restored_media").exists())
+            }
+            assertFalse(stagingExists())
+            val expired = preview()
+            val placeholder = DiaryEntryEntity(
+                title = "预览后录入", content = "应当保留", createdAtMs = 40L,
+            )
+            val placeholderId = dstDb.diaryEntryDao().upsert(placeholder)
+            assertTrue(expired.confirm().isFailure)
+            assertTrue(expired.confirm().isFailure)
+            assertEquals("应当保留", dstDb.diaryEntryDao().getAll().single().content)
+            assertTrue(File(dstDir, "restored_media").listFiles().isNullOrEmpty())
+            assertFalse(stagingExists())
+            dstDb.diaryEntryDao().deleteById(placeholderId)
+
             // Import valid backup A into dstDb
             val importA = FileInputStream(archiveAFile).use { fis ->
                 dstManager.importFromStream(fis, "capsule-v2-pass")
@@ -867,6 +893,11 @@ class V100Beta3FlagshipSuiteTest {
                 updatedAtMs = 1_750_000_099_000L,
             )
             dstDb.diaryEntryDao().upsert(renamed)
+            preview().use {
+                assertEquals(0, it.preview.added)
+                assertEquals(3, it.preview.skipped)
+                assertEquals(2, it.preview.unusedMedia)
+            }
             val reimportA = FileInputStream(archiveAFile).use { fis ->
                 dstManager.importFromStream(fis, "capsule-v2-pass")
             }
@@ -962,11 +993,15 @@ class V100Beta3FlagshipSuiteTest {
             // Atomic Room withTransaction rollback test: throw exception on DAO group 4 (localBooks)!
             val preDiaryCount = dstDb.diaryEntryDao().getAll().size
             val preGameWins = dstDb.gameStatsDao().getByType("native_v2:gomoku")!!.userWins
+            var reachedBookWrite = false
             val failingBookDao = object : LocalBookDao {
                 override fun observeAll(): Flow<List<LocalBookEntity>> = emptyFlow()
-                override suspend fun getAll(): List<LocalBookEntity> = throw IllegalStateException("Injected disk full on DAO #4")
+                override suspend fun getAll(): List<LocalBookEntity> = emptyList()
                 override suspend fun getById(id: Long): LocalBookEntity? = null
-                override suspend fun upsert(entity: LocalBookEntity): Long = throw IllegalStateException("Injected failure")
+                override suspend fun upsert(entity: LocalBookEntity): Long {
+                    reachedBookWrite = dstDb.diaryEntryDao().getAll().size == preDiaryCount + 1
+                    throw IllegalStateException("Injected disk full on DAO #4")
+                }
                 override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
                 override suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String) = 1
             }
@@ -978,10 +1013,11 @@ class V100Beta3FlagshipSuiteTest {
                 savedPlaceDao = dstDb.savedPlaceDao(),
                 momentHistoryDao = dstDb.momentHistoryDao(),
                 mediaRootDir = dstDir,
-                transactionRunner = { block -> dstDb.runInTransaction { runBlocking { block() } } },
+                transactionRunner = { block -> dstDb.withTransaction { block() } },
             )
             val poisonPayload = TimeCapsulePayload(
                 schemaVersion = 1,
+                localBooks = listOf(TimeCapsuleLocalBookRecord("失败测试", "synthetic.txt", "text/plain")),
                 diaries = listOf(
                     TimeCapsuleDiaryRecord(
                         title = "应当被事务回滚的脏日记",
@@ -998,6 +1034,7 @@ class V100Beta3FlagshipSuiteTest {
             )
             val rollbackRes = rollbackManager.importFromStream(ByteArrayInputStream(poisonArchive), "rollback-test")
             assertTrue("Injected failure must return Result.failure", rollbackRes.isFailure)
+            assertTrue("Journal write must precede the injected book write failure", reachedBookWrite)
             assertEquals("Room transaction MUST roll back diary table completely!", preDiaryCount, dstDb.diaryEntryDao().getAll().size)
             assertEquals("Room transaction MUST preserve game stats!", preGameWins, dstDb.gameStatsDao().getByType("native_v2:gomoku")!!.userWins)
         } finally {
