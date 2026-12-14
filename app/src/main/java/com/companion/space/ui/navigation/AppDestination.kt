@@ -1,7 +1,6 @@
 package com.companion.space.ui.navigation
 
 import android.content.Intent
-import android.net.Uri
 import com.companion.space.ui.components.MainTab
 
 /**
@@ -9,11 +8,11 @@ import com.companion.space.ui.components.MainTab
  */
 object AppDestination {
     const val PAIRING_PATTERN = "pairing?request={request}"
-    const val CALL_PATTERN = "call?roomUrl={roomUrl}"
-    const val WATCH_PATTERN = "watch?roomUrl={roomUrl}&mediaUrl={mediaUrl}"
-    const val READ_PATTERN = "read?bookId={bookId}&roomUrl={roomUrl}"
-    const val WORK_PATTERN = "work?roomUrl={roomUrl}"
-    const val GAME_ROOM_PATTERN = "game_room?type={type}&title={title}&url={url}"
+    const val CALL_PATTERN = "call?launch={launch}"
+    const val WATCH_PATTERN = "watch?launch={launch}"
+    const val READ_PATTERN = "read?bookId={bookId}&launch={launch}"
+    const val WORK_PATTERN = "work?launch={launch}"
+    const val GAME_ROOM_PATTERN = "game_room?launch={launch}"
     const val ABOUT = "about"
     const val MOMENTS_TAB = "tab_moments"
     const val NOTEBOOK = "notebook"
@@ -21,20 +20,16 @@ object AppDestination {
 
     fun pairing(requestId: Long = 0): String = "pairing?request=$requestId"
 
-    fun call(roomUrl: String? = null): String =
-        "call?roomUrl=${Uri.encode(roomUrl.orEmpty())}"
+    fun call(launch: Long = 0): String = "call?launch=$launch"
 
-    fun watch(roomUrl: String? = null, mediaUrl: String? = null): String =
-        "watch?roomUrl=${Uri.encode(roomUrl.orEmpty())}&mediaUrl=${Uri.encode(mediaUrl.orEmpty())}"
+    fun watch(launch: Long = 0): String = "watch?launch=$launch"
 
-    fun read(bookId: Long? = null, roomUrl: String? = null): String =
-        "read?bookId=${bookId ?: -1L}&roomUrl=${Uri.encode(roomUrl.orEmpty())}"
+    fun read(bookId: Long? = null, launch: Long = 0): String =
+        "read?bookId=${bookId ?: -1L}&launch=$launch"
 
-    fun workRoom(roomUrl: String): String =
-        "work?roomUrl=${Uri.encode(roomUrl)}"
+    fun workRoom(launch: Long): String = "work?launch=$launch"
 
-    fun gameRoom(gameType: String, title: String, roomUrl: String): String =
-        "game_room?type=${Uri.encode(gameType)}&title=${Uri.encode(title)}&url=${Uri.encode(roomUrl)}"
+    fun gameRoom(launch: Long): String = "game_room?launch=$launch"
 
     fun noteEditor(noteId: Long = -1L): String =
         "note_editor?noteId=$noteId"

@@ -131,6 +131,7 @@ fun HomeScreen(
     onOpenSettingsTab: () -> Unit,
     onOpenPairing: () -> Unit,
     onAcceptHandoff: (HandoffOffer) -> Unit,
+    showGameHandoffs: Boolean = false,
     onOpenNotebook: () -> Unit = {},
     onOpenNoteEditor: (Long) -> Unit = {},
     onOpenGlobalSearch: () -> Unit = {},
@@ -338,7 +339,7 @@ fun HomeScreen(
                     )
                 }
 
-                state.handoffOffer?.let { offer ->
+                state.handoffOffer?.takeIf { showGameHandoffs || !it.kind.equals("game", ignoreCase = true) }?.let { offer ->
                     item(key = "handoff_banner") {
                         HandoffBannerCard(
                             offer = offer,

@@ -322,14 +322,18 @@ class P2EcosystemAndUiPolicyTest {
     }
 
     @Test
-    fun appDestinationRead_preservesEncodedInvitedRoomUrl() {
-        val route = AppDestination.read(
-            bookId = 42L,
-            roomUrl = "http://192.168.1.5:6322/join/tkt?a=1&b=2",
+    fun roomNavigationKeepsTicketsOutOfRestoredRoutes() {
+        val rooms = com.companion.space.ui.navigation.RoomLaunchStore()
+        val request = com.companion.space.ui.navigation.RoomLaunch(
+            pairingId = "pair-a", roomUrl = "http://127.0.0.1/join/test-ticket",
         )
-        assertTrue(route.startsWith("read?"))
-        assertTrue(route.contains("bookId=42"))
-        assertTrue(route.contains("roomUrl="))
-        assertFalse("Raw '&' inside query param must be URL-encoded", route.contains("a=1&b=2"))
+        val id = rooms.hold(request)
+        val route = AppDestination.read(bookId = 42L, launch = id)
+        assertTrue(route.startsWith("read?bookId=42&launch="))
+        assertFalse(route.contains("test-ticket"))
+        assertEquals(request, rooms.read(id, "pair-a"))
+        assertEquals(null, rooms.read(id, "pair-b"))
+        rooms.keepOnly("pair-b")
+        assertEquals(null, rooms.read(id, "pair-a"))
     }
 }

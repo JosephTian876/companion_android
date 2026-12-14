@@ -169,11 +169,11 @@ class SettingSearchRegistryGuardTest {
         )
         val validRoutePrefixes = listOf(
             "pairing?request=",
-            "call?roomUrl=",
-            "watch?roomUrl=",
+            "call?launch=",
+            "watch?launch=",
             "read?bookId=",
-            "work?roomUrl=",
-            "game_room?type=",
+            "work?launch=",
+            "game_room?launch=",
             "note_editor?noteId=",
         )
 

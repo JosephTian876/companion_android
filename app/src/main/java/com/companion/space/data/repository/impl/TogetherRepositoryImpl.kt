@@ -57,6 +57,7 @@ class PrefsIdempotentRequestStore(
         return created
     }
 
+    @Synchronized
     override fun clear(key: String) {
         prefs.edit().remove(key).apply()
     }
@@ -142,31 +143,20 @@ class TogetherRepositoryImpl(
         gameStatsDao.observeAll().map { list -> list.map { it.toDomain() } }
 
     override suspend fun createTogetherRoom(mode: String): GatewayResult<RoomCreateResult> {
-        var baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-
-        val reqKey = "together_${mode.trim().lowercase()}"
+        val pairing = authRepository.authState.value.pairingId
+        val reqKey = "$pairing/together/${mode.trim().lowercase()}"
         val requestId = requestStore.getOrCreate(reqKey, "req")
-        val request = RoomCreateRequest(
-            mode = mode,
-            requestId = requestId,
-            client = "android_native",
-        )
-        var result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+        val request = RoomCreateRequest(mode = mode, requestId = requestId, client = "android_native")
+        val result = authRepository.executeWithAutoAuthRetry(allowEndpointFailover = true) { activeBase, token ->
             apiClient.createRoom(activeBase, token, request)
         }
-        baseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
-        if (result is GatewayResult.Error && result.httpCode == 0) {
-            val switched = authRepository.probeAndSwitchHealthyEndpoint()
-            if (!switched.isNullOrBlank() && switched != baseUrl) {
-                baseUrl = switched
-                result = withAutoAuthRetry(baseUrl) { activeBase, token ->
-                    apiClient.createRoom(activeBase, token, request)
-                }
-            }
+        val checked = validateRoomResultUrl(authRepository.getGatewayBaseUrl(), result)
+        if (pairing != authRepository.authState.value.pairingId) return GatewayResult.Error("配对已变更")
+        if (checked is GatewayResult.Success && checked.data.mode.isNotBlank() && checked.data.mode != mode) {
+            return GatewayResult.Error("小屋返回了其他类型的房间", uncertain = true)
         }
-        handleRequestIdLifecycle(reqKey, result)
-        return validateRoomResultUrl(baseUrl, result)
+        handleRequestIdLifecycle(reqKey, checked)
+        return checked
     }
 
     override suspend fun createGameRoom(gameType: String): GatewayResult<RoomCreateResult> {
@@ -290,7 +280,7 @@ class TogetherRepositoryImpl(
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
         val cleanId = invitationId.trim()
         if (cleanId.isBlank()) return GatewayResult.Error("房间邀请编号无效")
-        val reqKey = "join_$cleanId"
+        val reqKey = authRepository.authState.value.pairingId + "/join/" + cleanId
         val requestId = requestStore.getOrCreate(reqKey, "join")
         val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.joinRoom(
@@ -300,8 +290,9 @@ class TogetherRepositoryImpl(
             )
         }
         val effectiveBase = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
-        handleRequestIdLifecycle(reqKey, res)
-        return validateRoomResultUrl(effectiveBase, res)
+        val validated = validateRoomResultUrl(effectiveBase, res)
+        handleRequestIdLifecycle(reqKey, validated)
+        return validated
     }
 
     override suspend fun saveWatchProgress(record: WatchResumeRecord) {
@@ -414,13 +405,13 @@ class TogetherRepositoryImpl(
     ): GatewayResult<RoomCreateResult> {
         if (result !is GatewayResult.Success) return result
         val rawUrl = result.data.resolvedUrl.trim()
-        if (rawUrl.isBlank()) return result
+        if (rawUrl.isBlank()) return GatewayResult.Error("小屋未确认房间地址，请稍后重试", uncertain = true)
 
         val rewritten = rewriteLoopbackRoomUrl(baseUrl, rawUrl)
         val validated = hostValidator.validateUrl(rewritten)
         return validated.fold(
             onSuccess = { safeUrl -> GatewayResult.Success(result.data.copy(url = safeUrl)) },
-            onFailure = { err -> GatewayResult.Error(err.message ?: "房间地址未通过安全校验") },
+            onFailure = { GatewayResult.Error("房间地址未通过安全校验", uncertain = true) },
         )
     }
 

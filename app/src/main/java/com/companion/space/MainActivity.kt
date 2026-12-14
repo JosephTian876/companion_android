@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
                 initialValue = PrivacySettings(),
             )
             val presence by companionRepository.presence.collectAsStateWithLifecycle()
+            val auth by authRepository.authState.collectAsStateWithLifecycle()
             val gatewayStatus by companionRepository.gatewayStatus.collectAsStateWithLifecycle()
             val effectiveMapEnabled by companionRepository.effectiveMapEnabled.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
@@ -220,6 +221,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     CompanionNavHost(
                         incomingAction = guardedIncomingAction,
+                        pairingId = auth.pairingId.takeIf { auth.hasSession }.orEmpty(),
                         onConsumeIncomingAction = { pendingAction = null },
                         onEnterPip = ::enterCompanionPipMode,
                         hapticEngine = hapticEngine,
