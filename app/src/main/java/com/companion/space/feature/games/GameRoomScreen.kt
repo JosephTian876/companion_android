@@ -69,6 +69,7 @@ import com.companion.space.ui.theme.rememberPredictiveBackState
 import com.companion.space.ui.theme.rememberPredictiveBackTransform
 import androidx.compose.foundation.shape.CircleShape
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun GameRoomScreen(
     gameType: String,
@@ -81,13 +82,14 @@ fun GameRoomScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = BotanicalTheme.colors
     val context = LocalContext.current
-    var activeRoomUrl by remember(roomUrl) { mutableStateOf(roomUrl) }
+    val currentMatch by viewModel.matchState.collectAsStateWithLifecycle()
+    val activeRoomUrl = currentMatch.roomUrl.ifBlank { roomUrl }
     var webRefreshKey by remember { mutableIntStateOf(0) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var hasExited by remember { mutableStateOf(false) }
     val activeRoomId = remember(activeRoomUrl) { GameRoomBridge.extractRoomId(activeRoomUrl) }
-    var finishedResult by remember(activeRoomId) { mutableStateOf<AutoGameMatchResult?>(null) }
-    var savedJournalNoteId by remember(activeRoomId) { mutableStateOf<Long?>(null) }
+    val finishedResult = currentMatch.result?.takeIf { it.roomId == activeRoomId }
+    val savedJournalNoteId = currentMatch.noteId
     var roamingNotice by remember { mutableStateOf<String?>(null) }
     var liteUiMode by remember {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -112,7 +114,7 @@ fun GameRoomScreen(
                 newGatewayBaseUrl = healthyBaseUrl,
             )
             if (rewritten != null) {
-                activeRoomUrl = rewritten
+                viewModel.changeActiveRoom(rewritten, sameRound = true)
                 webRefreshKey++
                 roamingNotice = "已自动切换至畅通网络通道，正在续连当前对局…"
             }
@@ -142,41 +144,25 @@ fun GameRoomScreen(
         )
     }
 
-    val latestRoomId by rememberUpdatedState(activeRoomId)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    DisposableEffect(mainHandler) {
-        onDispose {
-            mainHandler.removeCallbacksAndMessages(null)
-        }
+    val activeDocument = remember(activeRoomUrl, webRefreshKey, themedUrl) { java.util.concurrent.atomic.AtomicBoolean(true) }
+    DisposableEffect(activeDocument) {
+        onDispose { activeDocument.set(false) }
     }
-    val jsBridge = remember(gameType, gameTitle) {
+    val jsBridge = remember(activeDocument) {
         object {
             @JavascriptInterface
-            fun onGameFinished(winner: String, summary: String) {
-                mainHandler.post {
-                    val roomId = latestRoomId
-                    val recorded = viewModel.recordAutomaticMatchResult(
-                        roomId = roomId,
-                        gameType = gameType,
-                        gameTitle = gameTitle,
-                        rawWinner = winner,
-                    )
-                    if (recorded != null) {
-                        finishedResult = AutoGameMatchResult(
-                            roomId = roomId,
-                            outcome = recorded,
-                            summary = summary.trim(),
-                        )
+            fun onGameFinished(winner: String, summary: String): Boolean {
+                if (!activeDocument.get() || GameRoomBridge.normalizeOutcome(winner) == null) return false
+                return mainHandler.post {
+                    if (activeDocument.get() && !hasExited) {
+                        viewModel.recordAutomaticMatchResult(activeRoomId, gameType, gameTitle, winner, summary)
                     }
                 }
             }
         }
     }
 
-    /**
-     * Unconditional 1-tap exit: synchronously closes dialog, clears active room / request_id,
-     * fires non-blocking room close notification in background, and immediately pops back!
-     */
     fun performUnconditionalExit() {
         if (hasExited) return
         hasExited = true
@@ -194,8 +180,7 @@ fun GameRoomScreen(
             gameTitle = gameTitle,
             roomId = activeRoomId,
             onRoomReady = { newUrl ->
-                finishedResult = null
-                activeRoomUrl = newUrl
+                viewModel.changeActiveRoom(newUrl, sameRound = false)
                 webRefreshKey++
             },
         )
@@ -258,7 +243,9 @@ fun GameRoomScreen(
                 )
                 val subtitleText = when {
                     state.isCreatingRematch -> "正在准备新一局…"
-                    finishedResult != null -> "战绩已自动记录"
+                    currentMatch.writing -> "正在记录结果…"
+                    currentMatch.recorded -> "本局已记录"
+                    finishedResult != null -> "本局结果待确认"
                     else -> "与${state.roleName}对弈中"
                 }
                 Text(
@@ -380,16 +367,18 @@ fun GameRoomScreen(
         }
 
         // Seamless Botanical-themed Game Room WebView with automatic match-result bridge
-        SafeWebView(
-            url = themedUrl,
-            validateUrlOnIo = viewModel::validateRoomUrlOnIo,
-            refreshKey = webRefreshKey,
-            jsBridge = GameRoomBridge.JS_BRIDGE_NAME to jsBridge,
-            onPageFinishedScript = polishScript,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        )
+        androidx.compose.runtime.key(activeDocument) {
+            SafeWebView(
+                url = themedUrl,
+                validateUrlOnIo = viewModel::validateRoomUrlOnIo,
+                refreshKey = webRefreshKey,
+                jsBridge = GameRoomBridge.JS_BRIDGE_NAME to jsBridge,
+                onPageFinishedScript = polishScript,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+        }
 
         // Sleek Animated Botanical Result Action Bar (appears automatically when match finishes!)
         AnimatedVisibility(
@@ -412,9 +401,9 @@ fun GameRoomScreen(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
+                        androidx.compose.foundation.layout.FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Surface(
@@ -426,13 +415,12 @@ fun GameRoomScreen(
                                     text = GameRoomBridge.formatResultPillText(result.outcome, state.roleName),
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.accentPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                                 )
                             }
                             val savedNoteId = savedJournalNoteId
                             TextButton(
+                                enabled = !currentMatch.savingNote && !currentMatch.writing,
                                 onClick = {
                                     if (savedNoteId != null) {
                                         onOpenNoteEditor?.invoke(savedNoteId)
@@ -442,9 +430,6 @@ fun GameRoomScreen(
                                             gameTitle = gameTitle,
                                             outcome = result.outcome,
                                             summary = result.summary,
-                                            onSaved = { noteId ->
-                                                savedJournalNoteId = noteId
-                                            },
                                         )
                                     }
                                 },
@@ -465,9 +450,17 @@ fun GameRoomScreen(
                                     },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (savedNoteId != null) colors.success else colors.accentPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
                                 )
+                            }
+                        }
+                        currentMatch.error?.let { message ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(message, color = colors.coralAlert, modifier = Modifier.weight(1f))
+                                if (!currentMatch.recorded) {
+                                    TextButton(onClick = { viewModel.recordCurrentRound(gameType, gameTitle) }) {
+                                        Text("重试记录")
+                                    }
+                                }
                             }
                         }
                         Row(
@@ -498,7 +491,7 @@ fun GameRoomScreen(
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("再来一局", maxLines = 1, softWrap = false)
+                                Text("再来一局")
                             }
                             OutlinedButton(
                                 onClick = ::performUnconditionalExit,
@@ -506,7 +499,7 @@ fun GameRoomScreen(
                                 border = BorderStroke(1.dp, colors.hairlineRim),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("返回游戏厅", maxLines = 1, softWrap = false)
+                                Text("返回大厅")
                             }
                         }
                     }

@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,10 +82,27 @@ fun GamesScreen(
     var highlightedGameId by remember { mutableStateOf<String?>(null) }
 
     // Strictly at-most-once Channel delivery so popping back from GameRoomScreen can NEVER bounce back!
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        var visit = viewModel.enterLobby()
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> viewModel.leaveLobby(visit)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> visit = viewModel.enterLobby()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            viewModel.leaveLobby(visit)
+        }
+    }
     LaunchedEffect(viewModel) {
         viewModel.launchEvents.collect { launch ->
-            viewModel.consumePendingLaunch()
-            onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl)
+            if (lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED &&
+                viewModel.claimPendingLaunch(launch, automatic = true)
+            ) onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl)
         }
     }
 
@@ -145,7 +163,9 @@ fun GamesScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (state.isGamesServiceReady) {
+                        text = if (!state.isOnline) {
+                            "当前离线，正在显示上次同步的目录"
+                        } else if (state.isGamesServiceReady) {
                             "选一款喜欢的小游戏，随时默契开局"
                         } else {
                             "连接陪伴小屋后，随时开启实时默契对局"
@@ -160,11 +180,26 @@ fun GamesScreen(
         }
 
         // 2. Flagship Total Scoreboard Overview Banner
+        state.pendingLaunch?.let { launch ->
+            item(key = "prepared_room") {
+                GlassCard {
+                    Text("${launch.title} 已准备好", color = colors.textPrimary)
+                    Row {
+                        TextButton(onClick = {
+                            if (viewModel.claimPendingLaunch(launch)) {
+                                onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl)
+                            }
+                        }) { Text("进入") }
+                        TextButton(onClick = viewModel::consumePendingLaunch) { Text("取消") }
+                    }
+                }
+            }
+        }
         item(key = "games_total_scoreboard") {
             TotalScoreboardCard(
                 roleName = state.roleName,
                 avatarUrl = state.avatarUrl,
-                isServiceReady = state.isGamesServiceReady,
+                isServiceReady = state.isOnline && state.isGamesServiceReady,
                 userWins = state.totalUserWins,
                 draws = state.totalDraws,
                 companionWins = state.totalCompanionWins,

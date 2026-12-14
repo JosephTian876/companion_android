@@ -531,6 +531,7 @@ class V121HardwareFixesTest {
         // 6. Automatic match result deduplicates strictly per roomId (ZERO double-counting!)
         assertEquals("win", vm.recordAutomaticMatchResult("room_abc", "gomoku", "五子棋", "user"))
         assertNull("Duplicate event for same roomId MUST be ignored", vm.recordAutomaticMatchResult("room_abc", "gomoku", "五子棋", "你赢了"))
+        assertNull(vm.recordAutomaticMatchResult("room_abc", "gomoku", "五子棋", "user"))
         assertEquals(1, togetherRepo.recordedOutcomes.size)
 
         // 7. Rematch produces new roomId and allows fresh recording
