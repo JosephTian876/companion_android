@@ -179,7 +179,7 @@ class LocationShareService : LifecycleService() {
                 if (initiallyAnchored) LocationPowerMode.LOW_POWER_GEOFENCE else LocationPowerMode.BALANCED_MOTION,
             )
             // Strictly opt-in hardware step batching: NEVER start when health/steps toggle is OFF!
-            if (initialSettings.allowsHardwareStepTracking) {
+            if (initialSettings.allowsHardwareStepTracking && initialSettings.healthBackgroundEnabled) {
                 hardwareStepCounterEngine.startContinuousBatchTracking()
             } else {
                 hardwareStepCounterEngine.stopContinuousBatchTracking()
@@ -302,7 +302,7 @@ class LocationShareService : LifecycleService() {
                 }
 
                 if (nowMs - lastHealthSyncAtMs >= HEALTH_PIGGYBACK_INTERVAL_MS) {
-                    if (settings?.healthConnectEnabled == true) {
+                    if (settings?.healthConnectEnabled == true && settings.healthBackgroundEnabled) {
                         if (settings.allowsHardwareStepTracking) {
                             hardwareStepCounterEngine.startContinuousBatchTracking()
                         } else {

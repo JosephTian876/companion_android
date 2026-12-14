@@ -182,7 +182,7 @@ internal fun SettingsLifeHealthSectionCard(
 
                 SimpleToggleRow(
                     title = "今日步数",
-                    subtitle = "自动融合本机计步传感器与系统健康总步数",
+                    subtitle = "本机计步从本次授权开始统计。另授予健康连接权限后，可读取系统全天总步数",
                     checked = state.settings.healthStepsEnabled,
                     onCheckedChange = onSetHealthStepsEnabled,
                     modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_HEALTH_STEPS, focusCoordinator),

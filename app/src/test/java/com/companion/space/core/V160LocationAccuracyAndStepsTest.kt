@@ -893,6 +893,21 @@ class V160LocationAccuracyAndStepsTest {
         assertEquals("800 steps walked after 02:00 reboot must be preserved", 800, afterPostMidnightReboot.todaySteps)
         assertEquals(0f, afterPostMidnightReboot.baselineRawCounter, 0.01f)
 
+        val reauthorized = StepCounterReducer.reduce(
+            previous = StepCounterLedgerState(), rawCounterValue = 450f, todayDateIso = day2,
+            currentBootCount = 14, nowMs = day2StartMs + 3_600_000L,
+            bootTimeMs = day2StartMs + 60000L, startOfTodayMs = day2StartMs,
+        )
+        assertEquals(0, reauthorized.todaySteps)
+        assertEquals(450f, reauthorized.baselineRawCounter, 0.01f)
+        val rebootBeforeMidnight = StepCounterReducer.reduce(
+            previous = yesterdayNight, rawCounterValue = 800f, todayDateIso = day2, currentBootCount = 14,
+            nowMs = day2StartMs + 3_600_000L, bootTimeMs = day2StartMs - 1_000L,
+            startOfTodayMs = day2StartMs,
+        )
+        assertEquals(0, rebootBeforeMidnight.todaySteps)
+        assertTrue(rebootBeforeMidnight.estimated)
+
         // (c) Stationary OEM 1500ms timeout -> preserves today's count without resetting!
         val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {

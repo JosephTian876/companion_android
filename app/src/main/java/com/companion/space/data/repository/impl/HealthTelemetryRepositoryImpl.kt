@@ -79,12 +79,13 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
                     if (settings.healthConnectEnabled) {
                         healthStateStore.saveTodaySummary(visible)
                     } else healthStateStore.clearSummary()
-                    if (settings.allowsHardwareStepTracking && hardwareStepCounterEngine.canTrackHardwareSteps()) {
+                    if (settings.allowsHardwareStepTracking && settings.healthBackgroundEnabled && hardwareStepCounterEngine.canTrackHardwareSteps()) {
                         hardwareStepCounterEngine.scheduleNextMidnightRollover()
                     } else {
                         hardwareStepCounterEngine.stopContinuousBatchTracking()
                         hardwareStepCounterEngine.cancelMidnightRollover()
                         if (!settings.allowsHardwareStepTracking) {
+                            hardwareStepCounterEngine.forgetStepSession()
                             runCatching { WidgetStateStore.clearHealth(context) }
                         }
                     }
@@ -150,7 +151,7 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
         }
         if (!authorized()) return@withLock changed
         val shouldReadHwSteps = canTrackHwSteps && settings.allowsHardwareStepTracking
-        if (shouldReadHwSteps) {
+        if (shouldReadHwSteps && settings.healthBackgroundEnabled) {
             hardwareStepCounterEngine.scheduleNextMidnightRollover()
         } else {
             hardwareStepCounterEngine.stopContinuousBatchTracking()
@@ -162,7 +163,8 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
             null
         }
         if (!authorized()) return@withLock changed
-        val hwSteps = (hwResult as? HardwareStepReadResult.Ready)?.todaySteps
+        val hw = hwResult as? HardwareStepReadResult.Ready
+        val hwSteps = hw?.todaySteps?.takeIf { hw.updatedAtMs > 0L }
 
         val stepsPerm = HealthPermission.getReadPermission(StepsRecord::class)
         val fused = HealthFusionEngine.fuse(
@@ -191,7 +193,7 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
         )
 
         val freshSteps = if (settings.allowsHardwareStepTracking) HealthFusionEngine.maxOfNotNull(
-            hcRead.todaySteps, hwSteps,
+            hcRead.todaySteps, hwSteps?.takeIf { hw?.fresh == true && !hw.estimated },
         ) else null
         val fresh = fused.copy(
             pairingId = settings.pairingId,
@@ -200,10 +202,11 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
             restingHeartRateBpm = hcRead.restingHeartRateBpm,
         ).visibleFor(settings)
         val current = fused.copy(pairingId = settings.pairingId).visibleFor(settings)
+        val estimated = hw?.estimated == true && current.todaySteps == hwSteps
         val hasFresh = fresh.todaySteps != null || hcRead.measurements.isNotEmpty() || hcRead.workouts.isNotEmpty()
         val local = current.copy(
             syncedAtMs = if (hasFresh) System.currentTimeMillis() else previousToday?.syncedAtMs ?: 0L,
-            statusDetail = if (hasFresh) "已读取本机摘要，小屋尚未确认" else
+            statusDetail = if (estimated) "跨日计步为本机估算，未作为精确步数上传" else if (hasFresh) "已读取本机摘要，小屋尚未确认" else
                 if (current.syncState == HealthSyncState.READY) "暂无新数据，显示本机上次摘要" else current.statusDetail,
         )
         _healthSummary.value = local
@@ -283,7 +286,7 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
         }
         val confirmed = local.copy(
             confirmedAtMs = if (persisted || temporary) System.currentTimeMillis() else 0L,
-            statusDetail = detail,
+            statusDetail = if (estimated) "$detail · 步数为本机估算" else detail,
         )
         _healthSummary.value = confirmed
         healthStateStore.saveTodaySummary(confirmed)

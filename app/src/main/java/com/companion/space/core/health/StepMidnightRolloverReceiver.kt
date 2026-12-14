@@ -35,7 +35,7 @@ class StepMidnightRolloverReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 val settings = privacySettingsStore.currentSettings()
-                if (!settings.allowsHardwareStepTracking) {
+                if (!settings.allowsHardwareStepTracking || !settings.healthBackgroundEnabled) {
                     hardwareStepCounterEngine.stopContinuousBatchTracking()
                     hardwareStepCounterEngine.cancelMidnightRollover()
                     return@launch

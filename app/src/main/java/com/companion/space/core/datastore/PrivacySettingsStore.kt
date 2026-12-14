@@ -82,8 +82,12 @@ class PrivacySettingsStore(
             val grantChanged = current.effectiveLocationShareMode != normalized.effectiveLocationShareMode ||
                 current.locationPausedUntilEpochMs != normalized.locationPausedUntilEpochMs ||
                 current.pairingId != normalized.pairingId
-            val updated = if (grantChanged) normalized.copy(locationGrantId = java.util.UUID.randomUUID().toString())
-                else normalized
+            val stepsChanged = current.allowsHardwareStepTracking != normalized.allowsHardwareStepTracking ||
+                current.pairingId != normalized.pairingId
+            val updated = normalized.copy(
+                locationGrantId = if (grantChanged) java.util.UUID.randomUUID().toString() else normalized.locationGrantId,
+                stepGrantId = if (stepsChanged) java.util.UUID.randomUUID().toString() else normalized.stepGrantId,
+            )
             if (updated.pairingId != current.pairingId && current.activeTripPlanJson.isNotBlank() &&
                 updated.activeTripPlanJson.isBlank()
             ) {
@@ -177,6 +181,7 @@ class PrivacySettingsStore(
     ) {
         prefs[KEY_HEALTH_CONNECT_ENABLED] = updated.healthConnectEnabled
         prefs[KEY_HEALTH_STEPS_ENABLED] = updated.healthStepsEnabled
+        prefs[KEY_STEP_GRANT] = updated.stepGrantId
         prefs[KEY_HEALTH_SLEEP_ENABLED] = updated.healthSleepEnabled
         prefs[KEY_HEALTH_HEART_RATE_ENABLED] = updated.healthHeartRateEnabled
         prefs[KEY_HEALTH_BLOOD_PRESSURE_ENABLED] = updated.healthBloodPressureEnabled
@@ -329,6 +334,7 @@ class PrivacySettingsStore(
             // Mandatory opt-in switches — ALL strictly default to false!
             healthConnectEnabled = prefs[KEY_HEALTH_CONNECT_ENABLED] ?: false,
             healthStepsEnabled = prefs[KEY_HEALTH_STEPS_ENABLED] ?: false,
+            stepGrantId = prefs[KEY_STEP_GRANT].orEmpty(),
             healthSleepEnabled = prefs[KEY_HEALTH_SLEEP_ENABLED] ?: false,
             healthHeartRateEnabled = prefs[KEY_HEALTH_HEART_RATE_ENABLED] ?: false,
             healthBloodPressureEnabled = prefs[KEY_HEALTH_BLOOD_PRESSURE_ENABLED] ?: false,
@@ -416,6 +422,7 @@ class PrivacySettingsStore(
 
     companion object {
         private val KEY_HEALTH_CONNECT_ENABLED = booleanPreferencesKey("health_connect_enabled")
+        private val KEY_STEP_GRANT = stringPreferencesKey("step_grant")
         private val KEY_HEALTH_STEPS_ENABLED = booleanPreferencesKey("health_steps_enabled")
         private val KEY_HEALTH_SLEEP_ENABLED = booleanPreferencesKey("health_sleep_enabled")
         private val KEY_HEALTH_HEART_RATE_ENABLED = booleanPreferencesKey("health_heart_rate_enabled")

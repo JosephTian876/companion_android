@@ -56,7 +56,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 val settings = privacySettingsStore.currentSettings()
-                val hwStepsAllowed = settings.allowsHardwareStepTracking &&
+                val hwStepsAllowed = settings.allowsHardwareStepTracking && settings.healthBackgroundEnabled &&
                     hardwareStepCounterEngine.canTrackHardwareSteps()
                 if (hwStepsAllowed) {
                     hardwareStepCounterEngine.scheduleNextMidnightRollover()
@@ -64,7 +64,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                     hardwareStepCounterEngine.stopContinuousBatchTracking()
                     hardwareStepCounterEngine.cancelMidnightRollover()
                 }
-                if (settings.healthConnectEnabled) {
+                if (settings.healthConnectEnabled && settings.healthBackgroundEnabled) {
                     HealthTelemetryWorker.schedulePeriodicSync(context)
                 } else {
                     HealthTelemetryWorker.cancelPeriodicSync(context)

@@ -232,6 +232,7 @@ data class PrivacySettings(
     // Mandatory opt-in switches (ALL DEFAULT OFF = false!)
     val healthConnectEnabled: Boolean = false,
     val healthStepsEnabled: Boolean = false,
+    val stepGrantId: String = "",
     val healthSleepEnabled: Boolean = false,
     val healthHeartRateEnabled: Boolean = false,
     val healthBloodPressureEnabled: Boolean = false,

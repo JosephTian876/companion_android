@@ -8,12 +8,13 @@ import com.companion.space.core.model.StepsSource
 internal data class HealthAccess(
     val pairing: String,
     val enabled: Boolean,
+    val stepGrant: String,
     val permissions: Set<String>,
     val workoutDetails: Boolean,
 )
 
 internal fun PrivacySettings.healthAccess() = HealthAccess(
-    pairingId, healthConnectEnabled, selectedHealthPermissions(), healthExerciseEnabled && healthWorkoutDetailsEnabled,
+    pairingId, healthConnectEnabled, stepGrantId, selectedHealthPermissions(), healthExerciseEnabled && healthWorkoutDetailsEnabled,
 )
 
 /** Project the same local display at cold start and immediately after an opt-out. */
