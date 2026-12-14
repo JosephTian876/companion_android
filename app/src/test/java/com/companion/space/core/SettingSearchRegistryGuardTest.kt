@@ -203,6 +203,15 @@ class SettingSearchRegistryGuardTest {
             }
         }
 
+        // A settings search must not dial or fetch a room, even without a prior pairing.
+        val interactionSettings = listOf(
+            "call_talk_mode", "call_tts_language", "watch_auto_duck_audio", "read_typography_sheet",
+            "read_paper_theme", "read_eye_care_filter", "read_auto_scroll", "read_volume_page_turn",
+        )
+        for (id in interactionSettings) {
+            val destination = SettingSearchRegistry.entries.single { it.id == id }.destination
+            assertTrue(id, destination is SearchDestination.SettingsAnchor)
+        }
         // 2. Verify all map-only entries, including direct tile consent
         val mapOnlyIds = SettingSearchRegistry.entries
             .filter { it.mapVisibility == MapVisibilityPolicy.REQUIRES_MAP_ENABLED }

@@ -117,6 +117,7 @@ fun CompanionNavHost(
     val effectiveMapEnabled = effectiveMapEnabledOverride ?: gateMapEnabled
     val effectiveGamesEnabled = effectiveGamesEnabledOverride ?: gateGamesEnabled
 
+    var historyItem by remember { mutableStateOf<com.companion.space.core.model.MomentHistoryRecord?>(null) }
     var showMomentSnapSheet by remember { mutableStateOf(false) }
     var showGlobalSearchOverlay by remember { mutableStateOf(false) }
     var avatarZoomPayload by remember { mutableStateOf<AvatarZoomPayload?>(null) }
@@ -335,6 +336,7 @@ fun CompanionNavHost(
                 }
             }
 
+            is SearchDestination.OfflineMoment -> historyItem = destination.record
             is SearchDestination.OfflineNote -> {
                 navigateSingleTop(AppDestination.noteEditor(destination.noteId))
             }
@@ -343,6 +345,28 @@ fun CompanionNavHost(
                 navigateSingleTop(AppDestination.read(destination.bookId))
             }
         }
+    }
+
+    historyItem?.let { moment ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { historyItem = null },
+            title = { androidx.compose.material3.Text("此刻回忆") },
+            text = {
+                androidx.compose.material3.Text(
+                    listOf(
+                        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(moment.createdAtMs)),
+                        moment.locationLabel,
+                        moment.caption.ifBlank { "已记录" },
+                        if (moment.pinnedToMap) "已保存到地图" else "",
+                    ).filter(String::isNotBlank).joinToString("\n"),
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { historyItem = null }) {
+                    androidx.compose.material3.Text("关闭")
+                }
+            },
+        )
     }
 
     val showBottomIsland = AppDestination.isMainTabRoute(currentRoute)

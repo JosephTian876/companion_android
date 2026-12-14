@@ -214,12 +214,12 @@ class CompanionSearchEngineTest {
         assertEquals(OfflineRecordKind.SAVED_PLACE, placeHits.first().document.payload.kind)
         assertEquals(SearchDestination.HomeSignal(HomeQuickSignal.SAVED_PLACES), placeHits.first().document.payload.destination)
 
-        // 5. Moment History hit (adaptive MOMENTS_TAB in pure mode, NOTEBOOK in full map mode)
+        // Open the exact local result even if it has fallen off the recent wall.
         val momentHits = repo.searchNow("薄荷嫩芽")
         assertEquals(OfflineRecordKind.MOMENT_HISTORY, momentHits.first().document.payload.kind)
-        val momentDest = momentHits.first().document.payload.destination as SearchDestination.AppRoute
-        assertEquals(AppDestination.MOMENTS_TAB, momentDest.routeResolver(false))
-        assertEquals(AppDestination.NOTEBOOK, momentDest.routeResolver(true))
+        val momentDest = momentHits.first().document.payload.destination as SearchDestination.OfflineMoment
+        assertEquals(99L, momentDest.record.id)
+        assertEquals("窗台上的薄荷抽出嫩芽啦", momentDest.record.caption)
     }
 
     @Test

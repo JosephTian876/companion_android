@@ -233,18 +233,19 @@ fun SettingsSearchOverlay(
         onBack = ::dismissCleanly,
     )
 
-    LaunchedEffect(visible, effectiveMapEnabled, effectiveGamesEnabled) {
+    val catalog by viewModel.availableGames.collectAsStateWithLifecycle()
+    LaunchedEffect(visible) {
         if (visible) {
-            viewModel.onOverlayOpened(
-                effectiveMapEnabledOverride = effectiveMapEnabled,
-                effectiveGamesEnabledOverride = effectiveGamesEnabled,
-            )
-            delay(80L)
+            viewModel.onOverlayOpened(effectiveMapEnabled, effectiveGamesEnabled)
+            androidx.compose.runtime.withFrameNanos { }
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
         } else {
-            keyboardController?.hide()
+            viewModel.onOverlayClosed()
         }
+    }
+    LaunchedEffect(visible, effectiveMapEnabled, effectiveGamesEnabled, catalog) {
+        if (visible) viewModel.updateAvailability(effectiveMapEnabled, effectiveGamesEnabled)
     }
 
     AnimatedVisibility(
@@ -527,7 +528,7 @@ fun SettingsSearchOverlay(
     }
 
     // Tier 2 Permission Prompts inside the overlay so inline toggles always stay genuinely effective
-    when (state.pendingPermissionPrompt) {
+    when (state.pendingPermissionPrompt.takeIf { visible }) {
         Tier2PermissionPrompt.NOTIFICATION_ACCESS -> {
             NotificationAccessOnboardingSheet(
                 enabled = state.settings.lifeSignalsEnabled || state.settings.nowPlayingEnabled,

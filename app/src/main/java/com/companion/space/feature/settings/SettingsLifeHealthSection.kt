@@ -91,6 +91,7 @@ internal fun SettingsLifeHealthSectionCard(
     expandPack3BSignal: Int,
     expandSensitivePackSignal: Int,
     openCustomAppPickerSignal: Int,
+    onConsumeAppPicker: () -> Unit,
     onSetForegroundActivityEnabled: (Boolean) -> Unit,
     onSetActivityPrivacyMode: (Boolean) -> Unit,
     onSetScreenHeartbeatEnabled: (Boolean) -> Unit,
@@ -424,6 +425,7 @@ internal fun SettingsLifeHealthSectionCard(
             expandPack3BSignal = expandPack3BSignal,
             expandSensitivePackSignal = expandSensitivePackSignal,
             openCustomAppPickerSignal = openCustomAppPickerSignal,
+            onConsumeAppPicker = onConsumeAppPicker,
         )
 
         HorizontalDivider(

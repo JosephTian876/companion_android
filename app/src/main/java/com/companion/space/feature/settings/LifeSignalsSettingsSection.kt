@@ -116,6 +116,7 @@ fun LifeSignalsSettingsSection(
     expandPack3BSignal: Int = 0,
     expandSensitivePackSignal: Int = 0,
     openCustomAppPickerSignal: Int = 0,
+    onConsumeAppPicker: () -> Unit = {},
 ) {
     val colors = BotanicalTheme.colors
     var expandPack3B by remember { mutableStateOf(false) }
@@ -129,7 +130,10 @@ fun LifeSignalsSettingsSection(
         if (expandSensitivePackSignal > 0) expandSensitivePack = true
     }
     LaunchedEffect(openCustomAppPickerSignal) {
-        if (openCustomAppPickerSignal > 0) showCustomAppPicker = true
+        if (openCustomAppPickerSignal > 0) {
+            showCustomAppPicker = true
+            onConsumeAppPicker()
+        }
     }
 
     // 1. Life Signals Master Switch (plain, warm partner language; unified 3-tier travel cadence lives in SettingsScreen!)

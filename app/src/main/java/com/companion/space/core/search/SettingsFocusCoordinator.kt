@@ -136,9 +136,10 @@ class SettingsFocusCoordinator {
         highlightedAnchor = null
         withFrameNanos { }
         highlightedAnchor = resolvedAnchor
-        delay(1_260L)
-        if (highlightedAnchor == resolvedAnchor) {
-            highlightedAnchor = null
+        try {
+            delay(1_260L)
+        } finally {
+            if (highlightedAnchor == resolvedAnchor) highlightedAnchor = null
         }
     }
 }

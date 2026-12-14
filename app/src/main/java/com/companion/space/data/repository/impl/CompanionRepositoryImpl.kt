@@ -271,7 +271,9 @@ class CompanionRepositoryImpl @Inject constructor(
 
     override suspend fun updateRoleAlias(alias: String): GatewayResult<String> {
         val clean = alias.trim()
-        if (clean.isEmpty()) return GatewayResult.Error("称呼不能为空")
+        if (clean.codePointCount(0, clean.length) > 12 || clean.any { it.isISOControl() }) {
+            return GatewayResult.Error("称呼最多 12 个字符，请勿换行")
+        }
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接网关")
 
@@ -279,8 +281,7 @@ class CompanionRepositoryImpl @Inject constructor(
             apiClient.updatePersona(activeBase, token, clean)
         }
         if (res is GatewayResult.Success) {
-            privacySettingsStore.update { it.copy(customRoleAlias = res.data) }
-            val updated = _presence.value.copy(roleName = res.data)
+            val updated = _presence.value.copy(roleName = res.data.ifBlank { "伙伴" })
             _presence.value = updated
             WidgetStateStore.updateFromPresence(context, updated)
         }

@@ -33,6 +33,10 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +73,7 @@ internal fun SettingsAppearanceSectionCard(
     onSetDynamicAvatarThemeEnabled: (Boolean) -> Unit,
     onSetAccentPalette: (AccentPalettePreset) -> Unit,
     onSetFrostedDepth: (Float) -> Unit,
+    interactionPreferences: @Composable () -> Unit,
     onSelectCropTarget: (LocalMediaCropTarget) -> Unit,
     onOpenAppIconSheet: () -> Unit,
     onPinCompanionAvatar: (displayName: String, preferredAvatarUrl: String) -> Unit,
@@ -269,6 +274,7 @@ internal fun SettingsAppearanceSectionCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        var depth by remember(state.settings.frostedDepth) { mutableFloatStateOf(state.settings.frostedDepth) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -286,18 +292,19 @@ internal fun SettingsAppearanceSectionCard(
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = if (state.settings.frostedDepth <= 0.01f) {
+                    text = if (depth <= 0.01f) {
                         "默认纯白纸感"
                     } else {
-                        "${(state.settings.frostedDepth * 100).toInt()}%"
+                        "${(depth * 100).toInt()}%"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.accentPrimary,
                 )
             }
             Slider(
-                value = state.settings.frostedDepth,
-                onValueChange = onSetFrostedDepth,
+                value = depth,
+                onValueChange = { depth = it },
+                onValueChangeFinished = { onSetFrostedDepth(depth) },
                 valueRange = 0f..1f,
             )
         }
@@ -569,5 +576,6 @@ internal fun SettingsAppearanceSectionCard(
             onCheckedChange = onSetLiveUpdatesEnabled,
             modifier = Modifier.settingAnchor(SettingAnchorKey.APP_LIVE_UPDATES, focusCoordinator),
         )
+        interactionPreferences()
     }
 }

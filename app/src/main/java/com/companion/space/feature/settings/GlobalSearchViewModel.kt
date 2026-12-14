@@ -141,7 +141,24 @@ class GlobalSearchViewModel private constructor(
     )
 
     private val local = MutableStateFlow(GlobalSearchLocalState())
-    private var cachedRecordsEngine: CompanionSearchEngine<OfflineRecordSearchItem>? = null
+    @Volatile private var cachedRecordsEngine: CompanionSearchEngine<OfflineRecordSearchItem>? = null
+    private var recordsJob: kotlinx.coroutines.Job? = null
+    private var queryJob: kotlinx.coroutines.Job? = null
+    private var overlayId = 0L
+    val availableGames = companionRepository.availableGameCatalog
+
+    fun onOverlayClosed() {
+        overlayId++
+        queryJob?.cancel()
+        recordsJob?.cancel()
+        cachedRecordsEngine = null
+        local.update { GlobalSearchLocalState(recentQueries = it.recentQueries) }
+    }
+
+    fun updateAvailability(map: Boolean, games: Boolean) {
+        local.update { it.copy(effectiveMapEnabledOverride = map, effectiveGamesEnabledOverride = games) }
+        recomputeResults()
+    }
 
     val uiState: StateFlow<GlobalSearchUiState> = combine(
         privacySettingsRepository.settings,
@@ -189,12 +206,16 @@ class GlobalSearchViewModel private constructor(
             )
         }
         refreshPermissions()
-        viewModelScope.launch {
+        recordsJob?.cancel()
+        val owner = ++overlayId
+        cachedRecordsEngine = null
+        recordsJob = viewModelScope.launch {
             val snapshot = runCatching { offlineRecordsSearchRepository.loadSnapshot() }
                 .getOrDefault(OfflineRecordsSnapshot())
             val engine = withContext(computeDispatcher) {
                 offlineRecordsSearchRepository.buildEngine(snapshot)
             }
+            if (owner != overlayId) return@launch
             cachedRecordsEngine = engine
             local.update {
                 it.copy(
@@ -272,6 +293,7 @@ class GlobalSearchViewModel private constructor(
     }
 
     fun clearQuery() {
+        queryJob?.cancel()
         local.update {
             it.copy(
                 query = "",
@@ -321,10 +343,12 @@ class GlobalSearchViewModel private constructor(
      *   required OS permission when turning ON without granted permission
      */
     fun onToggleInline(binding: InlineToggleBinding, enabled: Boolean) {
+        val owner = overlayId
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         viewModelScope.launch {
             val perms = runCatching { systemPermissionChecker.checkAll() }
                 .getOrDefault(local.value.permissions)
+            if (owner != overlayId) return@launch
             local.update { it.copy(permissions = perms) }
 
             when (binding) {
@@ -397,7 +421,7 @@ class GlobalSearchViewModel private constructor(
                     if (enabled && !perms.hasNotificationListenerPermission) {
                         local.update {
                             it.copy(
-                                pendingPermissionPrompt = Tier2PermissionPrompt.NOTIFICATION_ACCESS,
+                                pendingPermissionPrompt = Tier2PermissionPrompt.NOTIFICATION_ACCESS.takeIf { owner == overlayId },
                                 inlineFeedback = "已开启听歌感知，按三步开启通知使用权即可生效",
                             )
                         }
@@ -409,12 +433,11 @@ class GlobalSearchViewModel private constructor(
                 InlineToggleBinding.LIFE_SIGNALS_MASTER -> {
                     privacySettingsRepository.update { it.copy(lifeSignalsEnabled = enabled) }
                     if (!enabled) {
-                        lifeSignalPipeline?.clearAllState()
                         showInlineFeedback("已关闭生活小动态感知")
                     } else if (!perms.hasNotificationListenerPermission) {
                         local.update {
                             it.copy(
-                                pendingPermissionPrompt = Tier2PermissionPrompt.NOTIFICATION_ACCESS,
+                                pendingPermissionPrompt = Tier2PermissionPrompt.NOTIFICATION_ACCESS.takeIf { owner == overlayId },
                                 inlineFeedback = "已开启生活小动态，请先完成通知使用权引导",
                             )
                         }
@@ -438,7 +461,7 @@ class GlobalSearchViewModel private constructor(
                     if (enabled && !perms.hasUsageAccessPermission) {
                         local.update {
                             it.copy(
-                                pendingPermissionPrompt = Tier2PermissionPrompt.USAGE_ACCESS,
+                                pendingPermissionPrompt = Tier2PermissionPrompt.USAGE_ACCESS.takeIf { owner == overlayId },
                                 inlineFeedback = "已开启「当前在忙什么」，需要授予应用使用情况权限",
                             )
                         }
@@ -499,7 +522,12 @@ class GlobalSearchViewModel private constructor(
     }
 
     private fun recomputeResults() {
+        queryJob?.cancel()
         val cur = local.value
+        queryJob = viewModelScope.launch(computeDispatcher) { search(cur) }
+    }
+
+    private suspend fun search(cur: GlobalSearchLocalState) {
         val q = cur.query
         if (q.isBlank()) {
             local.update {
@@ -523,7 +551,7 @@ class GlobalSearchViewModel private constructor(
             rawQuery = q,
             effectiveMapEnabled = effectiveMap,
             bucket = SearchResultBucket.ALL,
-            limit = 40,
+            limit = Int.MAX_VALUE,
             effectiveGamesEnabled = effectiveGames,
             dynamicGames = liveCatalog,
         )
@@ -539,13 +567,15 @@ class GlobalSearchViewModel private constructor(
             SearchResultBucket.MY_RECORDS -> emptyList()
         }
 
-        val allRecords = cachedRecordsEngine?.search(rawQuery = q, limit = 15).orEmpty()
+        val allRecords = cachedRecordsEngine?.search(rawQuery = q, limit = Int.MAX_VALUE).orEmpty()
         val filteredRecords = when (cur.selectedBucket) {
             SearchResultBucket.ALL, SearchResultBucket.MY_RECORDS -> allRecords
             SearchResultBucket.SETTINGS, SearchResultBucket.FEATURES_AND_GAMES -> emptyList()
         }
 
+        if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != true) return
         local.update {
+            if (it.query != q || it.selectedBucket != cur.selectedBucket) return@update it
             it.copy(
                 staticHits = filteredStatic,
                 recordHits = filteredRecords,

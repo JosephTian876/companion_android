@@ -54,6 +54,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import javax.inject.Inject
 
@@ -380,21 +382,30 @@ class SettingsViewModel private constructor(
         }
     }
 
+    private val aliasWrites = Mutex()
+    private var aliasEdit = 0L
+
     fun saveRoleAlias(alias: String) {
         val clean = alias.trim()
+        if (clean.codePointCount(0, clean.length) > 12 || clean.any { it.isISOControl() }) {
+            return showStatusHint("称呼最多 12 个字符，请勿换行")
+        }
+        val pairing = authRepository.authState.value.pairingId
+        val edit = ++aliasEdit
         viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(customRoleAlias = clean) }
-            when (val res = companionRepository.updateRoleAlias(clean)) {
-                is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                    local.update { it.copy(statusMessage = "已更新伙伴称呼为「${res.data.ifBlank { clean.ifBlank { "默认称呼" } }}」") }
+            aliasWrites.withLock {
+                if (aliasEdit != edit || authRepository.authState.value.pairingId != pairing) return@withLock
+                val result = companionRepository.updateRoleAlias(clean)
+                if (aliasEdit != edit || authRepository.authState.value.pairingId != pairing) return@withLock
+                privacySettingsRepository.update {
+                    if (it.pairingId == pairing) it.copy(customRoleAlias = clean) else it
                 }
-
-                is GatewayResult.Error -> {
-                    local.update {
-                        it.copy(statusMessage = "已保存在本机（电脑端小屋同步稍后重试：${res.message}）")
-                    }
+                val message = when (result) {
+                    is GatewayResult.Success -> if (clean.isBlank()) "已恢复默认称呼" else "已更新伙伴称呼为「$clean」"
+                    is GatewayResult.Error -> "已更新本机称呼，小屋尚未确认，请检查版本和连接"
                 }
+                hapticEngine.perform(HapticEmotion.TAB_TICK)
+                showStatusHint(message)
             }
         }
     }
@@ -934,6 +945,10 @@ class SettingsViewModel private constructor(
                 )
             }
         }
+    }
+
+    internal fun updateInteractionPreference(change: (PrivacySettings) -> PrivacySettings) {
+        viewModelScope.launch { privacySettingsRepository.update(change) }
     }
 
     fun setFrostedDepth(depth: Float) {

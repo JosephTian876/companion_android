@@ -435,7 +435,10 @@ class GatewayApiClient(
         alias: String,
     ): GatewayResult<String> {
         val cleanAlias = alias.trim()
-        val payload = buildJsonObject { put("bot_name", cleanAlias) }.toString()
+        val payload = buildJsonObject {
+            put("bot_name", cleanAlias)
+            if (cleanAlias.isEmpty()) put("reset_alias", true)
+        }.toString()
         val raw = executeJson(
             baseUrl = baseUrl,
             path = "/persona",

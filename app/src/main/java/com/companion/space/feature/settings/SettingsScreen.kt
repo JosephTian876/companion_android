@@ -116,7 +116,7 @@ fun SettingsScreen(
     val listState = rememberLazyListState()
 
     var expandedCategory by remember { mutableStateOf<SettingsHubCategory?>(null) }
-    var aliasInput by remember(state.settings.customRoleAlias) {
+    var aliasInput by remember(state.settings.pairingId) {
         mutableStateOf(state.settings.customRoleAlias)
     }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
@@ -164,7 +164,6 @@ fun SettingsScreen(
     LaunchedEffect(pendingFocus?.requestId) {
         val req = pendingFocus ?: return@LaunchedEffect
         val anchor = req.anchor
-        focusCoordinator.consumePendingRequest(req.requestId)
 
         val targetCategory = anchor.category
         if (targetCategory != null) {
@@ -200,13 +199,13 @@ fun SettingsScreen(
                 viewModel.showStatusHint("请先开启高亮的上方总开关，展开后即可调整该细项设置")
             },
         )
+        focusCoordinator.consumePendingRequest(req.requestId)
     }
 
     // Direct sheet launch requests triggered from global search
     val pendingSheet = focusCoordinator?.pendingDirectSheet
     LaunchedEffect(pendingSheet?.requestId) {
         val req = pendingSheet ?: return@LaunchedEffect
-        focusCoordinator.consumePendingDirectSheet(req.requestId)
         when (req.sheet) {
             SettingsDirectSheet.DIAGNOSTICS -> {
                 if (req.fallbackAnchor == SettingAnchorKey.PRIV_FULL_DIAGNOSTICS) {
@@ -247,6 +246,7 @@ fun SettingsScreen(
                 showQsTilesGuideDialog = true
             }
         }
+        focusCoordinator.consumePendingDirectSheet(req.requestId)
     }
 
     // Re-check all real Android OS permissions every time user returns from System Settings!
@@ -457,6 +457,9 @@ fun SettingsScreen(
                 onSetDynamicAvatarThemeEnabled = viewModel::setDynamicAvatarThemeEnabled,
                 onSetAccentPalette = viewModel::setAccentPalette,
                 onSetFrostedDepth = viewModel::setFrostedDepth,
+                interactionPreferences = {
+                    InteractionPreferences(state.settings, focusCoordinator, viewModel::updateInteractionPreference)
+                },
                 onSelectCropTarget = { activeCropTarget = it },
                 onOpenAppIconSheet = { showAppIconSheet = true },
                 onPinCompanionAvatar = { displayName, preferredAvatarUrl ->
@@ -550,6 +553,7 @@ fun SettingsScreen(
                 expandPack3BSignal = expandPack3BSignal,
                 expandSensitivePackSignal = expandSensitivePackSignal,
                 openCustomAppPickerSignal = openCustomAppPickerSignal,
+                onConsumeAppPicker = { openCustomAppPickerSignal = 0 },
                 onSetForegroundActivityEnabled = viewModel::setForegroundActivityEnabled,
                 onSetActivityPrivacyMode = viewModel::setActivityPrivacyMode,
                 onSetScreenHeartbeatEnabled = viewModel::setScreenHeartbeatEnabled,
