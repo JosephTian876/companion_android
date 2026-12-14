@@ -36,6 +36,8 @@ import com.companion.space.core.security.VaultCryptoBackend
 import com.companion.space.core.security.VaultStorageBackend
 import com.companion.space.core.security.VaultTokens
 import com.companion.space.data.repository.impl.AuthRepositoryImpl
+import com.companion.space.feature.settings.CapsuleAction
+import com.companion.space.feature.settings.TimeCapsuleTasks
 import com.companion.space.feature.games.GameCatalogMetadataResolver
 import com.companion.space.feature.games.GameCategory
 import com.companion.space.feature.games.GamesViewModel
@@ -60,10 +62,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -1042,6 +1046,74 @@ class V100Beta3FlagshipSuiteTest {
             dstDb.close()
             srcDir.deleteRecursively()
             dstDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun capsulePickerConsumesOneSecretAndReportsTheOperationThatIsActuallyRunning() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(ctx, CompanionDatabase::class.java).allowMainThreadQueries().build()
+        val root = Files.createTempDirectory("capsule-flow-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val waitAtOpen = java.util.concurrent.CountDownLatch(1)
+        try {
+            val service = TimeCapsuleBackupManager(db, root)
+            val pass = "synthetic-local"
+            val uri = android.net.Uri.parse("content://synthetic/backup")
+            val opens = java.util.concurrent.atomic.AtomicInteger()
+            val encoded = ByteArrayOutputStream()
+            service.exportToStream(encoded, pass, 10_000).getOrThrow()
+            fun tasks() = TimeCapsuleTasks(
+                scope = scope,
+                manager = service,
+                openTarget = {
+                    opens.incrementAndGet()
+                    check(waitAtOpen.await(6, java.util.concurrent.TimeUnit.SECONDS))
+                    object : ByteArrayOutputStream() {
+                        override fun close() = throw java.io.IOException("synthetic close failure")
+                    }
+                },
+                openSource = { ByteArrayInputStream(encoded.toByteArray()) },
+                feedback = {},
+            )
+            val fresh = tasks()
+            fresh.targetPicked(uri)
+            assertTrue(fresh.state.value.message.orEmpty().contains("未写入"))
+            assertEquals(0, opens.get())
+            val owner = tasks()
+            assertTrue(owner.chooseTarget(pass))
+            owner.targetPicked(null)
+            assertTrue(owner.state.value.message.orEmpty().contains("取消"))
+            assertTrue(owner.chooseTarget(pass))
+            owner.targetPicked(null, unavailable = true)
+            assertTrue(owner.state.value.message.orEmpty().contains("无法打开"))
+            assertTrue(owner.chooseTarget(pass))
+            owner.targetPicked(uri)
+            owner.targetPicked(uri)
+            owner.checkArchive(uri, pass)
+            assertEquals(CapsuleAction.EXPORT, owner.state.value.action)
+            assertFalse(owner.chooseTarget(pass))
+            waitAtOpen.countDown()
+            val failed = withTimeout(20_000) { owner.state.first { !it.busy } }
+            assertTrue(failed.message.orEmpty().contains("中断"))
+            assertFalse(failed.message.orEmpty().contains(pass))
+            assertEquals(1, opens.get())
+            owner.checkArchive(uri, pass)
+            withTimeout(10_000) { owner.state.first { it.action == CapsuleAction.REVIEW } }
+            assertNotNull(owner.state.value.preview)
+            owner.cancelRestore()
+            assertEquals(CapsuleAction.IDLE, owner.state.value.action)
+            owner.checkArchive(uri, pass)
+            withTimeout(10_000) { owner.state.first { it.action == CapsuleAction.REVIEW } }
+            owner.confirmRestore()
+            owner.confirmRestore()
+            val finished = withTimeout(10_000) { owner.state.first { !it.busy } }
+            assertTrue(finished.message.orEmpty().contains("已恢复"))
+        } finally {
+            waitAtOpen.countDown()
+            scope.cancel()
+            db.close()
+            root.deleteRecursively()
         }
     }
 

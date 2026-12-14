@@ -45,6 +45,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,28 +130,28 @@ fun SettingsScreen(
     var showAdvancedDebug by remember { mutableStateOf(false) }
     var activeCropTarget by rememberSaveable { mutableStateOf<LocalMediaCropTarget?>(null) }
     var showSafeResetDialog by remember { mutableStateOf(false) }
-    var showCapsuleExportDialog by remember { mutableStateOf(false) }
-    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
-    var pendingImportCapsuleUri by remember { mutableStateOf<Uri?>(null) }
+    val capsules = viewModel.capsules
+    val capsule by capsules.state.collectAsStateWithLifecycle()
+    var showCapsuleExportDialog by rememberSaveable { mutableStateOf(false) }
+    var waitingForTarget by rememberSaveable { mutableStateOf(false) }
+    var pendingImportCapsuleUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var showWidgetGuideDialog by remember { mutableStateOf(false) }
     var showQsTilesGuideDialog by remember { mutableStateOf(false) }
 
     val exportCapsuleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        val passphrase = pendingExportPassphrase
-        pendingExportPassphrase = null
-        if (uri != null && !passphrase.isNullOrBlank()) {
-            viewModel.exportTimeCapsule(uri, passphrase)
+        if (waitingForTarget) {
+            waitingForTarget = false
+            capsules.targetPicked(uri)
         }
     }
 
     val importCapsuleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) {
-            pendingImportCapsuleUri = uri
-        }
+        if (uri == null) capsules.report("已取消选择备份")
+        else pendingImportCapsuleUri = uri
     }
     var expandPack3BSignal by remember { mutableIntStateOf(0) }
     var expandSensitivePackSignal by remember { mutableIntStateOf(0) }
@@ -603,8 +605,12 @@ fun SettingsScreen(
                     showDiagnosticsSheet = true
                     viewModel.runDiagnostics()
                 },
+                capsule = capsule,
                 onOpenCapsuleExport = { showCapsuleExportDialog = true },
-                onLaunchCapsuleImport = { importCapsuleLauncher.launch(arrayOf("*/*")) },
+                onLaunchCapsuleImport = {
+                    runCatching { importCapsuleLauncher.launch(arrayOf("*/*")) }
+                        .onFailure { capsules.report("文件选择器不可用，尚未开始恢复") }
+                },
                 onOpenSafeReset = { showSafeResetDialog = true },
                 onOpenAbout = onOpenAbout,
                 focusCoordinator = focusCoordinator,
@@ -734,7 +740,7 @@ fun SettingsScreen(
             onDismissRequest = { showCapsuleExportDialog = false },
             title = { Text("设置加密时光胶囊口令") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "所有本地手记、纪念日、游戏战绩、常用地点与附件会使用你的口令离线加密为 .cspace 文件；不会导出电脑端配对密钥。",
                         style = MaterialTheme.typography.bodySmall,
@@ -782,15 +788,21 @@ fun SettingsScreen(
                                 errText = "两次输入的口令不一致，请重新核对"
                             else -> {
                                 showCapsuleExportDialog = false
-                                pendingExportPassphrase = trimmed
+                                if (!capsules.chooseTarget(trimmed)) return@Button
+                                waitingForTarget = true
                                 val dateTag = java.time.LocalDate.now()
                                     .format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
-                                exportCapsuleLauncher.launch("companion-capsule-$dateTag.cspace")
+                                runCatching {
+                                    exportCapsuleLauncher.launch("companion-capsule-$dateTag.cspace")
+                                }.onFailure {
+                                    waitingForTarget = false
+                                    capsules.targetPicked(null, unavailable = true)
+                                }
                             }
                         }
                     },
                 ) {
-                    Text("选择保存位置", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("选择保存位置")
                 }
             },
             dismissButton = {
@@ -806,11 +818,11 @@ fun SettingsScreen(
         var importErr by remember(importUri) { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { pendingImportCapsuleUri = null },
-            title = { Text("输入时光胶囊口令以恢复") },
+            title = { Text("查看时光胶囊") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "验证通过后会安全合并恢复本地手记、纪念日、战绩、常用地点与附件，不会影响当前电脑端配对状态。",
+                        text = "先检查备份和本机资料并显示预览。确认恢复前不会更改现有资料或配对。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -842,16 +854,52 @@ fun SettingsScreen(
                             importErr = "请输入至少 ${TimeCapsuleCrypto.MIN_PASSPHRASE_LENGTH} 位备份口令"
                         } else {
                             pendingImportCapsuleUri = null
-                            viewModel.importTimeCapsule(importUri, trimmed)
+                            capsules.checkArchive(importUri, trimmed)
                         }
                     },
                 ) {
-                    Text("解密并恢复", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("检查并预览")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingImportCapsuleUri = null }) {
                     Text("取消", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            },
+        )
+    }
+
+    capsule.preview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = capsules::cancelRestore,
+            title = { Text("确认恢复时光胶囊？") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val counts = preview.changes
+                    Text("新增 ${preview.added} 条，更新 ${preview.replacements} 条，跳过 ${preview.skipped} 条。")
+                    Text("手记 ${counts.diaryCount} · 纪念日 ${counts.anniversaryCount} · 书籍 ${counts.localBookCount} · 地点 ${counts.savedPlaceCount} · 此刻 ${counts.momentCount} · 战绩 ${counts.gameStatsCount}")
+                    Text("使用 ${counts.mediaFileCount} 个附件，未使用 ${preview.unusedMedia} 个。")
+                    if (preview.conflicts > 0) {
+                        Text("跳过的记录中有 ${preview.conflicts} 条存在冲突，保留本机内容。")
+                    }
+                    if (counts.pausedCount > 0) {
+                        Text("${counts.pausedCount} 篇待发手记仅保存在本机，不会自动分享。")
+                    }
+                }
+            },
+            confirmButton = {
+                if (preview.changes.totalRecords > 0) {
+                    Button(onClick = capsules::confirmRestore) { Text("确认恢复") }
+                } else {
+                    TextButton(onClick = capsules::cancelRestore) { Text("没有可恢复的更改") }
+                }
+            },
+            dismissButton = {
+                if (preview.changes.totalRecords > 0) {
+                    TextButton(onClick = capsules::cancelRestore) { Text("取消") }
                 }
             },
         )

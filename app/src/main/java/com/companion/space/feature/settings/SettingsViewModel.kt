@@ -1,7 +1,6 @@
 package com.companion.space.feature.settings
 
 import android.content.Context
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.space.core.backup.TimeCapsuleBackupManager
@@ -80,7 +79,6 @@ data class SettingsUiState(
     val serverMapAvailable: Boolean = false,
     val gameFeatureMode: GameFeatureMode = GameFeatureMode.AUTO,
     val serverGamesAvailable: Boolean = false,
-    val isCapsuleBusy: Boolean = false,
     val statusMessage: String? = null,
 ) {
     val displayRoleName: String
@@ -116,7 +114,6 @@ private data class SettingsLocalState(
     val serverCapabilities: ServerCapabilities = ServerCapabilities(),
     val serverMapAvailable: Boolean = false,
     val serverGamesAvailable: Boolean = false,
-    val isCapsuleBusy: Boolean = false,
     val statusMessage: String? = null,
 )
 
@@ -264,7 +261,6 @@ class SettingsViewModel private constructor(
             serverMapAvailable = extra.serverMapAvailable,
             gameFeatureMode = settings.gameFeatureMode,
             serverGamesAvailable = extra.serverGamesAvailable,
-            isCapsuleBusy = extra.isCapsuleBusy,
             statusMessage = extra.statusMessage,
         )
     }.stateIn(
@@ -1070,81 +1066,15 @@ class SettingsViewModel private constructor(
         }
     }
 
-    fun exportTimeCapsule(targetUri: Uri, passphrase: String) {
-        val manager = timeCapsuleBackupManager
-        val ctx = appContext
-        if (manager == null || ctx == null) {
-            local.update { it.copy(statusMessage = "备份模块尚未就绪，请稍后再试") }
-            return
-        }
-        viewModelScope.launch {
-            local.update { it.copy(isCapsuleBusy = true) }
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val out = ctx.contentResolver.openOutputStream(targetUri)
-                        ?: throw IllegalStateException("无法打开目标文件，请重新选择保存位置")
-                    out.use { stream ->
-                        manager.exportToStream(stream, passphrase).getOrThrow()
-                    }
-                }
-            }
-            result.onSuccess { summary ->
-                hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                local.update {
-                    it.copy(
-                        isCapsuleBusy = false,
-                        statusMessage = summary.toExportSuccessMessage(),
-                    )
-                }
-            }.onFailure { err ->
-                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                local.update {
-                    it.copy(
-                        isCapsuleBusy = false,
-                        statusMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: "导出加密备份失败，请重试",
-                    )
-                }
-            }
-        }
-    }
-
-    fun importTimeCapsule(sourceUri: Uri, passphrase: String) {
-        val manager = timeCapsuleBackupManager
-        val ctx = appContext
-        if (manager == null || ctx == null) {
-            local.update { it.copy(statusMessage = "恢复模块尚未就绪，请稍后再试") }
-            return
-        }
-        viewModelScope.launch {
-            local.update { it.copy(isCapsuleBusy = true) }
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val input = ctx.contentResolver.openInputStream(sourceUri)
-                        ?: throw IllegalStateException("无法读取该备份文件，请重新选择")
-                    input.use { stream ->
-                        manager.importFromStream(stream, passphrase).getOrThrow()
-                    }
-                }
-            }
-            result.onSuccess { summary ->
-                hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                local.update {
-                    it.copy(
-                        isCapsuleBusy = false,
-                        statusMessage = summary.toRestoreSuccessMessage(),
-                    )
-                }
-            }.onFailure { err ->
-                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                local.update {
-                    it.copy(
-                        isCapsuleBusy = false,
-                        statusMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: "恢复备份失败，请核对口令后重试",
-                    )
-                }
-            }
-        }
-    }
+    internal val capsules = TimeCapsuleTasks(
+        scope = viewModelScope,
+        manager = timeCapsuleBackupManager,
+        openTarget = { uri -> appContext?.contentResolver?.openOutputStream(uri, "wt") },
+        openSource = { uri -> appContext?.contentResolver?.openInputStream(uri) },
+        feedback = { saved ->
+            hapticEngine.perform(if (saved) HapticEmotion.MOMENT_SENT else HapticEmotion.GENTLE_ALERT)
+        },
+    )
 
     fun clearStatusMessage() {
         local.update { it.copy(statusMessage = null) }
