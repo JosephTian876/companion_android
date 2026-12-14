@@ -271,6 +271,12 @@ interface GeofenceEventDao {
 
 @Dao
 interface PendingTravelEventDao {
+    @Query("SELECT * FROM pending_travel_events WHERE id > :after ORDER BY id LIMIT 40")
+    suspend fun afterId(after: Long): List<PendingTravelEventEntity>
+
+    @Query("SELECT * FROM saved_places WHERE id = :id")
+    suspend fun currentPlace(id: Long): SavedPlaceEntity?
+
     @Query("SELECT * FROM pending_travel_events WHERE pairing_id = :pairing ORDER BY occurred_at_ms, id LIMIT :limit")
     suspend fun pendingForPairing(pairing: String, limit: Int): List<PendingTravelEventEntity>
 

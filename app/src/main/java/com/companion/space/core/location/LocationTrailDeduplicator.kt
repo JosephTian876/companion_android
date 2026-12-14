@@ -3,8 +3,6 @@ package com.companion.space.core.location
 import com.companion.space.core.model.LocationTrailPoint
 import com.companion.space.core.model.SavedPlace
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.abs
@@ -103,83 +101,53 @@ object LocationTrailDeduplicator {
     }
 }
 
-/**
- * Single-flight `Mutex` + burst coalescer:
- * - Concurrent callers hitting [execute] while a request is already in flight share the SAME
- *   in-flight `Deferred<T>` result (preventing duplicate concurrent uploads!).
- * - When a successful result completed within [coalesceWindowMs] (e.g., overlapping startup triggers
- *   from `MainActivity.onStart`, `LocationShareService`, and `MapStageViewModel`), returns the
- *   fresh cached result immediately without triggering a redundant GPS fix & upload!
- */
+/** Only requests with the same permission, recipient and purpose can share a result. */
 class SingleFlightCoalescer<T>(
     private val coalesceWindowMs: Long = 4_000L,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val isCacheableResult: (T) -> Boolean = { true },
 ) {
-    private val mutex = Mutex()
-    private var inFlight: CompletableDeferred<T>? = null
+    private val pending = mutableMapOf<Any, CompletableDeferred<T>>()
+    private var cachedKey: Any? = null
     private var lastSuccessValue: T? = null
     private var lastSuccessAtMs: Long = 0L
 
     suspend fun execute(
         bypassCoalesceWindow: Boolean = false,
+        key: Any = Unit,
         block: suspend () -> T,
     ): T {
-        val existing: CompletableDeferred<T>?
-        val owned: CompletableDeferred<T>?
-
-        mutex.withLock {
-            val now = clockMs()
+        val mine = CompletableDeferred<T>()
+        val current = synchronized(pending) {
             val cached = lastSuccessValue
-            if (!bypassCoalesceWindow &&
-                cached != null &&
-                (now - lastSuccessAtMs) in 0L..coalesceWindowMs
-            ) {
-                return cached
-            }
-            val current = inFlight
-            if (current != null) {
-                existing = current
-                owned = null
-            } else {
-                val created = CompletableDeferred<T>()
-                inFlight = created
-                existing = null
-                owned = created
-            }
+            if (!bypassCoalesceWindow && key == cachedKey && cached != null &&
+                (clockMs() - lastSuccessAtMs) in 0L..coalesceWindowMs
+            ) return cached
+            pending.getOrPut(key) { mine }
         }
-
-        if (existing != null) {
-            return existing.await()
-        }
-
-        val deferred = owned!!
+        if (current !== mine) return current.await()
         return try {
             val result = block()
-            mutex.withLock {
-                if (isCacheableResult(result)) {
+            synchronized(pending) {
+                if (pending.remove(key, mine) && isCacheableResult(result)) {
+                    cachedKey = key
                     lastSuccessValue = result
                     lastSuccessAtMs = clockMs()
                 }
-                if (inFlight === deferred) {
-                    inFlight = null
-                }
             }
-            deferred.complete(result)
+            mine.complete(result)
             result
-        } catch (t: Throwable) {
-            mutex.withLock {
-                if (inFlight === deferred) {
-                    inFlight = null
-                }
-            }
-            deferred.completeExceptionally(t)
-            throw t
+        } catch (failure: Throwable) {
+            synchronized(pending) { pending.remove(key, mine) }
+            mine.completeExceptionally(failure)
+            throw failure
         }
     }
 
-    suspend fun invalidateCache() {
-        mutex.withLock {
+    fun invalidateCache() {
+        synchronized(pending) {
+            pending.clear()
+            cachedKey = null
             lastSuccessValue = null
             lastSuccessAtMs = 0L
         }

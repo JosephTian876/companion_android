@@ -204,7 +204,7 @@ class DeviceContextSyncManager @Inject constructor(
         lastUnlockLocationHeartbeatElapsedMs = nowElapsedMs
         val hb = runCatching { locationRepository.sendHeartbeat() }.getOrNull()
         if (hb is GatewayResult.Error && hb.reacquireLocation) {
-            runCatching { locationRepository.uploadCurrentLocationNow() }
+            runCatching { locationRepository.reacquireExpiredLocation() }
         }
         return true
     }

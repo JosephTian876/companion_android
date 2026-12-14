@@ -44,7 +44,7 @@ class LocationHeartbeatWorker @AssistedInject constructor(
             }
             is GatewayResult.Error -> {
                 if (heartbeat.reacquireLocation) {
-                    val upload = locationRepository.uploadCurrentLocationNow()
+                    val upload = locationRepository.reacquireExpiredLocation()
                     dozeHeartbeatScheduler.scheduleNextDozeAlarm()
                     if (upload is GatewayResult.Success) Result.success() else Result.retry()
                 } else if (heartbeat.httpCode in 400..499 && heartbeat.httpCode != 429) {

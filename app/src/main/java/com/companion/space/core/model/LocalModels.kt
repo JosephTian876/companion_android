@@ -251,6 +251,7 @@ data class AuthState(
     val gatewayId: String = "",
     val personaId: String = "",
     val momentReceipts: Boolean = false,
+    val locationReceipts: Boolean = false,
     val healthSnapshotPatch: Boolean = false,
 ) {
     val hasSession: Boolean

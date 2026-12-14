@@ -159,6 +159,7 @@ object FlexibleCapabilityFlagSerializer : KSerializer<Boolean> {
 data class GatewayCapabilities(
     @SerialName("refresh_retry_nonce") val refreshRetryNonce: Boolean = false,
     @SerialName("moment_receipts") val momentReceipts: Boolean = false,
+    @SerialName("location_receipts") val locationReceipts: Boolean = false,
     @SerialName("health_snapshot_patch") val healthSnapshotPatch: Boolean = false,
     val room: Boolean = false,
     val call: Boolean = false,
@@ -350,6 +351,10 @@ data class LocationUploadRequest(
     @SerialName("satellites_used") val satellitesUsed: Int? = null,
     @SerialName("avg_cn0_db_hz") val avgCn0DbHz: Double? = null,
     @SerialName("dual_freq_l5") val dualFreqL5: Boolean? = null,
+    @SerialName("request_id") val requestId: String = "",
+    @SerialName("expected_gateway_id") val expectedGatewayId: String = "",
+    @SerialName("expected_user_id") val expectedUserId: String = "",
+    @SerialName("expected_persona_id") val expectedPersonaId: String = "",
 )
 
 @Serializable
@@ -474,6 +479,8 @@ data class LocationSnapshot(
     @JsonNames("home_base_city")
     val homeCity: String = "",
     @SerialName("distance_from_home_km") val distanceFromHomeKm: Double? = null,
+    @SerialName("request_id") val requestId: String = "",
+    val accepted: Boolean? = null,
 ) {
     val homeBaseCity: String
         get() = homeCity

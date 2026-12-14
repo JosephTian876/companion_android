@@ -141,6 +141,13 @@ class TravelStateMachine(
     fun currentMode(): TravelMode = mode
     internal fun currentTrailPoints(): List<List<Double>> = trailBuffer.toList()
 
+    fun forgetPlace(names: Set<String>) {
+        if (lastPlaceRef?.name in names) lastPlaceRef = null
+        if (lastAirportPlace?.name in names) lastAirportPlace = null
+        if (tripOriginPlace?.name in names) tripOriginPlace = null
+        if (airportEventReportedForName in names) airportEventReportedForName = ""
+    }
+
     fun reset() {
         phase = TravelPhase.IDLE
         mode = TravelMode.UNKNOWN

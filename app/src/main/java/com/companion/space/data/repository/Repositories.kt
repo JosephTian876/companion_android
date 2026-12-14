@@ -231,6 +231,8 @@ interface LocationRepository {
     suspend fun processBackgroundLocationFix(fix: RawLocationFix): BackgroundLocationResult =
         BackgroundLocationResult()
     suspend fun requestImmediateLocationSync(): GatewayResult<LocationSnapshot> = uploadCurrentLocationNow()
+    suspend fun reacquireExpiredLocation(): GatewayResult<LocationSnapshot> =
+        GatewayResult.Error("小屋需要更新位置，请重新定位")
     suspend fun sendHeartbeat(): GatewayResult<LocationSnapshot>
     suspend fun savePlace(place: SavedPlace)
     suspend fun deletePlace(id: Long)

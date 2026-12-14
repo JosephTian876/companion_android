@@ -297,7 +297,7 @@ class LocationShareService : LifecycleService() {
                     lastHeartbeatPiggybackElapsedMs = nowElapsedMs
                     val hb = runCatching { locationRepository.sendHeartbeat() }.getOrNull()
                     if (hb is com.companion.space.core.model.GatewayResult.Error && hb.reacquireLocation) {
-                        runCatching { locationRepository.uploadCurrentLocationNow() }
+                        runCatching { locationRepository.reacquireExpiredLocation() }
                     }
                 }
 

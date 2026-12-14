@@ -478,8 +478,13 @@ class V140OssSurpassTest {
                     }
                     path.startsWith("/travel/event") -> MockResponse().setResponseCode(200)
                         .setBody("""{"status":"ok","data":{"accepted":true,"event_id":"utrv_outbox_1"}}""")
-                    path.startsWith("/location") -> MockResponse().setResponseCode(200)
-                        .setBody("""{"status":"ok","data":{"available":true}}""")
+                    path.startsWith("/location") -> {
+                        val fix = json.parseToJsonElement(body).jsonObject
+                        val at = fix["captured_at"]!!.jsonPrimitive.content
+                        MockResponse().setBody(
+                            """{"status":"ok","data":{"available":true,"accepted":true,"request_id":"uloc_fresh_1","captured_at":$at,"received_at":1770000000}}""",
+                        )
+                    }
                     path.startsWith("/moment") -> if (failMomentsWith503) {
                         MockResponse().setResponseCode(503).setBody("""{"status":"error","message":"busy"}""")
                     } else {
@@ -539,6 +544,8 @@ class V140OssSurpassTest {
                 coordSystem = "wgs84",
                 accuracyM = 12.0,
                 capturedAt = (nowMs - 60_000L) / 1000.0,
+                requestId = "uloc_fresh_1", expectedGatewayId = "home-a",
+                expectedPersonaId = "role-a", expectedUserId = "user-a",
             )
             db.pendingTravelEventDao().enqueue(
                 PendingTravelEventEntity(
@@ -615,6 +622,7 @@ class V140OssSurpassTest {
             // Drain BOTH DAOs in one unified run!
             val report = drainer.drainAll(nowMs = nowMs)
             assertEquals(2, report.travelEventsSynced)
+            assertEquals(1, capturedPaths.count { it == "/location" })
             assertEquals(2, report.diaryEntriesSynced)
             assertEquals(1, report.droppedExpired)
             assertEquals(0, report.transientFailures)
@@ -727,7 +735,7 @@ class V140OssSurpassTest {
         private val baseUrl: String,
         private val token: String,
     ) : AuthRepository {
-        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, baseUrl = baseUrl, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true))
+        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, baseUrl = baseUrl, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true, locationReceipts = true))
         override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? = null
         override suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String): GatewayResult<AuthSessionData> =
             GatewayResult.Error("unused")

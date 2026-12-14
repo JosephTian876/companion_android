@@ -566,7 +566,20 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = json.encodeToString(normalizedRequest),
         )
-        return raw.decodeEnvelopeData(LocationSnapshot.serializer())
+        val result = raw.decodeEnvelopeData(LocationSnapshot.serializer())
+        if (result !is GatewayResult.Success) return result
+        val receipt = result.data
+        if (receipt.accepted == false || !receipt.available) {
+            return GatewayResult.Error("小屋未采纳本次定位", httpCode = 409, errorCode = "location_not_accepted")
+        }
+        if (request.requestId.isNotEmpty() && (
+                receipt.requestId != request.requestId || receipt.accepted != true ||
+                    kotlin.math.abs(receipt.capturedAt - request.capturedAt) >= 0.0005 || receipt.receivedAt <= 0
+            )
+        ) {
+            return GatewayResult.Error("本次定位尚未确认", errorCode = "location_uncertain", uncertain = true)
+        }
+        return result
     }
 
     suspend fun sendLocationHeartbeat(
@@ -588,9 +601,8 @@ class GatewayApiClient(
                 val dataObj = root?.get("data") as? JsonObject
                 val reacquireFlag = root?.booleanField("reacquire_location") == true ||
                     dataObj?.booleanField("reacquire_location") == true ||
-                    raw.code == 409 ||
                     codeField == "mobile_location_reacquire_required"
-                if (reacquireFlag && (raw.code == 409 || root == null || !raw.isEnvelopeOk(root))) {
+                if (reacquireFlag && raw.code !in setOf(401, 403)) {
                     return GatewayResult.Error(
                         message = root?.stringField("message").orEmpty().ifBlank { "位置心跳已过期，需要重新定位" },
                         httpCode = raw.code,
@@ -1853,7 +1865,7 @@ class GatewayApiClient(
             message = formattedMsg,
             httpCode = code,
             errorCode = errCode,
-            reacquireLocation = code == 409 && !uncertainFlag || errCode == "mobile_location_reacquire_required",
+            reacquireLocation = errCode == "mobile_location_reacquire_required",
             uncertain = uncertainFlag,
         )
     }

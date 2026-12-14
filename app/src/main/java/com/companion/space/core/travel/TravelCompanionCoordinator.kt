@@ -168,6 +168,7 @@ class TravelCompanionCoordinator private constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMachine = TravelStateMachine()
+    @Volatile private var placeVersion = 0L
     private val travelReplay by lazy {
         TravelReplay(authRepository, apiClient, pendingTravelEventDao, privacySettingsStore, json)
     }
@@ -472,14 +473,16 @@ class TravelCompanionCoordinator private constructor(
     suspend fun enqueueFailedLocationUpload(request: LocationUploadRequest, original: PrivacySettings) {
         val current = privacySettingsStore.currentSettings()
         val owner = authRepository.authState.value
-        if (!owner.hasVerifiedOwner || !current.allowsBackgroundLocationWork() ||
+        if (!owner.hasVerifiedOwner || !owner.locationReceipts || request.requestId.isBlank() ||
+            request.expectedGatewayId != owner.gatewayId || request.expectedUserId != owner.userId ||
+            request.expectedPersonaId != owner.personaId || !current.allowsBackgroundLocationWork() ||
             current.locationGrantId != original.locationGrantId || current.pairingId != original.pairingId ||
             current.pairingId != owner.pairingId
         ) return
         val nowMs = System.currentTimeMillis()
         val occurredAtMs = (request.capturedAt * 1000.0).toLong().takeIf { it > 0L } ?: nowMs
         val entity = PendingTravelEventEntity(
-            eventId = "uloc_${occurredAtMs}_${UUID.randomUUID().toString().take(8)}",
+            eventId = request.requestId,
             eventKind = PendingTravelEventEntity.KIND_LOCATION_FIX,
             pairingId = owner.pairingId,
             grantId = current.locationGrantId,
@@ -500,13 +503,14 @@ class TravelCompanionCoordinator private constructor(
      * `pending_travel_events` when offline / unreachable.
      */
     suspend fun dispatchOrQueueTravelEvent(event: TravelEventUploadRequest): Boolean {
+        val revision = placeVersion
         val nowMs = System.currentTimeMillis()
         val baseUrl = authRepository.getGatewayBaseUrl()
         val owner = authRepository.authState.value
         val settings = privacySettingsStore.currentSettings()
         val wifi = event.source == "wifi_anchor"
         fun allowed(current: PrivacySettings): Boolean {
-            if (authRepository.authState.value.pairingId != owner.pairingId || current.pairingId != owner.pairingId ||
+            if (revision != placeVersion || authRepository.authState.value.pairingId != owner.pairingId || current.pairingId != owner.pairingId ||
                 current.isLocationStealthActive() || current.locationGrantId != settings.locationGrantId
             ) return false
             return if (wifi) current.systemContextSignalsEnabled && current.homeWifiAnchorHash.isNotBlank()
@@ -602,6 +606,32 @@ class TravelCompanionCoordinator private constructor(
         _travelState.update { it.copy(reactionMode = mode) }
         val settings = privacySettingsStore.currentSettings()
         refreshLiveUpdateNotification(_travelState.value, settings.liveUpdatesEnabled)
+    }
+
+    suspend fun onPlaceRetired(place: SavedPlace) {
+        placeVersion++
+        val names = (place.aliases + place.name).filter { it.isNotBlank() }.toSet()
+        stateMachine.forgetPlace(names)
+        var cursor = 0L
+        while (true) {
+            val rows = pendingTravelEventDao.afterId(cursor)
+            if (rows.isEmpty()) break
+            for (row in rows) {
+                val affected = when (row.eventKind) {
+                    PendingTravelEventEntity.KIND_LOCATION_FIX -> {
+                        val fix = runCatching { json.decodeFromString<LocationUploadRequest>(row.payloadJson) }.getOrNull()
+                        fix?.place?.id == place.id.toString() || fix?.label in names
+                    }
+                    PendingTravelEventEntity.KIND_TRAVEL_EVENT -> {
+                        val event = runCatching { json.decodeFromString<TravelEventUploadRequest>(row.payloadJson) }.getOrNull()
+                        event?.fromPlace?.name in names || event?.toPlace?.name in names
+                    }
+                    else -> false
+                }
+                if (affected) pendingTravelEventDao.deleteById(row.id)
+            }
+            cursor = rows.last().id
+        }
     }
 
     suspend fun onLocationRevoked() {

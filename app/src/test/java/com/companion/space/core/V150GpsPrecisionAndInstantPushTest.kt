@@ -76,6 +76,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -286,6 +287,15 @@ class V150GpsPrecisionAndInstantPushTest {
         )
 
         // 4. Extras inspection: explicit satellites / coord_type / networkLocationType
+        assertEquals(
+            "wgs84",
+            CoordinateSystemDetector.detectCoordSystem(
+                latitude = wgsLat, longitude = wgsLon - 0.0045,
+                provider = "fused", vendorChinaNlp = true,
+                recentHardwareGpsFix = recentGpsRef, fixTimestampMs = nowMs,
+                satellitesUsed = 12, accuracyMeters = 6f,
+            ),
+        )
         val wgsBundle = Bundle().apply {
             putString("coord_type", "wgs84")
             putInt("satellites", 14)
@@ -609,6 +619,16 @@ class V150GpsPrecisionAndInstantPushTest {
         // Manual tap within 4s window with bypassCoalesceWindow = true MUST NOT be swallowed!
         assertEquals("run_2", coalescer.execute(bypassCoalesceWindow = true) { "run_${execCount.incrementAndGet()}" })
         assertEquals(2, execCount.get())
+        assertEquals("different_grant", coalescer.execute(key = "other") { "different_grant" })
+        val released = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            coalescer.execute(key = "old") { released.await(); "old" }
+        }
+        coalescer.invalidateCache()
+        assertEquals("new", coalescer.execute(key = "old") { "new" })
+        released.complete(Unit)
+        assertEquals("old", pending.await())
+        assertEquals("new", coalescer.execute(key = "old") { "wrong" })
 
         // 2. MainActivity onStart 60s staleness check in CONTINUOUS_BACKGROUND mode
         assertTrue(

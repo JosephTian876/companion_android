@@ -166,6 +166,18 @@ class TravelReplay @Inject constructor(
                 if (nowMs - item.occurredAtMs !in 0L..MAX_LOCATION_AGE_MS) return GatewayResult.Success(false)
                 val request = runCatching { json.decodeFromString<LocationUploadRequest>(item.payloadJson) }
                     .getOrNull() ?: return GatewayResult.Success(false)
+                val owner = auth.authState.value
+                if (!owner.hasVerifiedOwner || !owner.locationReceipts || request.requestId.isBlank() ||
+                    request.requestId != item.eventId || owner.gatewayId != request.expectedGatewayId ||
+                    owner.userId != request.expectedUserId || owner.personaId != request.expectedPersonaId
+                ) return GatewayResult.Success(false)
+                if (request.place.matched) {
+                    val id = request.place.id.toLongOrNull() ?: return GatewayResult.Success(false)
+                    val current = dao.currentPlace(id)?.toDomain() ?: return GatewayResult.Success(false)
+                    if (current.name != request.place.name || current.aliases != request.place.aliases ||
+                        current.parentName != request.place.parentName || current.kind != request.place.kind
+                    ) return GatewayResult.Success(false)
+                }
                 when (val result = api.uploadLocation(url, token, request)) {
                     is GatewayResult.Error -> result
                     is GatewayResult.Success -> GatewayResult.Success(result.data.available)

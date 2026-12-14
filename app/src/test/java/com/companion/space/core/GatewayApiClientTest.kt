@@ -341,6 +341,18 @@ class GatewayApiClientTest {
         val err = hbRes as GatewayResult.Error
         assertEquals(409, err.httpCode)
         assertTrue(err.reacquireLocation)
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"ok":false,"code":"revision_conflict"}"""))
+        val conflict = client.sendLocationHeartbeat(baseUrl, "sess_tok")
+        assertTrue(conflict is GatewayResult.Error && !conflict.reacquireLocation)
+        val fresh = LocationUploadRequest(1.1, 2.2, "gps", "wgs84", 12.0, capturedAt = 100.125, requestId = "fix-b")
+        fun receipt(id: String) = MockResponse().setBody(
+            """{"ok":true,"data":{"available":true,"accepted":true,"captured_at":100.125,"received_at":101,"request_id":"$id"}}""",
+        )
+        server.enqueue(receipt("fix-a"))
+        val mismatched = client.uploadLocation(baseUrl, "sess_tok", fresh)
+        assertTrue(mismatched is GatewayResult.Error && mismatched.uncertain)
+        server.enqueue(receipt("fix-b"))
+        assertTrue(client.uploadLocation(baseUrl, "sess_tok", fresh) is GatewayResult.Success)
     }
 
     @Test
