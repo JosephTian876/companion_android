@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -45,7 +46,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -84,20 +84,20 @@ data class BotanicalMonogramSwatch(
 )
 
 /**
- * Bounded, zero-jank asynchronous cache for installed Android app icons and display labels.
+ * Bounded, asynchronous cache for installed Android app icons and display labels.
  *
  * Design highlights:
  * - Standard `android.util.LruCache<String, ImageBitmap>` capped at **4 MiB** by ARGB_8888 byte size.
  * - Target decode size derived from `40.dp` and hard-capped at `112px x 112px` (~49 KB per icon).
- * - Lock-free `ConcurrentHashMap.newKeySet<String>()` negative cache so uninstalled packages never
- *   trigger repeated `PackageManager` IPC calls.
- * - `Dispatchers.IO` decoding bounded by `Semaphore(4)` to keep 120Hz scrolling smooth and cancel
+ * - Missing icons and labels have a bounded retry cache.
+ * - `Dispatchers.IO` decoding bounded by `Semaphore(4)` cancels
  *   automatically when a `LazyColumn` item leaves the viewport.
  */
 class InstalledAppIconCache(
     maxCacheBytes: Int = MAX_CACHE_BYTES,
     maxConcurrentDecodes: Int = MAX_CONCURRENT_DECODES,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val nowMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) {
     private val safeMaxBytes = maxCacheBytes.coerceAtLeast(MIN_CACHE_BYTES)
     private val decodeSemaphore = Semaphore(permits = maxConcurrentDecodes.coerceAtLeast(1))
@@ -107,9 +107,32 @@ class InstalledAppIconCache(
             estimateBitmapByteSize(value.width, value.height)
     }
 
-    private val negativeCache: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val labelCache = ConcurrentHashMap<String, String>()
-    private val missingLabelCache: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private data class PackageVersion(val updatedAt: Long, val locale: String)
+    private val versions = LruCache<String, PackageVersion>(MAX_VISIBLE_APPS)
+    private val labelCache = LruCache<String, String>(MAX_VISIBLE_APPS)
+    private val negativeCache = LruCache<String, Long>(MAX_MISSES)
+    private val missingLabelCache = LruCache<String, Long>(MAX_MISSES)
+
+    private fun LruCache<String, Long>.notDue(key: String) = (get(key) ?: 0L) > nowMs()
+
+    private suspend fun checkPackage(context: Context, packageName: String) = withContext(ioDispatcher) {
+        val locale = context.resources.configuration.locales.toLanguageTags()
+        val time = runCatching { context.packageManager.getPackageInfo(packageName, 0).lastUpdateTime }.getOrNull()
+        recordVersion(packageName, time ?: -1L, locale)
+    }
+
+    @Synchronized
+    internal fun recordVersion(packageName: String, updatedAt: Long, locale: String) {
+        val key = normalizePackageKey(packageName)
+        val version = PackageVersion(updatedAt, locale)
+        val previous = versions.put(key, version)
+        if (previous != null && previous != version) {
+            negativeCache.remove(key)
+            missingLabelCache.remove(key)
+            labelCache.remove(key)
+            bitmapCache.remove(key)
+        }
+    }
 
     /**
      * Synchronous O(1) cache lookup for first-frame rendering without placeholder flicker.
@@ -119,7 +142,7 @@ class InstalledAppIconCache(
         val key = normalizePackageKey(packageName)
         if (key.isEmpty()) return AppIconLoadState.Fallback
         bitmapCache.get(key)?.let { return AppIconLoadState.Loaded(it) }
-        if (key in negativeCache) return AppIconLoadState.Fallback
+        if (negativeCache.notDue(key)) return AppIconLoadState.Fallback
         return null
     }
 
@@ -130,11 +153,10 @@ class InstalledAppIconCache(
         context: Context,
         packageName: String,
         targetPx: Int = MAX_ICON_PX,
-    ): AppIconLoadState = loadIconWithLoader(
-        packageName = packageName,
-        targetPx = targetPx,
-        loader = { pkg, safePx -> decodePackageIcon(context, pkg, safePx) },
-    )
+    ): AppIconLoadState {
+        checkPackage(context, packageName)
+        return loadIconWithLoader(packageName, targetPx) { pkg, px -> decodePackageIcon(context, pkg, px) }
+    }
 
     /**
      * Core decode path parameterized by [loader] for deterministic unit testing.
@@ -154,6 +176,7 @@ class InstalledAppIconCache(
             decodeSemaphore.withPermit {
                 peekState(key)?.let { return@withPermit it }
                 val safePx = clampIconTargetPx(targetPx)
+                val version = versions.get(key)
                 val decoded = try {
                     loader(trimmed, safePx)
                 } catch (ce: CancellationException) {
@@ -161,13 +184,16 @@ class InstalledAppIconCache(
                 } catch (_: Throwable) {
                     null
                 }
-                if (decoded != null) {
-                    negativeCache.remove(key)
-                    bitmapCache.put(key, decoded)
-                    AppIconLoadState.Loaded(decoded)
-                } else {
-                    negativeCache.add(key)
-                    AppIconLoadState.Fallback
+                synchronized(this@InstalledAppIconCache) {
+                    if (version != versions.get(key)) return@withPermit AppIconLoadState.Fallback
+                    if (decoded != null) {
+                        negativeCache.remove(key)
+                        bitmapCache.put(key, decoded)
+                        AppIconLoadState.Loaded(decoded)
+                    } else {
+                        negativeCache.put(key, nowMs() + RETRY_AFTER_MS)
+                        AppIconLoadState.Fallback
+                    }
                 }
             }
         }
@@ -182,7 +208,7 @@ class InstalledAppIconCache(
         val key = normalizePackageKey(trimmed)
         if (key.isEmpty()) return trimmed
         labelCache[key]?.let { return it }
-        if (key in missingLabelCache) return trimmed
+        if (missingLabelCache.notDue(key)) return trimmed
         return null
     }
 
@@ -190,12 +216,14 @@ class InstalledAppIconCache(
      * Resolves an installed package's localized display label on [ioDispatcher], falling back to
      * the original package name and caching misses to prevent redundant IPC.
      */
-    suspend fun resolveLabel(context: Context, packageName: String): String =
-        resolveLabelWithLoader(packageName) { pkg ->
+    suspend fun resolveLabel(context: Context, packageName: String): String {
+        checkPackage(context, packageName)
+        return resolveLabelWithLoader(packageName) { pkg ->
             val pm = context.packageManager
             val appInfo = pm.getApplicationInfo(pkg, 0)
             pm.getApplicationLabel(appInfo)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
         }
+    }
 
     internal suspend fun resolveLabelWithLoader(
         packageName: String,
@@ -206,12 +234,13 @@ class InstalledAppIconCache(
         if (key.isEmpty()) return trimmed
 
         labelCache[key]?.let { return it }
-        if (key in missingLabelCache) return trimmed
+        if (missingLabelCache.notDue(key)) return trimmed
 
         return withContext(ioDispatcher) {
             labelCache[key]?.let { return@withContext it }
-            if (key in missingLabelCache) return@withContext trimmed
+            if (missingLabelCache.notDue(key)) return@withContext trimmed
 
+            val version = versions.get(key)
             val resolved = try {
                 loader(trimmed)?.trim()?.takeIf { it.isNotEmpty() }
             } catch (ce: CancellationException) {
@@ -219,13 +248,16 @@ class InstalledAppIconCache(
             } catch (_: Throwable) {
                 null
             }
-            if (resolved != null) {
-                missingLabelCache.remove(key)
-                labelCache[key] = resolved
-                resolved
-            } else {
-                missingLabelCache.add(key)
-                trimmed
+            synchronized(this@InstalledAppIconCache) {
+                if (version != versions.get(key)) return@withContext trimmed
+                if (resolved != null) {
+                    missingLabelCache.remove(key)
+                    labelCache.put(key, resolved)
+                    resolved
+                } else {
+                    missingLabelCache.put(key, nowMs() + RETRY_AFTER_MS)
+                    trimmed
+                }
             }
         }
     }
@@ -239,7 +271,7 @@ class InstalledAppIconCache(
             val key = normalizePackageKey(pkg)
             val cleanLabel = label.trim()
             if (key.isNotEmpty() && cleanLabel.isNotEmpty()) {
-                labelCache[key] = cleanLabel
+                labelCache.put(key, cleanLabel)
                 missingLabelCache.remove(key)
                 negativeCache.remove(key)
             }
@@ -253,7 +285,7 @@ class InstalledAppIconCache(
 
     fun isNegativeCached(packageName: String): Boolean {
         val key = normalizePackageKey(packageName)
-        return key.isNotEmpty() && key in negativeCache
+        return key.isNotEmpty() && negativeCache.notDue(key)
     }
 
     fun cachedByteSize(): Int = bitmapCache.size()
@@ -262,12 +294,16 @@ class InstalledAppIconCache(
 
     fun clear() {
         bitmapCache.evictAll()
-        negativeCache.clear()
-        labelCache.clear()
-        missingLabelCache.clear()
+        negativeCache.evictAll()
+        versions.evictAll()
+        labelCache.evictAll()
+        missingLabelCache.evictAll()
     }
 
     companion object {
+        private const val MAX_VISIBLE_APPS = 1024
+        private const val MAX_MISSES = 256
+        private const val RETRY_AFTER_MS = 60_000L
         const val MAX_CACHE_BYTES: Int = 4 * 1024 * 1024
         const val MIN_CACHE_BYTES: Int = 64 * 1024
         const val DEFAULT_ICON_DP: Int = 40
@@ -480,7 +516,7 @@ fun rememberInstalledAppIconState(
     val density = LocalDensity.current.density
     val targetPx = remember(density) { InstalledAppIconCache.resolveIconTargetPx(density) }
 
-    return key(packageName, cache) {
+    return key(packageName, cache, LocalConfiguration.current.locales.toLanguageTags()) {
         val initial = remember(packageName, cache) {
             cache.peekState(packageName) ?: AppIconLoadState.Loading
         }
@@ -490,12 +526,6 @@ fun rememberInstalledAppIconState(
             key2 = cache,
             key3 = targetPx,
         ) {
-            val cached = cache.peekState(packageName)
-            if (cached != null) {
-                value = cached
-                return@produceState
-            }
-            value = AppIconLoadState.Loading
             value = cache.loadIcon(
                 context = context,
                 packageName = packageName,
@@ -514,7 +544,7 @@ fun rememberInstalledAppLabel(
     cache: InstalledAppIconCache = InstalledAppIconCache.default,
 ): State<String> {
     val context = LocalContext.current.applicationContext
-    return key(packageName, cache) {
+    return key(packageName, cache, LocalConfiguration.current.locales.toLanguageTags()) {
         val initial = remember(packageName, cache) {
             cache.peekLabel(packageName) ?: packageName.trim()
         }
@@ -523,11 +553,6 @@ fun rememberInstalledAppLabel(
             key1 = packageName,
             key2 = cache,
         ) {
-            val cached = cache.peekLabel(packageName)
-            if (cached != null) {
-                value = cached
-                return@produceState
-            }
             value = cache.resolveLabel(context = context, packageName = packageName)
         }
     }

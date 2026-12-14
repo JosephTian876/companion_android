@@ -7,6 +7,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -837,11 +840,11 @@ private fun SelectedCustomAppPill(
             Spacer(modifier = Modifier.width(2.dp))
             IconButton(
                 onClick = onRemove,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     Icons.Rounded.Close,
-                    contentDescription = "移除",
+                    contentDescription = "移除 $resolvedLabel",
                     tint = colors.textSecondary,
                     modifier = Modifier.size(14.dp),
                 )
@@ -868,7 +871,7 @@ private fun CustomInstalledAppPickerSheet(
     var attempt by remember { mutableStateOf(0) }
     var pinSelectedFirst by remember { mutableStateOf(true) }
 
-    LaunchedEffect(attempt) {
+    LaunchedEffect(attempt, LocalConfiguration.current.locales.toLanguageTags()) {
         isLoadingApps = true
         val fetched = runCatching { loadLaunchableInstalledApps(context) }
         loadFailed = fetched.isFailure
@@ -1062,8 +1065,8 @@ private fun CustomInstalledAppPickerSheet(
                                 if (isSelected) colors.accentBorder else colors.hairlineRim,
                                 MaterialTheme.shapes.small,
                             )
-                            .clickable {
-                                if (isSelected) onRemovePackage(app.packageName) else onAddPackage(app.packageName)
+                            .toggleable(value = isSelected, role = Role.Switch) { checked ->
+                                if (checked) onAddPackage(app.packageName) else onRemovePackage(app.packageName)
                             }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1093,9 +1096,7 @@ private fun CustomInstalledAppPickerSheet(
                         }
                         CompanionSwitch(
                             checked = isSelected,
-                            onCheckedChange = { checked ->
-                                if (checked) onAddPackage(app.packageName) else onRemovePackage(app.packageName)
-                            },
+                            onCheckedChange = null,
                         )
                     }
                 }
