@@ -8,6 +8,12 @@ import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.model.TravelCompanionController
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
+import com.companion.space.core.model.LifeSignalDetailLevel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,8 +62,33 @@ class LifeSignalPipeline private constructor(
     private val _activeCards = MutableStateFlow<List<LifeSignalCardPayload>>(emptyList())
     val activeCards: StateFlow<List<LifeSignalCardPayload>> = _activeCards.asStateFlow()
 
-    @Volatile
-    private var lastSyncedAutoPlanSignature: String = ""
+    private val serial = Mutex()
+    private val wireKeys = ConcurrentHashMap<String, String>()
+    private var lastPlan: com.companion.space.core.model.TripPlan? = null
+
+    private fun enqueue(block: suspend () -> Unit) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            serial.withLock { withContext(processingDispatcher) { block() } }
+        }
+    }
+
+    private fun PrivacySettings.sameNotificationGrant(other: PrivacySettings): Boolean =
+        pairingId == other.pairingId &&
+            lifeSignalsEnabled == other.lifeSignalsEnabled &&
+            lifeSignalEnabledCategories == other.lifeSignalEnabledCategories &&
+            lifeSignalCustomPackages == other.lifeSignalCustomPackages &&
+            lifeSignalDetailLevel == other.lifeSignalDetailLevel &&
+            lifeSignalTransientTtlHours == other.lifeSignalTransientTtlHours &&
+            lifeSignalPersistTransient == other.lifeSignalPersistTransient
+
+    fun onSettingsChanged(previous: PrivacySettings, current: PrivacySettings) {
+        if (previous.sameNotificationGrant(current)) return
+        val removals = wireKeys.values.toList()
+        clearAllState()
+        if (previous.pairingId == current.pairingId && removals.isNotEmpty()) {
+            enqueue { pushCardsToGateway(emptyList(), removals, current, System.currentTimeMillis()) }
+        }
+    }
 
     /**
      * Submits a raw notification input for asynchronous off-main-thread processing.
@@ -66,8 +97,11 @@ class LifeSignalPipeline private constructor(
         input: RawNotificationInput,
         settingsSnapshot: PrivacySettings,
     ) {
-        scope.launch {
-            processNotification(input, settingsSnapshot)
+        val lab = LocalNotificationLabBuffer.currentSession()
+        enqueue {
+            if (settingsSnapshot.sameNotificationGrant(privacySettingsStore.currentSettings())) {
+                processNotification(input, settingsSnapshot, labSession = lab)
+            }
         }
     }
 
@@ -79,11 +113,19 @@ class LifeSignalPipeline private constructor(
         settingsSnapshot: PrivacySettings,
     ) {
         if (!settingsSnapshot.lifeSignalsEnabled) return
-        coalescer.scheduleRemoval(notificationKey, scope) { removedCardKey ->
-            activeCardMap.remove(removedCardKey)
-            publishActiveCardsSnapshot()
-            pushRemovedCardToGateway(removedCardKey, settingsSnapshot)
+        enqueue {
+            coalescer.scheduleRemoval(notificationKey, scope) { localKey ->
+                enqueue { removeCard(localKey, settingsSnapshot) }
+            }
         }
+    }
+
+    private suspend fun removeCard(localKey: String, settings: PrivacySettings) {
+        if (!settings.sameNotificationGrant(privacySettingsStore.currentSettings())) return
+        val wireKey = wireKeys.remove(localKey) ?: return
+        activeCardMap.remove(wireKey)
+        publishActiveCardsSnapshot()
+        pushRemovedCardToGateway(wireKey, settings)
     }
 
     /**
@@ -133,7 +175,9 @@ class LifeSignalPipeline private constructor(
     fun clearAllState() {
         coalescer.clear()
         activeCardMap.clear()
-        lastSyncedAutoPlanSignature = ""
+        wireKeys.clear()
+        lastPlan = null
+        LocalNotificationLabBuffer.clear()
         _activeCards.value = emptyList()
     }
 
@@ -141,6 +185,7 @@ class LifeSignalPipeline private constructor(
         input: RawNotificationInput,
         settings: PrivacySettings,
         nowMs: Long = input.postTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+        labSession: Long? = LocalNotificationLabBuffer.currentSession(),
     ): ThrottleOutcome {
         if (!settings.lifeSignalsEnabled) {
             return ThrottleOutcome(ThrottleDecision.SUPPRESSED_DISABLED)
@@ -151,52 +196,53 @@ class LifeSignalPipeline private constructor(
 
         val extracted = TieredPayloadExtractor.extract(input, nowMs)
         val signal = LifeCardRuleRegistry.extract(extracted, settings)
-        if (signal == null) {
-            if (LocalNotificationLabBuffer.isLabActive()) {
-                LocalNotificationLabBuffer.record(
-                    extracted = extracted,
-                    signal = null,
-                    projected = null,
-                    detailLevelWire = settings.lifeSignalDetailLevel.wireValue,
-                    throttleOutcome = ThrottleOutcome(
-                        decision = ThrottleDecision.SUPPRESSED_UNSELECTED_APP,
-                        reasonZh = "已忽略：非生活行程/服务类通知",
-                    ),
-                )
-            }
-            return ThrottleOutcome(ThrottleDecision.SUPPRESSED_UNSELECTED_APP)
-        }
-
-        val projected = LifeSignalDetailProjector.project(signal, settings)
-        val outcome = coalescer.evaluate(signal, notificationKey = input.notificationKey, nowMs = nowMs)
-
-        if (LocalNotificationLabBuffer.isLabActive()) {
-            LocalNotificationLabBuffer.record(
-                extracted = extracted,
-                signal = signal,
-                projected = projected,
-                detailLevelWire = settings.lifeSignalDetailLevel.wireValue,
-                throttleOutcome = outcome,
-            )
-        }
+        if (signal == null) return ThrottleOutcome(ThrottleDecision.SUPPRESSED_UNSELECTED_APP)
+        val payload = LifeSignalDetailProjector.project(signal, settings)
+        val projected = payload.copy(cardKey = wireKeys.getOrPut(signal.cardKey) { payload.cardKey })
+        // Only compare fields that are actually visible in this detail level.
+        val measured = signal.copy(
+            etaMinutes = projected.etaMinutes, progressPercent = projected.progressPercent,
+            destination = projected.destination, trainOrFlightNo = projected.trainOrFlightNo,
+            carriageSeat = projected.carriageSeat, gatePlatform = projected.gatePlatform,
+            pickupCode = projected.pickupCode, parcelCode = projected.parcelCode,
+            plateTail = projected.plateTail, movieOrMealSeat = projected.movieOrMealSeat,
+            delayMinutes = projected.delayMinutes, weatherAlertType = projected.weatherAlertType,
+            weatherSeverity = projected.weatherSeverity, rawText = "", rawTitle = "",
+        )
+        var replaced: String? = null
+        val outcome = coalescer.evaluate(measured, input.notificationKey, nowMs) { replaced = it }
+        replaced?.let { removeCard(it, settings) }
+        LocalNotificationLabBuffer.record(
+            extracted = extracted, signal = signal, projected = projected,
+            detailLevelWire = settings.lifeSignalDetailLevel.wireValue,
+            throttleOutcome = outcome, session = labSession,
+        )
 
         if (!outcome.shouldEmit) {
             return outcome
         }
 
+        if (!settings.sameNotificationGrant(privacySettingsStore.currentSettings())) {
+            return ThrottleOutcome(ThrottleDecision.SUPPRESSED_DISABLED)
+        }
         activeCardMap[projected.cardKey] = projected
         publishActiveCardsSnapshot()
-
-        // Auto-sync 12306 / 航旅纵横 / 飞常准 into active TripPlan (zero manual form filling!)
-        LifeCardRuleRegistry.toAutoTripPlan(signal)?.let { autoPlan ->
-            val sig = "${autoPlan.planId}|${autoPlan.status}|${autoPlan.carriageSeat}|${autoPlan.gatePlatform}|${autoPlan.delayMinutes}"
-            if (sig != lastSyncedAutoPlanSignature) {
-                lastSyncedAutoPlanSignature = sig
-                runCatching { travelCompanionController.saveTripPlan(autoPlan) }
+        val accepted = pushCardsToGateway(listOf(projected), emptyList(), settings, nowMs)
+        if (!accepted) {
+            coalescer.markUnconfirmed(signal.cardKey)
+            return outcome.copy(reasonZh = "已保留在本机，小屋尚未确认")
+        }
+        if (settings.lifeSignalDetailLevel in setOf(LifeSignalDetailLevel.RICH_COMPANION, LifeSignalDetailLevel.FULL_RAW) &&
+            settings.sameNotificationGrant(privacySettingsStore.currentSettings())
+        ) {
+            val plan = LifeCardRuleRegistry.toAutoTripPlan(measured)
+            val current = travelCompanionController.travelState.value.activePlan
+            if (plan != null && plan != lastPlan &&
+                (current == null || (current.source == "life_signal_auto" && current.planId == plan.planId))
+            ) {
+                if (travelCompanionController.saveTripPlan(plan) is GatewayResult.Success) lastPlan = plan
             }
         }
-
-        pushCardsToGateway(listOf(projected), emptyList(), settings, nowMs)
         return outcome
     }
 
@@ -217,25 +263,21 @@ class LifeSignalPipeline private constructor(
         removedKeys: List<String>,
         settings: PrivacySettings,
         nowMs: Long,
-    ) {
-        val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return
-        val token = authRepository.getActiveSessionToken() ?: return
+    ): Boolean {
         val batch = LifeSignalBatchRequest(
-            capturedAt = nowMs / 1000.0,
+            capturedAt = if (settings.lifeSignalDetailLevel == LifeSignalDetailLevel.MINIMAL) nowMs / 300_000L * 300.0 else nowMs / 1000.0,
             detailLevel = settings.lifeSignalDetailLevel.wireValue,
             proactiveTravelMode = settings.proactiveTravelMode.wireValue,
             cards = cards,
             removedCardKeys = removedKeys,
         )
-        val first = apiClient.uploadLifeSignals(baseUrl, token, batch)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
-                apiClient.uploadLifeSignals(latestBaseUrl, refreshed.data.sessionToken, batch)
-            }
+        val result = authRepository.executeWithAutoAuthRetry { url, token ->
+            if (authRepository.authState.value.pairingId != settings.pairingId ||
+                (cards.isNotEmpty() && !settings.sameNotificationGrant(privacySettingsStore.currentSettings()))
+            ) GatewayResult.Error("授权已变更")
+            else apiClient.uploadLifeSignals(url, token, batch)
         }
+        return result is GatewayResult.Success && result.data.accepted && !result.data.serverUnsupported
     }
 
     private fun publishActiveCardsSnapshot(nowSec: Double = System.currentTimeMillis() / 1000.0) {

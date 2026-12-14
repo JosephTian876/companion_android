@@ -705,8 +705,11 @@ class SettingsViewModel private constructor(
         }
     }
 
-    fun runNotificationLabSimulation(sample: LocalNotificationLabBuffer.SimulatorSample) {
-        val current = uiState.value.settings
+    fun runNotificationLabSimulation(
+        sample: LocalNotificationLabBuffer.SimulatorSample,
+        preview: LifeSignalDetailLevel,
+    ) {
+        val current = uiState.value.settings.copy(lifeSignalDetailLevel = preview)
         val pipeline = lifeSignalPipeline
         if (pipeline != null) {
             pipeline.runOfflineSimulation(sample, current)

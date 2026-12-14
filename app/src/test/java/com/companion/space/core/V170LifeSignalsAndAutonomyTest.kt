@@ -130,7 +130,7 @@ class V170LifeSignalsAndAutonomyTest {
         assertNull(rich.rawTitle)
         assertNull(rich.rawText)
 
-        // Level 3: BALANCED (default) — keeps seat/gate/dest/ETA, masks ID card & payment amount
+        // Free-form summaries cannot bypass field-level redaction.
         val signalWithSensitiveSummary = signal.copy(
             summary = "G102 05车12A 8B检票口 证件310101199501011234 实付¥553.00 退款16.80元",
         )
@@ -138,11 +138,9 @@ class V170LifeSignalsAndAutonomyTest {
         assertEquals("balanced", balanced.detailLevel)
         assertEquals("05车12A", balanced.carriageSeat)
         assertEquals("8B检票口", balanced.gatePlatform)
-        assertTrue(balanced.summary!!.contains("[证件号已遮蔽]"))
-        assertTrue(balanced.summary!!.contains("[金额已遮蔽]"))
-        assertFalse(balanced.summary!!.contains("310101199501011234"))
-        assertFalse(balanced.summary!!.contains("553.00"))
-        assertFalse(balanced.summary!!.contains("16.80元"))
+        assertNull(balanced.summary)
+        assertNull(balanced.pickupCode)
+        assertNull(balanced.parcelCode)
         assertNull(balanced.rawText)
 
         // Level 4: MINIMAL — stage & ETA bucket only
@@ -155,8 +153,17 @@ class V170LifeSignalsAndAutonomyTest {
         assertNull(minimal.destination)
         assertNull(minimal.trainOrFlightNo)
         assertNull(minimal.rawText)
-        assertEquals(0, minimal.ttlSeconds)
-        assertTrue(minimal.persist)
+        assertEquals(7200, minimal.ttlSeconds)
+        assertFalse(minimal.persist)
+        assertFalse(minimal.cardKey.contains(signal.trainOrFlightNo!!, ignoreCase = true))
+        assertTrue(minimal.cardKey != signal.cardKey)
+        assertNull(autoPlan.etaAt)
+        val gate = railInput.copy(packageName = "com.umetrip.android.msky.app",
+            title = "航班 CA1234 已落地", text = "登机口 C12，延误 15 分钟")
+        val arrival = LifeCardRuleRegistry.extract(TieredPayloadExtractor.extract(gate), settings)!!
+        assertEquals("flight", arrival.kind)
+        assertEquals("CA1234", arrival.trainOrFlightNo)
+        assertEquals("landed", arrival.stage)
 
         // Verify pickup code A218 preserved in FULL_RAW, RICH_COMPANION & BALANCED, stripped in MINIMAL
         val drinkInput = RawNotificationInput(
@@ -168,7 +175,7 @@ class V170LifeSignalsAndAutonomyTest {
         val drinkSig = LifeCardRuleRegistry.extract(TieredPayloadExtractor.extract(drinkInput), settings)!!
         assertEquals("A218", LifeSignalDetailProjector.project(drinkSig, LifeSignalDetailLevel.FULL_RAW).pickupCode)
         assertEquals("A218", LifeSignalDetailProjector.project(drinkSig, LifeSignalDetailLevel.RICH_COMPANION).pickupCode)
-        assertEquals("A218", LifeSignalDetailProjector.project(drinkSig, LifeSignalDetailLevel.BALANCED).pickupCode)
+        assertNull(LifeSignalDetailProjector.project(drinkSig, LifeSignalDetailLevel.BALANCED).pickupCode)
         assertNull(LifeSignalDetailProjector.project(drinkSig, LifeSignalDetailLevel.MINIMAL).pickupCode)
         // Transient TTL defaults to 4h (14400s), persist=false
         assertEquals(14400, LifeSignalDetailProjector.project(drinkSig, LifeSignalDetailLevel.BALANCED, transientTtlHours = 4, persistTransient = false).ttlSeconds)
@@ -176,7 +183,7 @@ class V170LifeSignalsAndAutonomyTest {
 
     // 2. Zero hardcoded un-overridable blocklist + custom package opt-in
     @Test
-    fun zeroHardcodedBlacklist_sensitiveDefaultsOff_butFreelyUnlockableByCategoryOrCustomAllowlist() {
+    fun sensitiveNotifications_needBothCategoryAndApp_andNeverForwardContent() {
         val defaultSettings = PrivacySettings()
         assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.tencent.mm", defaultSettings))
         assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.icbc", defaultSettings))
@@ -192,12 +199,16 @@ class V170LifeSignalsAndAutonomyTest {
         assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.eg.android.alipaygphone", masterOnly))
         assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.onepassword.android", masterOnly))
 
-        // User explicitly enables sensitive IM & finance categories -> 100% honored!
-        val userEnabledSensitive = masterOnly.copy(
+        // Sensitive categories also require selection of the specific app.
+        val categoriesOnly = masterOnly.copy(
             lifeSignalEnabledCategories = masterOnly.lifeSignalEnabledCategories +
                 LifeSignalCategory.SENSITIVE_IM.wireKey +
                 LifeSignalCategory.SENSITIVE_FINANCE.wireKey,
             lifeSignalDetailLevel = LifeSignalDetailLevel.FULL_RAW,
+        )
+        assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.tencent.mm", categoriesOnly))
+        val userEnabledSensitive = categoriesOnly.copy(
+            lifeSignalCustomPackages = listOf("com.tencent.mm", "com.eg.android.alipaygphone"),
         )
         assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.tencent.mm", userEnabledSensitive))
         assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.eg.android.alipaygphone", userEnabledSensitive))
@@ -210,16 +221,19 @@ class V170LifeSignalsAndAutonomyTest {
         val imSig = LifeCardRuleRegistry.extract(TieredPayloadExtractor.extract(imInput), userEnabledSensitive)
         assertNotNull(imSig)
         val imOut = LifeSignalDetailProjector.project(imSig!!, userEnabledSensitive)
-        assertEquals("晚上7点老地方见", imOut.rawText)
+        assertNull(imOut.rawText)
+        assertNull(imOut.rawTitle)
+        assertNull(imOut.summary)
+        assertTrue(imOut.appPackage.isBlank())
 
-        // User adds ANY arbitrary installed package (including banking or niche custom app) to custom allowlist!
+        // Selecting a package cannot grant an unselected category.
         val customAllowed = PrivacySettings(
             lifeSignalsEnabled = true,
             lifeSignalEnabledCategories = emptySet(),
             lifeSignalCustomPackages = listOf("com.icbc", "com.my.niche.campus.app"),
             lifeSignalDetailLevel = LifeSignalDetailLevel.FULL_RAW,
         )
-        assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.icbc", customAllowed))
+        assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.icbc", customAllowed))
         assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.my.niche.campus.app", customAllowed))
         val customInput = RawNotificationInput(
             notificationKey = "custom_1",
@@ -230,7 +244,8 @@ class V170LifeSignalsAndAutonomyTest {
         val customSig = LifeCardRuleRegistry.extract(TieredPayloadExtractor.extract(customInput), customAllowed)
         assertNotNull(customSig)
         assertEquals("custom_app", customSig!!.kind)
-        assertEquals(15, customSig.etaMinutes)
+        assertNull(customSig.etaMinutes)
+        assertNull(customSig.summary)
     }
 
     // 3. NowPlayingListenerService honors real activityPrivacyMode + 小宇宙播客
@@ -614,6 +629,17 @@ class V170LifeSignalsAndAutonomyTest {
         advanceTimeBy(8_500L)
         runCurrent()
         assertEquals(1, removedKeys.size)
+
+        coalescer.evaluate(arrivedSig, "first")
+        coalescer.evaluate(arrivedSig, "second")
+        coalescer.scheduleRemoval("first", this) { removedKeys += it }
+        advanceTimeBy(8_500L)
+        runCurrent()
+        assertEquals(1, removedKeys.size)
+        val replacement = arrivedSig.copy(cardKey = "replacement")
+        coalescer.evaluate(replacement, "second") { removedKeys += it }
+        assertEquals(2, removedKeys.size)
+        assertEquals(1, coalescer.activeCardCount())
     }
 
     // 6. All 6 Zero-Dependency System Native Signals + Health Connect ExerciseSessionRecord

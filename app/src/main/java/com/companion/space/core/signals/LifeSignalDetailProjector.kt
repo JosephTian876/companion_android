@@ -47,12 +47,24 @@ object LifeSignalDetailProjector {
             maxOf(clampedHours, 6) * 3600
         }
         val etaBucket = bucketizeEta(signal.etaMinutes)
-        val capturedAtSec = signal.capturedAtMs / 1000.0
+        val capturedAtSec = if (detailLevel == LifeSignalDetailLevel.MINIMAL) {
+            signal.capturedAtMs / 300_000L * 300.0
+        } else signal.capturedAtMs / 1000.0
+        val safeKey = java.util.UUID.randomUUID().toString()
+        if (signal.category == null || signal.category.isSensitiveOptIn) {
+            return LifeSignalCardPayload(
+                cardKey = safeKey, category = signal.categoryWire, stage = signal.stage, kind = signal.kind,
+                appPackage = "", appLabel = "", detailLevel = LifeSignalDetailLevel.MINIMAL.wireValue,
+                extractionTier = signal.extractedTier.wireValue, isOngoing = signal.isOngoing,
+                capturedAt = signal.capturedAtMs / 300_000L * 300.0, ttlSeconds = clampedHours * 3600, persist = false,
+                status = signal.stage, cardType = signal.kind,
+            )
+        }
         val sourceHint = signal.appLabel.ifBlank { signal.packageName }.takeIf { it.isNotBlank() }
 
         return when (detailLevel) {
             LifeSignalDetailLevel.FULL_RAW -> LifeSignalCardPayload(
-                cardKey = signal.cardKey,
+                cardKey = safeKey,
                 kind = signal.kind,
                 category = signal.categoryWire,
                 stage = signal.stage,
@@ -89,7 +101,7 @@ object LifeSignalDetailProjector {
             )
 
             LifeSignalDetailLevel.RICH_COMPANION -> LifeSignalCardPayload(
-                cardKey = signal.cardKey,
+                cardKey = safeKey,
                 kind = signal.kind,
                 category = signal.categoryWire,
                 stage = signal.stage,
@@ -126,7 +138,7 @@ object LifeSignalDetailProjector {
             )
 
             LifeSignalDetailLevel.BALANCED -> LifeSignalCardPayload(
-                cardKey = signal.cardKey,
+                cardKey = safeKey,
                 kind = signal.kind,
                 category = signal.categoryWire,
                 stage = signal.stage,
@@ -142,15 +154,15 @@ object LifeSignalDetailProjector {
                 trainOrFlightNo = signal.trainOrFlightNo,
                 carriageSeat = signal.carriageSeat,
                 gatePlatform = signal.gatePlatform,
-                pickupCode = signal.pickupCode,
-                parcelCode = signal.parcelCode,
+                pickupCode = null,
+                parcelCode = null,
                 storeOrBrand = maskBalancedText(signal.storeOrBrand),
                 plateTail = signal.plateTail,
                 movieOrMealSeat = signal.movieOrMealSeat,
                 delayMinutes = signal.delayMinutes,
                 weatherAlertType = signal.weatherAlertType,
                 weatherSeverity = signal.weatherSeverity,
-                summary = maskBalancedText(signal.summary),
+                summary = null,
                 rawTitle = null,
                 rawText = null,
                 ttlSeconds = ttlSeconds,
@@ -163,7 +175,7 @@ object LifeSignalDetailProjector {
             )
 
             LifeSignalDetailLevel.MINIMAL -> LifeSignalCardPayload(
-                cardKey = signal.cardKey,
+                cardKey = safeKey,
                 kind = signal.kind,
                 category = signal.categoryWire,
                 stage = signal.stage,
@@ -174,7 +186,7 @@ object LifeSignalDetailProjector {
                 isOngoing = signal.isOngoing,
                 etaMinutes = null,
                 etaBucket = etaBucket,
-                progressPercent = signal.progressPercent,
+                progressPercent = null,
                 destination = null,
                 trainOrFlightNo = null,
                 carriageSeat = null,
@@ -184,19 +196,19 @@ object LifeSignalDetailProjector {
                 storeOrBrand = null,
                 plateTail = null,
                 movieOrMealSeat = null,
-                delayMinutes = signal.delayMinutes,
-                weatherAlertType = signal.weatherAlertType,
-                weatherSeverity = signal.weatherSeverity,
+                delayMinutes = null,
+                weatherAlertType = null,
+                weatherSeverity = null,
                 summary = null,
                 rawTitle = null,
                 rawText = null,
-                ttlSeconds = ttlSeconds,
-                persist = persistTransient,
+                ttlSeconds = clampedHours * 3600,
+                persist = false,
                 capturedAt = capturedAtSec,
                 status = signal.stage,
                 source = null,
                 cardType = signal.kind,
-                progressPct = signal.progressPercent,
+                progressPct = null,
             )
         }
     }

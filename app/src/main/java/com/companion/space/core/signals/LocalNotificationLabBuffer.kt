@@ -41,13 +41,15 @@ object LocalNotificationLabBuffer {
 
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
+    private var generation = 0L
+
     fun isLabActive(): Boolean = labActive.get()
 
-    fun setLabActive(active: Boolean) {
-        labActive.set(active)
-        if (!active) {
-            clear()
-        }
+    fun currentSession(): Long? = synchronized(lock) { generation.takeIf { labActive.get() } }
+
+    fun setLabActive(active: Boolean) = synchronized(lock) {
+        if (labActive.getAndSet(active) == active) return@synchronized
+        clear()
     }
 
     fun record(
@@ -57,8 +59,9 @@ object LocalNotificationLabBuffer {
         detailLevelWire: String,
         throttleOutcome: ThrottleOutcome,
         isSimulated: Boolean = false,
+        session: Long? = currentSession(),
     ) {
-        if (!labActive.get() && !isSimulated) return
+        if (session == null) return
 
         val previewJson = if (projected != null) {
             runCatching { prettyJson.encodeToString(projected) }.getOrDefault("{}")
@@ -88,6 +91,7 @@ object LocalNotificationLabBuffer {
         )
 
         synchronized(lock) {
+            if (!labActive.get() || generation != session) return
             while (ring.size >= MAX_CAPACITY) {
                 ring.removeFirst()
             }
@@ -98,6 +102,7 @@ object LocalNotificationLabBuffer {
 
     fun clear() {
         synchronized(lock) {
+            generation++
             ring.clear()
             _entries.value = emptyList()
         }

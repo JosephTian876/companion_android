@@ -50,17 +50,16 @@ class ThrottleCoalescer(
         signal: ExtractedLifeSignal,
         notificationKey: String = signal.cardKey,
         nowMs: Long = clockMs(),
+        onReplaced: (String) -> Unit = {},
     ): ThrottleOutcome {
-        // Cancel any pending 8s removal debounce if this card was just refreshed/reposted!
-        pendingRemovals.remove(signal.cardKey)?.cancel()
-        cardKeyByNotificationKey[notificationKey]?.let { prevKey ->
-            pendingRemovals.remove(prevKey)?.cancel()
-        }
-        cardKeyByNotificationKey[notificationKey] = signal.cardKey
-
         val criticalSig = buildCriticalSignature(signal)
-
         synchronized(lock) {
+            pendingRemovals.remove(notificationKey)?.cancel()
+            val oldKey = cardKeyByNotificationKey.put(notificationKey, signal.cardKey)
+            if (oldKey != null && oldKey != signal.cardKey && !cardKeyByNotificationKey.containsValue(oldKey)) {
+                stateByCardKey.remove(oldKey)
+                onReplaced(oldKey)
+            }
             val prev = stateByCardKey[signal.cardKey]
             if (prev == null) {
                 val timestamps = ArrayDeque<Long>().apply { addLast(nowMs) }
@@ -116,6 +115,10 @@ class ThrottleCoalescer(
                     )
                 }
 
+                if (signal.etaMinutes != null && prev.etaMinutes == null) {
+                    recordEmitLocked(prev, signal, notificationKey, criticalSig, nowMs, countInOngoingWindow = true)
+                    return ThrottleOutcome(ThrottleDecision.EMIT_ETA_DELTA)
+                }
                 val etaDelta = if (signal.etaMinutes != null && prev.etaMinutes != null) {
                     abs(signal.etaMinutes - prev.etaMinutes)
                 } else {
@@ -187,30 +190,37 @@ class ThrottleCoalescer(
         scope: CoroutineScope,
         onConfirmedRemoved: suspend (cardKey: String) -> Unit,
     ): Boolean {
-        val cardKey = cardKeyByNotificationKey[notificationKey] ?: return false
-        pendingRemovals.remove(cardKey)?.cancel()
-        val job = scope.launch {
-            delay(removalDebounceMs)
-            val removed = synchronized(lock) {
-                cardKeyByNotificationKey.remove(notificationKey, cardKey)
-                stateByCardKey.remove(cardKey) != null
+        synchronized(lock) {
+            val cardKey = cardKeyByNotificationKey[notificationKey] ?: return false
+            pendingRemovals.remove(notificationKey)?.cancel()
+            val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                delay(removalDebounceMs)
+                val thisJob = checkNotNull(coroutineContext[Job])
+                val removed = synchronized(lock) {
+                    pendingRemovals.remove(notificationKey, thisJob) &&
+                        cardKeyByNotificationKey.remove(notificationKey, cardKey) &&
+                        !cardKeyByNotificationKey.containsValue(cardKey) &&
+                        stateByCardKey.remove(cardKey) != null
+                }
+                if (removed) onConfirmedRemoved(cardKey)
             }
-            pendingRemovals.remove(cardKey)
-            if (removed) {
-                onConfirmedRemoved(cardKey)
-            }
+            pendingRemovals[notificationKey] = job
+            job.start()
+            return true
         }
-        pendingRemovals[cardKey] = job
-        return true
+    }
+
+    fun markUnconfirmed(key: String) {
+        synchronized(lock) { stateByCardKey.remove(key) }
     }
 
     fun activeCardCount(): Int = synchronized(lock) { stateByCardKey.size }
 
     fun clear() {
-        pendingRemovals.values.forEach { it.cancel() }
-        pendingRemovals.clear()
-        cardKeyByNotificationKey.clear()
         synchronized(lock) {
+            pendingRemovals.values.forEach { it.cancel() }
+            pendingRemovals.clear()
+            cardKeyByNotificationKey.clear()
             stateByCardKey.clear()
         }
     }

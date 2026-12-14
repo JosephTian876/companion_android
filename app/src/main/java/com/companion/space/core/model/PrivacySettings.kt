@@ -116,7 +116,7 @@ enum class LifeSignalDetailLevel(
         wireValue = "full_raw",
         title = "全量原始共享",
         shortTitle = "全量原始",
-        subtitle = "所选应用的完整通知标题/正文、精确地址、座位/取餐/取件码及真实 Wi-Fi/蓝牙名本地直传",
+        subtitle = "已选生活类通知可包含标题、正文和取件码。敏感应用及未识别应用只传状态",
     ),
     RICH_COMPANION(
         wireValue = "rich_companion",
@@ -128,13 +128,13 @@ enum class LifeSignalDetailLevel(
         wireValue = "balanced",
         title = "平衡伴侣（默认）",
         shortTitle = "平衡伴侣",
-        subtitle = "保留目的地、车次/座位/检票口、店铺与 ETA，自动遮蔽身份证号与完整金额",
+        subtitle = "保留目的地、车次、座位、检票口和预计时间，不附通知正文或取件码",
     ),
     MINIMAL(
         wireValue = "minimal",
         title = "极简状态",
         shortTitle = "极简状态",
-        subtitle = "仅上传状态枚举与时间桶（如 检票中 / 已出餐），不传具体名称与原文",
+        subtitle = "仅分享状态及大致时间，不含具体名称、行程编号和原文",
     );
 
     companion object {
@@ -184,7 +184,7 @@ enum class LifeSignalCategoryGroup(
 ) {
     GOLD_PACK("核心生活包", "日常导航、票务、打车、外卖饮品、快递与极端天气预警"),
     EXPANSION_PACK("扩展场景包", "按需开启电影演出、专注计时、骑行、排号与生鲜酒旅"),
-    SENSITIVE_OPT_IN("高自主扩展类目", "默认未勾选；数据仅直连你自己的电脑，确认后可自由开启"),
+    SENSITIVE_OPT_IN("高自主扩展类目", "需同时选择类别和具体应用，只分享通知状态"),
 }
 
 enum class LifeSignalCategory(

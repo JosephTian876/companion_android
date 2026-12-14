@@ -87,11 +87,9 @@ class NowPlayingListenerService : NotificationListenerService() {
         serviceScope.launch {
             privacySettingsStore.settings.collect { settings ->
                 val privacyModeChanged = latestSettings.activityPrivacyMode != settings.activityPrivacyMode
+                lifeSignalPipeline.onSettingsChanged(latestSettings, settings)
                 latestSettings = settings
                 optInEnabled = settings.nowPlayingEnabled
-                if (!settings.lifeSignalsEnabled) {
-                    lifeSignalPipeline.clearAllState()
-                }
                 if (!optInEnabled) {
                     unregisterActiveSessionsListener()
                     unregisterControllerCallbacks()

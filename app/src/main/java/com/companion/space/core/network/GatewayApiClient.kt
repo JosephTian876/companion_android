@@ -784,18 +784,7 @@ class GatewayApiClient(
                     )
                 }
                 val root = raw.parseJsonObjectOrError()
-                    ?: return if (raw.code in 200..299) {
-                        capabilityCache?.markLifeSignalsSupported(baseUrl)
-                        GatewayResult.Success(
-                            LifeSignalPushResponse(
-                                accepted = true,
-                                count = request.cards.size,
-                                serverUnsupported = false,
-                            ),
-                        )
-                    } else {
-                        raw.toHttpError("生活感知信号同步失败 (HTTP ${raw.code})")
-                    }
+                    ?: return raw.toHttpError("小屋未确认生活动态")
                 if (!raw.isEnvelopeOk(root)) {
                     return raw.toEnvelopeError(root)
                 }
@@ -803,8 +792,8 @@ class GatewayApiClient(
                 val dataObj = root["data"] as? JsonObject
                 GatewayResult.Success(
                     LifeSignalPushResponse(
-                        accepted = dataObj?.booleanField("accepted") ?: true,
-                        count = dataObj?.intField("count") ?: request.cards.size,
+                        accepted = dataObj?.booleanField("accepted") == true,
+                        count = dataObj?.intField("count") ?: 0,
                         serverUnsupported = false,
                     ),
                 )

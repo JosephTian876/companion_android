@@ -693,7 +693,6 @@ fun SettingsScreen(
     if (showNotificationLabSheet) {
         LocalNotificationLabSheet(
             detailLevel = state.settings.lifeSignalDetailLevel,
-            onSelectDetailLevel = viewModel::setLifeSignalDetailLevel,
             onRunSimulation = viewModel::runNotificationLabSimulation,
             onDismiss = { showNotificationLabSheet = false },
         )
