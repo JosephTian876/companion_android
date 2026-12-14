@@ -162,6 +162,7 @@ class WifiHomeArrivalEvaluator(
 
     fun hydrate(state: PersistedWifiAnchorState) {
         synchronized(lock) {
+            baselineSeeded = false
             lastConfirmedAnchor = state.lastConfirmedAnchor
             leftHomeAtMs = state.lastLeftHomeAtMs
         }
@@ -374,6 +375,7 @@ class WifiAnchorDetector @Inject constructor(
         if (!started.compareAndSet(true, false)) return
         startupJob?.cancel()
         startupJob = null
+        _snapshot.value = WifiAnchorSnapshot()
         settingsCollectorJob?.cancel()
         settingsCollectorJob = null
         homeArrivalConfirmJob?.cancel()
@@ -420,12 +422,12 @@ class WifiAnchorDetector @Inject constructor(
                 "home" -> cur.copy(
                     wifiAnchorSalt = salt,
                     homeWifiAnchorHash = hash,
-                    homeWifiAnchorLabel = ssid,
+                    homeWifiAnchorLabel = "家",
                 )
                 "work" -> cur.copy(
                     wifiAnchorSalt = salt,
                     workWifiAnchorHash = hash,
-                    workWifiAnchorLabel = ssid,
+                    workWifiAnchorLabel = "公司",
                 )
                 else -> cur
             }
@@ -436,7 +438,7 @@ class WifiAnchorDetector @Inject constructor(
             runCatching { privacySettingsStore.saveWifiAnchorState(seeded) }
         }
         refreshCurrentWifiNow()
-        return Result.success(ssid)
+        return Result.success(if (kind == "home") "家" else "公司")
     }
 
     suspend fun clearWifiAnchor(kind: String) {

@@ -25,6 +25,7 @@ import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.signals.SystemContextSignalManager
 import com.companion.space.core.travel.TravelAppCategorySignal
 import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
 import com.companion.space.data.repository.LocationRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -287,8 +288,6 @@ class DeviceContextSyncManager @Inject constructor(
     suspend fun syncDeviceStatus(force: Boolean = false): GatewayResult<Boolean> {
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val sessionToken = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
 
         val settings = privacySettingsStore.currentSettings()
         if (!settings.deviceStatusSharingEnabled) {
@@ -323,12 +322,6 @@ class DeviceContextSyncManager @Inject constructor(
                 .joinToString(" ")
                 .ifBlank { "Android 设备" }
         }
-        val sysCtx = if (settings.systemContextSignalsEnabled) {
-            systemContextSignalManager.refreshSnapshot()
-            systemContextSignalManager.currentOutboundPayload(settings)
-        } else {
-            null
-        }
         val request = DeviceStatusRequest(
             deviceName = deviceName,
             platform = "android",
@@ -340,22 +333,9 @@ class DeviceContextSyncManager @Inject constructor(
             localTime = OffsetDateTime.now().toString(),
             timezone = ZoneId.systemDefault().id,
             proactiveTravelMode = settings.proactiveTravelMode.wireValue,
-            wifiAnchor = sysCtx?.wifiAnchor,
-            wifiSsid = sysCtx?.wifiSsid,
-            audioRoute = sysCtx?.audioRoute,
-            bluetoothDeviceName = sysCtx?.bluetoothDeviceName,
-            carBluetoothConnected = sysCtx?.carBluetoothConnected,
-            drivingQuietShield = sysCtx?.drivingQuietShield,
-            dndActive = sysCtx?.dndActive,
-            dndFilterMode = sysCtx?.dndFilterMode,
-            nextAlarmHourBucket = sysCtx?.nextAlarmHourBucket,
-            nextAlarmEpochSec = sysCtx?.nextAlarmEpochSec,
-            isEarlyRise = sysCtx?.isEarlyRise,
-            lowBatteryAlert = sysCtx?.lowBatteryAlert,
-            morningUnplug = sysCtx?.morningUnplug,
         )
 
-        val res = withAuthRetry(baseUrl, sessionToken) { activeBase, tok ->
+        val res = withAuthRetry(baseUrl, settings) { activeBase, tok ->
             apiClient.uploadDeviceStatus(activeBase, tok, request)
         }
         return when (res) {
@@ -382,8 +362,6 @@ class DeviceContextSyncManager @Inject constructor(
 
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val sessionToken = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
 
         val usageSample = if (settings.foregroundActivityEnabled && hasUsageStatsPermission(context)) {
             queryRecentForegroundApp(context, nowMs)
@@ -455,7 +433,7 @@ class DeviceContextSyncManager @Inject constructor(
             travelAppCategorySignal.record(null, nowMs)
         }
 
-        val res = withAuthRetry(baseUrl, sessionToken) { activeBase, tok ->
+        val res = withAuthRetry(baseUrl, settings) { activeBase, tok ->
             apiClient.uploadDeviceActivity(activeBase, tok, payload)
         }
         return when (res) {
@@ -472,10 +450,8 @@ class DeviceContextSyncManager @Inject constructor(
         if (!settings.screenHeartbeatEnabled) return GatewayResult.Success(false)
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val sessionToken = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
         val clientId = authRepository.authState.value.deviceId.ifBlank { "android_client" }
-        return withAuthRetry(baseUrl, sessionToken) { activeBase, tok ->
+        return withAuthRetry(baseUrl, settings) { activeBase, tok ->
             apiClient.sendScreenHeartbeat(
                 baseUrl = activeBase,
                 sessionToken = tok,
@@ -486,18 +462,19 @@ class DeviceContextSyncManager @Inject constructor(
 
     private suspend fun <T> withAuthRetry(
         initialBaseUrl: String,
-        initialToken: String,
+        settings: PrivacySettings,
         call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val first = call(initialBaseUrl, initialToken)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = initialToken)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
-                return call(latestBase, refreshed.data.sessionToken)
-            }
-        }
-        return first
+    ): GatewayResult<T> = authRepository.executeWithAutoAuthRetry(initialBaseUrl) { url, token ->
+        val current = privacySettingsStore.currentSettings()
+        if (current.pairingId != settings.pairingId ||
+            current.deviceStatusSharingEnabled != settings.deviceStatusSharingEnabled ||
+            current.screenHeartbeatEnabled != settings.screenHeartbeatEnabled ||
+            current.foregroundActivityEnabled != settings.foregroundActivityEnabled ||
+            current.activityPrivacyMode != settings.activityPrivacyMode ||
+            current.gentleRoutineEnabled != settings.gentleRoutineEnabled ||
+            current.nowPlayingEnabled != settings.nowPlayingEnabled ||
+            current.locationGrantId != settings.locationGrantId
+        ) GatewayResult.Error("设备共享设置已变化") else call(url, token)
     }
 
     companion object {

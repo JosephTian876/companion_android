@@ -682,9 +682,10 @@ fun SettingsScreen(
 
     if (showNotificationOnboardingSheet) {
         NotificationAccessOnboardingSheet(
+            enabled = state.settings.lifeSignalsEnabled || state.settings.nowPlayingEnabled,
             onPermissionVerified = {
                 viewModel.refreshSystemPermissions()
-                viewModel.showStatusHint("通知使用权已就绪并完成绑定")
+                viewModel.showStatusHint("已获得通知使用权")
             },
             onDismiss = { showNotificationOnboardingSheet = false },
         )

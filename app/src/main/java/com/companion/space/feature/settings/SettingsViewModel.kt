@@ -329,7 +329,7 @@ class SettingsViewModel private constructor(
                 .getOrDefault(false)
             val perms = runCatching { systemPermissionChecker.checkAll() }
                 .getOrDefault(SystemPermissionSnapshot())
-            val sysCtx = runCatching { systemContextSignalManager?.refreshSnapshot() }.getOrNull()
+            val sysCtx = systemContextSignalManager?.snapshot?.value
             local.update {
                 it.copy(
                     isHealthConnectAvailable = hcAvail,
@@ -593,9 +593,6 @@ class SettingsViewModel private constructor(
     fun setLifeSignalsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             privacySettingsRepository.update { it.copy(lifeSignalsEnabled = enabled) }
-            if (!enabled) {
-                lifeSignalPipeline?.clearAllState()
-            }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
         }
     }
@@ -637,12 +634,18 @@ class SettingsViewModel private constructor(
     }
 
     fun addCustomLifeSignalPackage(packageName: String) {
-        val clean = packageName.trim()
-        if (clean.isBlank()) return
+        val clean = com.companion.space.core.model.normalizedPackageName(packageName)
+            ?: return showStatusHint("每次只能添加一个完整应用包名")
         viewModelScope.launch {
-            privacySettingsRepository.update { cur ->
-                val exists = cur.lifeSignalCustomPackages.any { it.equals(clean, ignoreCase = true) }
-                if (exists) cur else cur.copy(lifeSignalCustomPackages = cur.lifeSignalCustomPackages + clean)
+            val added = runCatching {
+                privacySettingsRepository.update { cur ->
+                    if (clean in cur.lifeSignalCustomPackages) cur
+                    else cur.copy(lifeSignalCustomPackages = cur.lifeSignalCustomPackages + clean)
+                }
+            }
+            if (added.isFailure) {
+                showStatusHint("应用未添加，请稍后重试")
+                return@launch
             }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             local.update { it.copy(statusMessage = "已添加到自定义感知列表：$clean") }

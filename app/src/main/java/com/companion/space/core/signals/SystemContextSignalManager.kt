@@ -19,6 +19,7 @@ import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.travel.TravelAppCategorySignal
 import com.companion.space.core.travel.TravelCompanionCoordinator
 import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -155,8 +156,8 @@ object SystemNativeSignalEvaluators {
         localHour: Int,
     ): BatteryContextSnapshot {
         val pct = current.batteryPercent
-        val lowAlert = pct != null && pct <= 15.0 && !current.isCharging
-        val morningUnplug = wasChargingPreviously && !current.isCharging && localHour in 5..11
+        val lowAlert = current.chargingKnown && pct != null && pct <= 15.0 && !current.isCharging
+        val morningUnplug = current.chargingKnown && wasChargingPreviously && !current.isCharging && localHour in 5..11
         return BatteryContextSnapshot(
             batteryPercent = pct,
             charging = current.isCharging,
@@ -170,23 +171,20 @@ object SystemNativeSignalEvaluators {
         settings: PrivacySettings,
     ): SystemContextSignalPayload? {
         if (!settings.systemContextSignalsEnabled) return null
-        val detail = settings.lifeSignalDetailLevel
+        val device = snapshot.battery.takeIf { settings.deviceStatusSharingEnabled }
         return SystemContextSignalPayload(
-            wifiAnchor = snapshot.wifi.matchedAnchor,
-            wifiSsid = WifiAnchorMatcher.outboundSsidForDetailLevel(snapshot.wifi, detail),
+            wifiAnchor = snapshot.wifi.matchedAnchor.takeUnless { settings.isLocationStealthActive() },
             audioRoute = snapshot.route.audioRoute,
-            bluetoothDeviceName = AudioRouteClassifier.outboundDeviceName(snapshot.route, detail),
             carBluetoothConnected = snapshot.route.audioRoute == "car_audio",
             drivingQuietShield = snapshot.route.drivingQuietShield,
             dndActive = snapshot.dnd.dndActive,
             dndFilterMode = snapshot.dnd.filterMode,
             nextAlarmHourBucket = snapshot.nextAlarm.hourBucket,
-            nextAlarmEpochSec = snapshot.nextAlarm.triggerEpochMs?.let { it / 1000.0 },
             isEarlyRise = snapshot.nextAlarm.isEarlyRise,
-            batteryPercent = snapshot.battery.batteryPercent,
-            charging = snapshot.battery.charging,
-            lowBatteryAlert = snapshot.battery.lowBatteryAlert,
-            morningUnplug = snapshot.battery.morningUnplug,
+            batteryPercent = device?.batteryPercent,
+            charging = device?.charging,
+            lowBatteryAlert = device?.lowBatteryAlert,
+            morningUnplug = device?.morningUnplug,
             capturedAt = (snapshot.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()) / 1000.0,
         )
     }
@@ -306,6 +304,10 @@ class SystemContextSignalManager @Inject constructor(
         } else {
             deviceRouteDetector.stopMonitoring()
             unregisterSystemSignalReceiverIfNeeded()
+            _snapshot.value = SystemContextSnapshot()
+            lastChargingState = false
+            lastPushedSignature = ""
+            lastPushAtMs = 0L
         }
     }
 
@@ -360,7 +362,7 @@ class SystemContextSignalManager @Inject constructor(
             wasChargingPreviously = lastChargingState,
             localHour = localHour,
         )
-        lastChargingState = rawBattery.isCharging
+        if (rawBattery.chargingKnown) lastChargingState = rawBattery.isCharging
 
         val next = SystemContextSnapshot(
             wifi = wifi,
@@ -404,9 +406,9 @@ class SystemContextSignalManager @Inject constructor(
         snapshotOverride: SystemContextSnapshot? = null,
         nowMs: Long = System.currentTimeMillis(),
     ): GatewayResult<LifeSignalPushResponse>? {
-        val snap = snapshotOverride ?: refreshSnapshot()
         val settings = privacySettingsStore.currentSettings()
         if (!settings.systemContextSignalsEnabled) return null
+        val snap = snapshotOverride ?: refreshSnapshot()
 
         val payload = SystemNativeSignalEvaluators.buildOutboundPayload(snap, settings) ?: return null
         val sig = "${payload.wifiAnchor}|${payload.wifiSsid}|${payload.audioRoute}|${payload.drivingQuietShield}|${payload.dndActive}|${payload.nextAlarmHourBucket}|${payload.lowBatteryAlert}|${payload.morningUnplug}"
@@ -422,10 +424,15 @@ class SystemContextSignalManager @Inject constructor(
             proactiveTravelMode = settings.proactiveTravelMode.wireValue,
             systemContext = payload,
         )
-        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.uploadLifeSignals(activeBase, token, batch)
+        val res = authRepository.executeWithAutoAuthRetry(baseUrl) { activeBase, token ->
+            val current = privacySettingsStore.currentSettings()
+            if (current.pairingId != settings.pairingId || !current.systemContextSignalsEnabled ||
+                current.deviceStatusSharingEnabled != settings.deviceStatusSharingEnabled ||
+                current.locationGrantId != settings.locationGrantId
+            ) GatewayResult.Error("系统情景授权已变化")
+            else apiClient.uploadLifeSignals(activeBase, token, batch)
         }
-        if (res is GatewayResult.Success) {
+        if (res is GatewayResult.Success && res.data.accepted && !res.data.serverUnsupported) {
             lastPushedSignature = sig
             lastPushAtMs = nowMs
         }
@@ -441,23 +448,6 @@ class SystemContextSignalManager @Inject constructor(
                 homePlaceName = "家",
             )
         }
-    }
-
-    private suspend fun <T> withAutoAuthRetry(
-        initialBaseUrl: String,
-        call: suspend (baseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val token = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(initialBaseUrl, token)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
-                return call(latestBaseUrl, refreshed.data.sessionToken)
-            }
-        }
-        return first
     }
 
     companion object {

@@ -200,7 +200,6 @@ object LifeCardRuleRegistry {
         }
         val appLabel = resolveAppLabel(pkgLower, input.appLabel)
         val text = extracted.combinedText
-        if (text.isBlank() && !extracted.hasCustomRemoteViewsFallback) return null
 
         // Resolve effective category prioritizing Android Notification standard metadata first
         // (EXTRA_TEMPLATE / MessagingStyle / Notification.category / NotificationChannel) before heuristics
@@ -215,6 +214,10 @@ object LifeCardRuleRegistry {
         if (effectiveCategory != null &&
             (effectiveCategory.wireKey !in settings.lifeSignalEnabledCategories ||
                 (effectiveCategory.isSensitiveOptIn && !isCustomAllowed))
+        ) return null
+
+        if (text.isBlank() && !extracted.hasCustomRemoteViewsFallback &&
+            effectiveCategory != null && !effectiveCategory.isSensitiveOptIn
         ) return null
 
         return when (effectiveCategory) {

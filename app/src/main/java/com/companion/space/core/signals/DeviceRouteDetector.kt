@@ -89,7 +89,13 @@ object AudioRouteClassifier {
     fun isCarDeviceName(name: String?): Boolean {
         val clean = name?.trim().orEmpty()
         if (clean.isBlank()) return false
-        return CAR_DEVICE_NAME_KEYWORDS.any { clean.contains(it, ignoreCase = true) }
+        return CAR_DEVICE_NAME_KEYWORDS.any { name ->
+            val start = clean.indexOf(name, ignoreCase = true)
+            if (start < 0) false else {
+                val end = start + name.length
+                (start == 0 || !clean[start - 1].isLetter()) && (end == clean.length || !clean[end].isLetter())
+            }
+        }
     }
 
     fun classify(
@@ -284,6 +290,7 @@ class DeviceRouteDetector @Inject constructor(
             runCatching { context.unregisterReceiver(btReceiver) }
         }
         activeBtCarName = null
+        _snapshot.value = DeviceRouteSnapshot()
     }
 
     internal fun isMonitoringActive(): Boolean = started.get()

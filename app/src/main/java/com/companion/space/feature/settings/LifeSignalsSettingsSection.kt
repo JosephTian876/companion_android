@@ -430,7 +430,7 @@ fun LifeSignalsSettingsSection(
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "自由选择手机上任意已安装应用，不受内置分类限制",
+                    text = "敏感应用需同时选中对应类别和具体应用，只分享状态",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -474,8 +474,8 @@ fun LifeSignalsSettingsSection(
 
     // 3. 6 Zero-Dependency System Native Signals (Wi-Fi Anchor / BT Route / DND / Next Alarm / Battery)
     SectionToggleRow(
-        title = "系统原生情景感知（零耗电锚点）",
-        subtitle = "感知家/公司 Wi-Fi 瞬时到家、车载/耳机蓝牙（行车自动静音）、勿扰模式、下个早起闹钟与低电量",
+        title = "系统情景感知",
+        subtitle = "共享家或公司标签、音频设备类型、勿扰状态和闹钟时段。电量另由设备状态开关控制",
         checked = settings.systemContextSignalsEnabled,
         onCheckedChange = onSetSystemContextSignalsEnabled,
         modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_SYSTEM_CONTEXT_MASTER, focusCoordinator),
@@ -546,7 +546,7 @@ fun LifeSignalsSettingsSection(
                     )
                 }
                 Text(
-                    text = "默认仅使用本机加盐哈希比对，只上报「到家/公司」标签；切换至「全量原始」档时可共享真实 Wi-Fi 名称。",
+                    text = "网络名称仅在本机匹配，小屋只会收到家或公司标签。",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary,
                 )
@@ -850,10 +850,15 @@ private fun CustomInstalledAppPickerSheet(
     var manualPkg by remember { mutableStateOf("") }
     var installedApps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
     var isLoadingApps by remember { mutableStateOf(true) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var attempt by remember { mutableStateOf(0) }
     var pinSelectedFirst by remember { mutableStateOf(true) }
 
-    LaunchedEffect(Unit) {
-        installedApps = loadLaunchableInstalledApps(context)
+    LaunchedEffect(attempt) {
+        isLoadingApps = true
+        val fetched = runCatching { loadLaunchableInstalledApps(context) }
+        loadFailed = fetched.isFailure
+        installedApps = fetched.getOrDefault(emptyList())
         isLoadingApps = false
     }
 
@@ -942,6 +947,12 @@ private fun CustomInstalledAppPickerSheet(
             ) {
                 OutlinedTextField(
                     value = manualPkg,
+                    isError = manualPkg.isNotBlank() && com.companion.space.core.model.normalizedPackageName(manualPkg) == null,
+                    supportingText = {
+                        if (manualPkg.isNotBlank() && com.companion.space.core.model.normalizedPackageName(manualPkg) == null) {
+                            Text("请填写一个完整的包名")
+                        }
+                    },
                     onValueChange = { manualPkg = it },
                     label = { Text("手动添加包名 (如 com.example.app)") },
                     singleLine = true,
@@ -950,8 +961,8 @@ private fun CustomInstalledAppPickerSheet(
                 )
                 Button(
                     onClick = {
-                        val clean = manualPkg.trim()
-                        if (clean.contains('.') && clean.length >= 4) {
+                        val clean = com.companion.space.core.model.normalizedPackageName(manualPkg)
+                        if (clean != null) {
                             onAddPackage(clean)
                             manualPkg = ""
                         }
@@ -973,6 +984,7 @@ private fun CustomInstalledAppPickerSheet(
             ) {
                 val summaryText = when {
                     isLoadingApps -> "正在读取已安装应用…"
+                    loadFailed -> "读取失败 · 可重试或手动添加"
                     searchQuery.isNotBlank() -> "匹配 ${filtered.size} 款 · 已选 ${selectedPackageKeys.size} 个"
                     else -> "已选 ${selectedPackageKeys.size} 个 · 共 ${filtered.size} 款应用"
                 }
@@ -1010,7 +1022,11 @@ private fun CustomInstalledAppPickerSheet(
                     .height(340.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (!isLoadingApps && filtered.isEmpty()) {
+                if (loadFailed && !isLoadingApps) {
+                    item(key = "__retry__") {
+                        OutlinedButton(onClick = { attempt++ }) { Text("重新读取应用列表") }
+                    }
+                } else if (!isLoadingApps && filtered.isEmpty()) {
                     item(key = "__empty_state__") {
                         Text(
                             text = "未找到匹配应用，可尝试输入中文、拼音首字母或手动添加包名",
@@ -1076,19 +1092,17 @@ private fun CustomInstalledAppPickerSheet(
 
 private suspend fun loadLaunchableInstalledApps(context: Context): List<InstalledAppEntry> =
     withContext(Dispatchers.IO) {
-        runCatching {
-            val pm = context.packageManager
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = pm.queryIntentActivities(intent, 0)
-            val apps = resolved.mapNotNull { info ->
-                val pkg = info.activityInfo?.packageName?.trim().orEmpty()
-                if (pkg.isBlank() || pkg == context.packageName) return@mapNotNull null
-                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
-                InstalledAppEntry(packageName = pkg, label = label)
-            }
-                .distinctBy { it.packageName.lowercase() }
-                .sortedBy { it.label.lowercase() }
-            InstalledAppIconCache.default.seedInstalledLabels(apps.map { it.packageName to it.label })
-            apps
-        }.getOrDefault(emptyList())
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(intent, 0)
+        val apps = resolved.mapNotNull { info ->
+            val pkg = info.activityInfo?.packageName?.trim().orEmpty()
+            if (pkg.isBlank() || pkg == context.packageName) return@mapNotNull null
+            val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
+            InstalledAppEntry(packageName = pkg, label = label)
+        }
+            .distinctBy { it.packageName.lowercase() }
+            .sortedBy { it.label.lowercase() }
+        InstalledAppIconCache.default.seedInstalledLabels(apps.map { it.packageName to it.label })
+        apps
     }

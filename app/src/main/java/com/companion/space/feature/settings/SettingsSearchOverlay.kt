@@ -530,6 +530,7 @@ fun SettingsSearchOverlay(
     when (state.pendingPermissionPrompt) {
         Tier2PermissionPrompt.NOTIFICATION_ACCESS -> {
             NotificationAccessOnboardingSheet(
+                enabled = state.settings.lifeSignalsEnabled || state.settings.nowPlayingEnabled,
                 onPermissionVerified = {
                     viewModel.refreshPermissions()
                     viewModel.dismissPermissionPrompt()

@@ -745,6 +745,19 @@ class V170LifeSignalsAndAutonomyTest {
         assertTrue(outbound.drivingQuietShield)
         assertTrue(outbound.dndActive)
         assertTrue(outbound.isEarlyRise)
+        val off = SystemNativeSignalEvaluators.buildOutboundPayload(
+            snap, balancedSettings.copy(deviceStatusSharingEnabled = false, lifeSignalDetailLevel = LifeSignalDetailLevel.FULL_RAW),
+        )!!
+        assertNull(off.batteryPercent)
+        assertNull(off.charging)
+        assertNull(off.nextAlarmEpochSec)
+        assertNull(off.bluetoothDeviceName)
+        assertNull(off.wifiSsid)
+        assertFalse(AudioRouteClassifier.isCarDeviceName("Audio Buds"))
+        assertFalse(SystemNativeSignalEvaluators.evaluateBattery(DeviceBatterySnapshot(), true, 7).morningUnplug)
+        assertNull(com.companion.space.core.model.normalizedPackageName("com.example.a,com.example.b"))
+        assertNull(com.companion.space.core.model.normalizedPackageName("com.example.a\ncom.example.b"))
+        assertEquals("com.example.one", com.companion.space.core.model.normalizedPackageName(" Com.Example.One "))
 
         // Health Connect ExerciseSessionRecord mapping & fusion
         assertEquals("run" to "跑步", HealthConnectBridge.mapExerciseType(ExerciseSessionRecord.EXERCISE_TYPE_RUNNING))

@@ -18,6 +18,7 @@ import com.companion.space.core.model.HapticIntensity
 import com.companion.space.core.model.LifeSignalDetailLevel
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.normalizedPackageName
 import com.companion.space.core.model.ProactiveTravelMode
 import com.companion.space.core.model.ReaderFontChoice
 import com.companion.space.core.model.ReaderLineSpacing
@@ -202,19 +203,16 @@ class PrivacySettingsStore(
             .sorted()
             .joinToString("\n")
         prefs[KEY_LIFE_SIGNAL_CUSTOM_PACKAGES] = updated.lifeSignalCustomPackages
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .joinToString("\n")
+            .mapNotNull(::normalizedPackageName).distinct().joinToString("\n")
         prefs[KEY_LIFE_SIGNAL_DETAIL_LEVEL] = updated.lifeSignalDetailLevel.name
         prefs[KEY_LIFE_SIGNAL_TRANSIENT_TTL_HOURS] = updated.lifeSignalTransientTtlHours.coerceIn(2, 6)
         prefs[KEY_LIFE_SIGNAL_PERSIST_TRANSIENT] = updated.lifeSignalPersistTransient
         prefs[KEY_SYSTEM_CONTEXT_SIGNALS_ENABLED] = updated.systemContextSignalsEnabled
         prefs[KEY_PROACTIVE_TRAVEL_MODE] = updated.proactiveTravelMode.name
         prefs[KEY_HOME_WIFI_ANCHOR_HASH] = updated.homeWifiAnchorHash
-        prefs[KEY_HOME_WIFI_ANCHOR_LABEL] = updated.homeWifiAnchorLabel
+        prefs[KEY_HOME_WIFI_ANCHOR_LABEL] = if (updated.homeWifiAnchorHash.isBlank()) updated.homeWifiAnchorLabel else "家"
         prefs[KEY_WORK_WIFI_ANCHOR_HASH] = updated.workWifiAnchorHash
-        prefs[KEY_WORK_WIFI_ANCHOR_LABEL] = updated.workWifiAnchorLabel
+        prefs[KEY_WORK_WIFI_ANCHOR_LABEL] = if (updated.workWifiAnchorHash.isBlank()) updated.workWifiAnchorLabel else "公司"
         prefs[KEY_WIFI_ANCHOR_SALT] = updated.wifiAnchorSalt
 
         prefs[KEY_LOCATION_GRANT_ID] = updated.locationGrantId
@@ -298,12 +296,8 @@ class PrivacySettingsStore(
             .filter { it.isNotBlank() }
             .toSet()
 
-        val customSignalPackages = prefs[KEY_LIFE_SIGNAL_CUSTOM_PACKAGES]
-            .orEmpty()
-            .split('\n', ',')
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
+        val customSignalPackages = prefs[KEY_LIFE_SIGNAL_CUSTOM_PACKAGES].orEmpty()
+            .lineSequence().mapNotNull(::normalizedPackageName).distinct().toList()
 
         // Backward-compatible resolution for the unified travel companion mode:
         // 1. Prefer canonical `unified_travel_mode` when present.

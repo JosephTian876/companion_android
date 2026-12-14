@@ -187,6 +187,11 @@ enum class LifeSignalCategoryGroup(
     SENSITIVE_OPT_IN("高自主扩展类目", "需同时选择类别和具体应用，只分享通知状态"),
 }
 
+private val packageNamePattern = Regex("[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+")
+
+fun normalizedPackageName(input: String): String? =
+    input.trim().takeIf { it.length <= 255 && packageNamePattern.matches(it) }?.lowercase()
+
 enum class LifeSignalCategory(
     val wireKey: String,
     val title: String,

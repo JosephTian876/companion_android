@@ -615,9 +615,9 @@ data class SystemContextSignalPayload(
     @SerialName("next_alarm_epoch_sec") val nextAlarmEpochSec: Double? = null,
     @SerialName("is_early_rise") val isEarlyRise: Boolean = false,
     @SerialName("battery_percent") val batteryPercent: Double? = null,
-    val charging: Boolean = false,
-    @SerialName("low_battery_alert") val lowBatteryAlert: Boolean = false,
-    @SerialName("morning_unplug") val morningUnplug: Boolean = false,
+    val charging: Boolean? = null,
+    @SerialName("low_battery_alert") val lowBatteryAlert: Boolean? = null,
+    @SerialName("morning_unplug") val morningUnplug: Boolean? = null,
     @SerialName("captured_at") val capturedAt: Double = 0.0,
 )
 

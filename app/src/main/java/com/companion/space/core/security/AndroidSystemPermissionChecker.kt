@@ -1,17 +1,13 @@
 package com.companion.space.core.security
 
 import android.Manifest
-import android.app.AppOpsManager
-import android.app.usage.UsageStatsManager
+import androidx.core.app.NotificationManagerCompat
 import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.PowerManager
-import android.os.Process
-import android.provider.Settings
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
@@ -58,52 +54,11 @@ class AndroidSystemPermissionChecker @Inject constructor(
     }
 
     private fun checkUsageAccessPermission(): Boolean = runCatching {
-        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            appOps?.unsafeCheckOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                context.packageName,
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            appOps?.checkOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                context.packageName,
-            )
-        }
-        val opAllowed = when (mode) {
-            AppOpsManager.MODE_ALLOWED -> true
-            AppOpsManager.MODE_DEFAULT -> ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.PACKAGE_USAGE_STATS,
-            ) == PackageManager.PERMISSION_GRANTED
-            else -> false
-        }
-        if (opAllowed) return@runCatching true
-        if (mode == AppOpsManager.MODE_IGNORED || mode == AppOpsManager.MODE_ERRORED) {
-            return@runCatching false
-        }
-        // Fallback probe via UsageStatsManager for OEM ROMs where AppOps reports MODE_DEFAULT
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return@runCatching false
-        val endMs = System.currentTimeMillis()
-        val startMs = endMs - 60L * 60L * 1000L
-        !usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startMs, endMs).isNullOrEmpty()
+        com.companion.space.core.activity.DeviceContextSyncManager.hasUsageStatsPermission(context)
     }.getOrDefault(false)
 
     private fun checkNotificationListenerPermission(): Boolean = runCatching {
-        if (NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)) {
-            return@runCatching true
-        }
-        val enabledFlat = Settings.Secure.getString(
-            context.contentResolver,
-            "enabled_notification_listeners",
-        ).orEmpty()
-        enabledFlat.split(':').any { entry ->
-            entry.startsWith("${context.packageName}/") || entry == context.packageName
-        }
+        com.companion.space.core.activity.NowPlayingListenerService.isNotificationAccessGranted(context)
     }.getOrDefault(false)
 
     private suspend fun readGrantedHealthPermissions(): Set<String> {
