@@ -626,6 +626,7 @@ data class TimeCapsuleDiaryRecord(
     val syncedAtMs: Long = 0L,
     val syncMomentId: String = "",
     val stableId: String = "",
+    val paused: Boolean = false,
 )
 
 @Serializable
@@ -723,8 +724,7 @@ data class TimeCapsuleSummary(
  *    failure rolls back the database AND cleans up newly extracted media without touching old files.
  * 3. **Content-Addressed SHA-256 Media Deduplication**: restored files are stored as
  *    `restored_media/<sha256>.<ext>` so importing multiple backups NEVER overwrites old photos.
- * 4. **Stable Diary Identity**: matches by `syncMomentId` / `stableId` / `createdAtMs` so editing
- *    a diary's title NEVER produces duplicates on restore.
+ * 4. Handwritten entries retain their local id across edits, sharing and restore.
  * 5. **Full `content://` URI Export**: streams Android gallery URIs via `ContentResolver`.
  * 6. **100% Backwards-Compatible v1 Reader**: seamlessly reads legacy `CSPACE01` archives.
  */
@@ -886,8 +886,9 @@ class TimeCapsuleBackupManager private constructor(
                     isPinned = d.isPinned,
                     isDraft = d.isDraft,
                     syncedAtMs = d.syncedAtMs,
-                    syncMomentId = d.syncMomentId,
-                    stableId = computeStableDiaryId(d),
+                    syncMomentId = d.syncMomentId.takeIf { d.syncedAtMs > 0L && it != "pending" }.orEmpty(),
+                    stableId = "id:" + d.stableId,
+                    paused = d.syncMomentId == "pending" || d.delivery == "paused",
                 )
             }
             val anniversaryRecords = anniversaries.map { a ->
@@ -1316,41 +1317,28 @@ class TimeCapsuleBackupManager private constructor(
         var mergedMoments = 0
 
         transactionRunner {
-            // 1. Diaries: match by syncMomentId -> stableId -> unique createdAtMs -> legacy createdAtMs|title
-            //    so renaming a diary title NEVER causes duplicate rows on restore!
-            val existingDiaryList = diaryEntryDao.getAll()
-            val bySyncMomentId = existingDiaryList
-                .filter { it.syncMomentId.isNotBlank() }
-                .associateBy { it.syncMomentId }
-                .toMutableMap()
-            val byStableId = existingDiaryList
-                .associateBy { computeStableDiaryId(it) }
-                .toMutableMap()
-            val byCreatedAt = existingDiaryList
-                .filter { it.createdAtMs > 0L }
-                .groupBy { it.createdAtMs }
-                .filterValues { it.size == 1 }
-                .mapValues { it.value.first() }
-                .toMutableMap()
-            val byLegacyKey = existingDiaryList
-                .associateBy { "${it.createdAtMs}|${it.title}" }
-                .toMutableMap()
-
+            // Only a persisted identity can replace a local entry. Legacy timestamps, titles,
+            // "pending" and remote moment ids are not unique across devices or pairings.
+            val byStableId = diaryEntryDao.getAll().associateBy { it.stableId }.toMutableMap()
+            val legacyOccurrences = mutableMapOf<String, Int>()
+            val seenIds = mutableSetOf<String>()
             diaries.forEach { d ->
-                val incomingStableId = d.stableId.trim().ifBlank {
-                    computeStableDiaryId(
-                        createdAtMs = d.createdAtMs,
-                        authorRole = d.authorRole,
-                        syncMomentId = d.syncMomentId,
-                    )
+                val stableId = if (d.stableId.startsWith("id:")) {
+                    d.stableId.removePrefix("id:").also {
+                        if (it.isBlank() || it.length > 128 || !seenIds.add(it)) {
+                            throw TimeCapsuleFormatException("手记编号缺失或重复，已取消恢复")
+                        }
+                    }
+                } else {
+                    val digest = sha256HexOfBytes(json.encodeToString(d).encodeToByteArray())
+                    val index = legacyOccurrences.getOrDefault(digest, 0)
+                    legacyOccurrences[digest] = index + 1
+                    "legacy-$digest-$index"
                 }
-                val existing = d.syncMomentId.takeIf { it.isNotBlank() }?.let { bySyncMomentId[it] }
-                    ?: byStableId[incomingStableId]
-                    ?: d.createdAtMs.takeIf { it > 0L }?.let { byCreatedAt[it] }
-                    ?: byLegacyKey["${d.createdAtMs}|${d.title}"]
-
-                val resolvedImage = resolveRestoredRef(d.imageRef).ifBlank { existing?.imageUri.orEmpty() }
-                val resolvedAudio = resolveRestoredRef(d.audioRef).ifBlank { existing?.audioUri.orEmpty() }
+                val existing = byStableId[stableId]
+                val paused = d.paused || d.syncMomentId == "pending"
+                val resolvedImage = resolveRestoredRef(d.imageRef)
+                val resolvedAudio = resolveRestoredRef(d.audioRef)
                 val entity = DiaryEntryEntity(
                     id = existing?.id ?: 0L,
                     title = d.title,
@@ -1366,16 +1354,14 @@ class TimeCapsuleBackupManager private constructor(
                     audioUri = resolvedAudio,
                     isPinned = d.isPinned,
                     isDraft = d.isDraft,
-                    syncedAtMs = d.syncedAtMs,
-                    syncMomentId = d.syncMomentId,
+                    stableId = stableId,
+                    syncedAtMs = if (paused) 0L else d.syncedAtMs,
+                    syncMomentId = if (paused) "" else d.syncMomentId,
+                    delivery = if (paused) "paused" else "",
                 )
                 if (existing == null || d.updatedAtMs > existing.updatedAtMs) {
                     val savedId = diaryEntryDao.upsert(entity)
-                    val stored = entity.copy(id = if (savedId > 0L) savedId else entity.id)
-                    if (stored.syncMomentId.isNotBlank()) bySyncMomentId[stored.syncMomentId] = stored
-                    byStableId[incomingStableId] = stored
-                    if (stored.createdAtMs > 0L) byCreatedAt[stored.createdAtMs] = stored
-                    byLegacyKey["${stored.createdAtMs}|${stored.title}"] = stored
+                    byStableId[stableId] = entity.copy(id = if (savedId > 0L) savedId else entity.id)
                     mergedDiaries++
                 }
             }
@@ -1686,23 +1672,6 @@ class TimeCapsuleBackupManager private constructor(
         private const val KIND_MOMENT = "moment"
 
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
-
-        internal fun computeStableDiaryId(entity: DiaryEntryEntity): String =
-            computeStableDiaryId(
-                createdAtMs = entity.createdAtMs,
-                authorRole = entity.authorRole,
-                syncMomentId = entity.syncMomentId,
-            )
-
-        internal fun computeStableDiaryId(
-            createdAtMs: Long,
-            authorRole: String,
-            syncMomentId: String,
-        ): String {
-            val cleanMoment = syncMomentId.trim()
-            if (cleanMoment.isNotEmpty()) return "moment:$cleanMoment"
-            return "diary:$createdAtMs:${authorRole.trim()}"
-        }
 
         internal fun bytesToHex(bytes: ByteArray): String {
             val out = CharArray(bytes.size * 2)

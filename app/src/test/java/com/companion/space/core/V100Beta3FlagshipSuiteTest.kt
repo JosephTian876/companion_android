@@ -892,6 +892,52 @@ class V100Beta3FlagshipSuiteTest {
             val v1Diary = dstDb.diaryEntryDao().getAll().first { it.title == "旧版 v1 胶囊日记" }
             assertArrayEquals(bytesB, File(v1Diary.imageUri).readBytes())
 
+            // Same title, timestamp, author and pending marker must not cause a collision.
+            val twins = listOf("甲", "乙").map { body ->
+                DiaryEntryEntity(
+                    title = "同名", content = body, createdAtMs = 77L, updatedAtMs = 77L,
+                    syncMomentId = "pending", imageUri = photoA.absolutePath,
+                )
+            }
+            twins.forEach { srcDb.diaryEntryDao().insert(it) }
+            suspend fun roundTrip() {
+                val output = ByteArrayOutputStream()
+                srcManager.exportToStream(output, "capsule-v2-pass", 10_000).getOrThrow()
+                repeat(2) {
+                    dstManager.importFromStream(ByteArrayInputStream(output.toByteArray()), "capsule-v2-pass").getOrThrow()
+                }
+            }
+            roundTrip()
+            val restoredTwins = dstDb.diaryEntryDao().getAll().filter { it.title == "同名" }
+            assertEquals(2, restoredTwins.size)
+            assertEquals(setOf("甲", "乙"), restoredTwins.map { it.content }.toSet())
+            assertEquals(2, restoredTwins.map { it.stableId }.distinct().size)
+            assertTrue(restoredTwins.all { it.delivery == "paused" && it.syncMomentId.isBlank() })
+            assertTrue(dstDb.diaryEntryDao().getPendingSync().isEmpty())
+            val edited = srcDb.diaryEntryDao().getAll().first { it.content == "甲" }
+            srcDb.diaryEntryDao().upsert(edited.copy(updatedAtMs = 78L, imageUri = ""))
+            roundTrip()
+            assertTrue(dstDb.diaryEntryDao().getAll().first { it.content == "甲" }.imageUri.isBlank())
+            assertTrue(File(dstDb.diaryEntryDao().getAll().first { it.content == "乙" }.imageUri).isFile)
+            val legacyTwins = TimeCapsulePayload(
+                diaries = twins.map {
+                    TimeCapsuleDiaryRecord(
+                        title = "旧版同名", content = it.content, createdAtMs = 77L, updatedAtMs = 77L,
+                        syncMomentId = "pending", stableId = "moment:pending",
+                    )
+                },
+            )
+            val legacyArchive = TimeCapsuleCrypto.encrypt(
+                json.encodeToString(legacyTwins).encodeToByteArray(), "legacy-v1-pass", 10_000,
+            )
+            repeat(2) {
+                dstManager.importFromStream(ByteArrayInputStream(legacyArchive), "legacy-v1-pass").getOrThrow()
+            }
+            val restoredLegacy = dstDb.diaryEntryDao().getAll().filter { it.title == "旧版同名" }
+            assertEquals(2, restoredLegacy.size)
+            assertTrue(restoredLegacy.all { it.delivery == "paused" })
+            assertTrue(dstDb.diaryEntryDao().getPendingSync().isEmpty())
+
             // Atomic Room withTransaction rollback test: throw exception on DAO group 4 (localBooks)!
             val preDiaryCount = dstDb.diaryEntryDao().getAll().size
             val preGameWins = dstDb.gameStatsDao().getByType("native_v2:gomoku")!!.userWins

@@ -308,9 +308,10 @@ class NotebookViewModel private constructor(
 
     fun deleteEntry(entry: DiaryEntry) {
         viewModelScope.launch {
-            NotebookMediaStorage.deleteLocalFileSafely(entry.imageUri)
-            NotebookMediaStorage.deleteLocalFileSafely(entry.audioUri)
-            localJournalRepository.deleteById(entry.id)
+            if (runCatching { localJournalRepository.deleteById(entry.id) }.isFailure) {
+                filterState.update { it.copy(feedbackMessage = "没有删除这篇手记，请重试") }
+                return@launch
+            }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             filterState.update { it.copy(feedbackMessage = "已删除该篇手记") }
         }

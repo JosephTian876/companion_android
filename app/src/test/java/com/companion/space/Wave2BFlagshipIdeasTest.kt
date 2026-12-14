@@ -547,6 +547,12 @@ class Wave2BFlagshipIdeasTest {
         override suspend fun getAll(): List<DiaryEntryEntity> = items.toList()
         override suspend fun getById(id: Long): DiaryEntryEntity? = items.firstOrNull { it.id == id }
         override suspend fun insert(entity: DiaryEntryEntity): Long = upsert(entity)
+        override suspend fun attachmentInUse(path: String) = items.any { it.imageUri == path || it.audioUri == path }
+        override suspend fun updateExisting(entity: DiaryEntryEntity): Int {
+            if (getById(entity.id) == null) return 0
+            upsert(entity)
+            return 1
+        }
         override suspend fun upsert(entity: DiaryEntryEntity): Long {
             val id = if (entity.id > 0L) entity.id else nextId++
             items.removeAll { it.id == id }

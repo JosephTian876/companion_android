@@ -121,6 +121,15 @@ interface DiaryEntryDao {
     )
     suspend fun getPendingSync(): List<DiaryEntryEntity>
 
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM diary_entries WHERE image_uri = :path OR audio_uri = :path) " +
+            "OR EXISTS(SELECT 1 FROM local_books WHERE local_path = :path)"
+    )
+    suspend fun attachmentInUse(path: String): Boolean
+
+    @androidx.room.Update
+    suspend fun updateExisting(entity: DiaryEntryEntity): Int
+
     @Query("DELETE FROM diary_entries WHERE id = :id")
     suspend fun deleteById(id: Long)
 }

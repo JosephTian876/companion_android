@@ -195,8 +195,11 @@ fun NoteEditorScreen(
         }
         voiceController.stopPlayback()
         isPlayingAudio = false
-        viewModel.flushDraftNow(markAsFinal = false)
-        onNavigateBack()
+        if (state.noteId > 0L && !state.hasMeaningfulContent) {
+            showDeleteConfirm = true
+        } else {
+            viewModel.saveAndLeave(onNavigateBack)
+        }
     }
 
     val backVisualState = rememberPredictiveBackState()
@@ -283,7 +286,7 @@ fun NoteEditorScreen(
             }
             Button(
                 onClick = viewModel::shareToCompanion,
-                enabled = !state.isSharing && state.hasMeaningfulContent,
+                enabled = !isRecording && !state.isSharing && state.hasMeaningfulContent,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
@@ -345,6 +348,15 @@ fun NoteEditorScreen(
                     }
                 }
             }
+        }
+
+        if (!state.isLoaded) {
+            if (state.feedbackMessage == null) {
+                Text("正在打开手记…", modifier = Modifier.padding(20.dp), color = colors.textSecondary)
+            } else {
+                TextButton(onClick = { viewModel.loadNote(noteId) }) { Text("重新读取") }
+            }
+            return@Column
         }
 
         // Scrollable Warm-Paper Writing Canvas

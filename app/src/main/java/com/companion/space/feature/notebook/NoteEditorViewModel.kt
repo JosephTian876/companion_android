@@ -81,11 +81,21 @@ class NoteEditorViewModel @Inject constructor(
     private val saveMutex = Mutex()
     private var autoSaveJob: Job? = null
     private var loadedForId: Long? = null
+    private var savedNote: DiaryEntry? = null
+    private var editVersion = 0L
+    private var savedVersion = 0L
+    private var loadJob: Job? = null
 
     fun loadNote(rawNoteId: Long) {
         if (loadedForId == rawNoteId && _uiState.value.isLoaded) return
         loadedForId = rawNoteId
-        viewModelScope.launch {
+        loadJob?.cancel()
+        autoSaveJob?.cancel()
+        savedNote = null
+        editVersion = 0L
+        savedVersion = 0L
+        _uiState.value = NoteEditorUiState()
+        loadJob = viewModelScope.launch {
             val settings = runCatching { privacySettingsRepository.settings.first() }.getOrNull()
             val presence = companionRepository.presence.value
             val role = settings?.customRoleAlias?.trim().orEmpty()
@@ -93,8 +103,10 @@ class NoteEditorViewModel @Inject constructor(
                 .ifBlank { "伙伴" }
 
             if (rawNoteId > 0L) {
-                val existing = localJournalRepository.getById(rawNoteId)
+                val existing = runCatching { localJournalRepository.getById(rawNoteId) }.getOrNull()
+                if (loadedForId != rawNoteId) return@launch
                 if (existing != null) {
+                    savedNote = existing
                     _uiState.value = NoteEditorUiState(
                         noteId = existing.id,
                         isLoaded = true,
@@ -117,6 +129,8 @@ class NoteEditorViewModel @Inject constructor(
                     )
                     return@launch
                 }
+                _uiState.update { it.copy(feedbackMessage = "没有读到这篇手记，请返回后重试") }
+                return@launch
             }
 
             // New note: auto-attach current weather & city context cleanly (zero hardcoded cities!)
@@ -201,41 +215,30 @@ class NoteEditorViewModel @Inject constructor(
 
     fun attachImage(localPath: String) {
         if (localPath.isBlank()) return
-        val oldPath = _uiState.value.imageUri
-        if (oldPath.isNotBlank() && oldPath != localPath) {
-            NotebookMediaStorage.deleteLocalFileSafely(oldPath)
-        }
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         _uiState.update { it.copy(imageUri = localPath, saveStatusText = "已添加图片") }
         scheduleDebouncedDraftSave()
     }
 
     fun removeImage() {
-        val oldPath = _uiState.value.imageUri
-        if (oldPath.isNotBlank()) NotebookMediaStorage.deleteLocalFileSafely(oldPath)
         _uiState.update { it.copy(imageUri = "") }
         scheduleDebouncedDraftSave()
     }
 
     fun attachAudio(localPath: String) {
         if (localPath.isBlank()) return
-        val oldPath = _uiState.value.audioUri
-        if (oldPath.isNotBlank() && oldPath != localPath) {
-            NotebookMediaStorage.deleteLocalFileSafely(oldPath)
-        }
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         _uiState.update { it.copy(audioUri = localPath, saveStatusText = "已添加语音备忘") }
         scheduleDebouncedDraftSave()
     }
 
     fun removeAudio() {
-        val oldPath = _uiState.value.audioUri
-        if (oldPath.isNotBlank()) NotebookMediaStorage.deleteLocalFileSafely(oldPath)
         _uiState.update { it.copy(audioUri = "") }
         scheduleDebouncedDraftSave()
     }
 
     private fun scheduleDebouncedDraftSave() {
+        editVersion++
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
             delay(AUTO_DRAFT_DEBOUNCE_MS)
@@ -257,7 +260,12 @@ class NoteEditorViewModel @Inject constructor(
 
     internal suspend fun persistNow(markAsFinal: Boolean): DiaryEntry? = saveMutex.withLock {
         val cur = _uiState.value
-        if (cur.isDeleted || !cur.hasMeaningfulContent) return@withLock null
+        if (!cur.isLoaded || cur.isDeleted || !cur.hasMeaningfulContent) return@withLock null
+        val previous = savedNote
+        val revision = editVersion
+        if (previous != null && revision == savedVersion && (!markAsFinal || !previous.isDraft)) {
+            return@withLock previous
+        }
         val now = System.currentTimeMillis()
         val resolvedTitle = cur.title.trim().ifBlank {
             cur.content.trim().lineSequence().firstOrNull()?.take(24)?.trim().orEmpty().ifBlank { "随手一记" }
@@ -267,9 +275,9 @@ class NoteEditorViewModel @Inject constructor(
             title = resolvedTitle,
             content = cur.content,
             moodEmoji = cur.moodEmoji.ifBlank { "🌿" },
-            authorRole = cur.roleName,
+            authorRole = previous?.authorRole ?: cur.roleName,
             createdAtMs = cur.createdAtMs.takeIf { it > 0L } ?: now,
-            updatedAtMs = now,
+            updatedAtMs = previous?.updatedAtMs ?: now,
             tagsCsv = cur.tags.joinToString(","),
             weatherLabel = cur.weatherLabel,
             locationLabel = cur.locationLabel,
@@ -279,14 +287,30 @@ class NoteEditorViewModel @Inject constructor(
             isDraft = if (markAsFinal) false else cur.isDraft && cur.syncedAtMs == 0L,
             syncedAtMs = cur.syncedAtMs,
             syncMomentId = cur.syncMomentId,
+            stableId = previous?.stableId ?: java.util.UUID.randomUUID().toString(),
+            delivery = previous?.delivery.orEmpty(),
         )
-        val savedId = localJournalRepository.upsert(entry)
+        if (entry == previous) return@withLock previous
+        val changed = entry.copy(
+            updatedAtMs = now,
+            syncedAtMs = 0L,
+            syncMomentId = "",
+            delivery = if (previous != null && previous.syncedAtMs > 0L) "modified" else "",
+        )
+        val savedId = runCatching { localJournalRepository.upsert(changed) }.getOrElse {
+            _uiState.update { it.copy(feedbackMessage = "保存失败，已保留当前内容，请重试") }
+            return@withLock null
+        }
         val finalId = if (savedId > 0L) savedId else cur.noteId
-        val savedEntry = entry.copy(id = finalId)
+        val savedEntry = changed.copy(id = finalId)
+        savedNote = savedEntry
+        savedVersion = revision
         _uiState.update {
             it.copy(
                 noteId = finalId,
                 updatedAtMs = now,
+                syncedAtMs = savedEntry.syncedAtMs,
+                syncMomentId = savedEntry.syncMomentId,
                 isDraft = savedEntry.isDraft,
                 saveStatusText = when (savedEntry.syncStatus) {
                     NoteSyncStatus.SYNCED -> "已分享 · 已保存"
@@ -390,15 +414,29 @@ class NoteEditorViewModel @Inject constructor(
         }
     }
 
+    fun saveAndLeave(onSaved: () -> Unit) {
+        autoSaveJob?.cancel()
+        viewModelScope.launch {
+            val state = _uiState.value
+            if (!state.isLoaded || state.isDeleted || !state.hasMeaningfulContent || persistNow(false) != null) {
+                onSaved()
+            }
+        }
+    }
+
     fun deleteCurrentNote(onDeleted: () -> Unit) {
         autoSaveJob?.cancel()
-        val cur = _uiState.value
         _uiState.update { it.copy(isDeleted = true) }
         viewModelScope.launch {
-            NotebookMediaStorage.deleteLocalFileSafely(cur.imageUri)
-            NotebookMediaStorage.deleteLocalFileSafely(cur.audioUri)
-            if (cur.noteId > 0L) {
-                localJournalRepository.deleteById(cur.noteId)
+            val deleted = runCatching {
+                saveMutex.withLock {
+                    val id = _uiState.value.noteId
+                    if (id > 0L) localJournalRepository.deleteById(id)
+                }
+            }
+            if (deleted.isFailure) {
+                _uiState.update { it.copy(isDeleted = false, feedbackMessage = "删除失败，原手记已保留") }
+                return@launch
             }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             onDeleted()

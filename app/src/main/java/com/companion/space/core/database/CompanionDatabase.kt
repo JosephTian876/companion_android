@@ -24,7 +24,7 @@ import com.companion.space.core.location.CoordinateSystemDetector
         GeofenceEventEntity::class,
         PendingTravelEventEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class CompanionDatabase : RoomDatabase() {
@@ -146,6 +146,22 @@ abstract class CompanionDatabase : RoomDatabase() {
                         )
                     }
                 }
+            }
+        }
+
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN stable_id TEXT NOT NULL DEFAULT ''")
+                db.execSQL("UPDATE diary_entries SET stable_id = lower(hex(randomblob(16)))")
+                db.execSQL("CREATE UNIQUE INDEX index_diary_entries_stable_id ON diary_entries(stable_id)")
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN share_id TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN share_pairing TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN share_payload TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN delivery TEXT NOT NULL DEFAULT ''")
+                // A legacy pending marker carries no proof of recipient or permission.
+                db.execSQL("UPDATE diary_entries SET sync_moment_id = '', delivery = 'paused' WHERE sync_moment_id = 'pending'")
+                db.execSQL("ALTER TABLE pending_travel_events ADD COLUMN pairing_id TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE pending_travel_events ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''")
             }
         }
     }

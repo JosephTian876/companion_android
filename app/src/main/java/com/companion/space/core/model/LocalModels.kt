@@ -60,6 +60,8 @@ data class DiaryEntry(
     val isDraft: Boolean = false,
     val syncedAtMs: Long = 0L,
     val syncMomentId: String = "",
+    val stableId: String = java.util.UUID.randomUUID().toString(),
+    val delivery: String = "",
 ) {
     val tags: List<String>
         get() = tagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()

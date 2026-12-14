@@ -176,6 +176,13 @@ class V125FlagshipFeaturesTest {
         assertEquals("🍵", journalRepo.entries.value.first().moodEmoji)
         assertEquals(listOf("散步"), journalRepo.entries.value.first().tags)
 
+        val beforeViewing = journalRepo.entries.value.single()
+        editorVm.loadNote(savedId)
+        advanceUntilIdle()
+        editorVm.flushDraftNow()
+        advanceUntilIdle()
+        assertEquals(beforeViewing, journalRepo.entries.value.single())
+
         // Offline share queues note into PENDING_SYNC
         shouldFailMoment = true
         editorVm.shareToCompanion()
