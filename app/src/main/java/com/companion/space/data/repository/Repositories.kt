@@ -227,6 +227,7 @@ interface LocationRepository {
     suspend fun updateActivityNote(note: String) {}
     suspend fun pauseStealthOneHour()
     suspend fun resumeFromStealth()
+    suspend fun recoverSharing(expectedGrant: String? = null): Boolean = false
     suspend fun revokeServerLocation(): GatewayResult<Boolean>
     suspend fun uploadCurrentLocationNow(): GatewayResult<LocationSnapshot>
     suspend fun processBackgroundLocationFix(fix: RawLocationFix): BackgroundLocationResult =

@@ -34,6 +34,22 @@ class DozeHeartbeatScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
 
+    fun scheduleResumption(grant: String, untilMs: Long, nowMs: Long = System.currentTimeMillis()) {
+        if (grant.isBlank() || untilMs <= nowMs) return
+        val work = OneTimeWorkRequestBuilder<LocationRecoveryWorker>()
+            .setInitialDelay(untilMs - nowMs, TimeUnit.MILLISECONDS)
+            .setInputData(androidx.work.workDataOf(
+                LocationRecoveryWorker.GRANT to grant,
+                LocationRecoveryWorker.UNTIL to untilMs,
+            ))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(RESUME_WORK_NAME, ExistingWorkPolicy.REPLACE, work)
+    }
+
+    fun cancelResumption() {
+        WorkManager.getInstance(context).cancelUniqueWork(RESUME_WORK_NAME)
+    }
+
     fun scheduleAll() {
         schedulePeriodicWork()
         scheduleNextDozeAlarm()
@@ -122,6 +138,7 @@ class DozeHeartbeatScheduler @Inject constructor(
 
     companion object {
         const val ACTION_DOZE_HEARTBEAT = "com.companion.space.ACTION_DOZE_HEARTBEAT"
+        const val RESUME_WORK_NAME = "companion_location_resume"
         const val PERIODIC_WORK_NAME = "companion_location_heartbeat_periodic"
         const val IMMEDIATE_WORK_NAME = "companion_location_heartbeat_immediate"
         const val PERIODIC_INTERVAL_MINUTES = 15L

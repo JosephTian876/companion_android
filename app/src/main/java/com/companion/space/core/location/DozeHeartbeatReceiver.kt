@@ -43,7 +43,7 @@ class DozeHeartbeatReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 val settings = privacySettingsStore.currentSettings()
-                if (!settings.allowsBackgroundLocationWork()) {
+                if (!settings.allowsBackgroundLocationWork() || !locationRepository.recoverSharing(settings.locationGrantId)) {
                     dozeHeartbeatScheduler.cancelLegacyDozeAlarm()
                     return@launch
                 }

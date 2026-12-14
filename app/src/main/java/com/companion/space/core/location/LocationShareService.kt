@@ -36,6 +36,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -357,9 +359,9 @@ class LocationShareService : LifecycleService() {
 
                 val travelPhase = travelCompanionCoordinator.travelState.value.phase
                 val subtitle = when {
-                    travelPhase == TravelPhase.IN_FLIGHT.wireValue -> "航班飞行护航中 · 落地后自动报平安"
+                    travelPhase == TravelPhase.IN_FLIGHT.wireValue -> "飞行中 · 连接恢复后更新位置"
                     travelPhase == TravelPhase.AIRPORT.wireValue -> "机场候机守护中 · 旅途陪伴就绪"
-                    travelPhase == TravelPhase.COMMUTING.wireValue -> "出行旅途中 · 实时轨迹陪伴"
+                    travelPhase == TravelPhase.COMMUTING.wireValue -> "出行途中 · 按共享设置更新位置"
                     decision.powerMode == LocationPowerMode.LOW_POWER_GEOFENCE ->
                         if (decision.matchedPlace.matched) {
                             "已在「${decision.matchedPlace.name}」静止 · 低功耗围栏待机"
@@ -574,8 +576,16 @@ class LocationShareService : LifecycleService() {
             return (nowWallMs - lastSuccessfulUploadAtMs) >= LOCATION_HEARTBEAT_PIGGYBACK_INTERVAL_MS
         }
 
-        @Volatile
-        internal var isServiceRunning: Boolean = false
+        private val running = MutableStateFlow(false)
+        internal val serviceRunning = running.asStateFlow()
+        internal var isServiceRunning: Boolean
+            get() = running.value
+            set(value) {
+                running.value = value
+                startPending = false
+            }
+
+        @Volatile private var startPending = false
 
         internal fun isRedundantBackgroundFix(
             previous: RawLocationFix?,
@@ -620,6 +630,7 @@ class LocationShareService : LifecycleService() {
             return false
         }
 
+        @Synchronized
         fun startServiceSafely(
             context: Context,
             fromBackground: Boolean = false,
@@ -636,17 +647,14 @@ class LocationShareService : LifecycleService() {
             if (fromBackground && !BootRecoveryReceiver.hasBackgroundLocationFgsPermissions(context)) {
                 return false
             }
+            if (isServiceRunning || startPending) return true
+            startPending = true
             val intent = Intent(context, LocationShareService::class.java).apply {
                 action = ACTION_START
             }
-            return runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-                true
-            }.getOrDefault(false)
+            val requested = runCatching { context.startForegroundService(intent) }.getOrNull() != null
+            if (!requested) startPending = false
+            return requested
         }
 
         fun refreshNotificationIconSafely(context: Context): Boolean {
@@ -660,6 +668,7 @@ class LocationShareService : LifecycleService() {
             }.getOrDefault(false)
         }
 
+        @Synchronized
         fun stopServiceSafely(context: Context) {
             isServiceRunning = false
             val intent = Intent(context, LocationShareService::class.java).apply {

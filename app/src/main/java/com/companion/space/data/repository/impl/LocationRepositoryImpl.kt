@@ -11,6 +11,9 @@ import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.discovery.NetworkReconnectMonitor
 import com.companion.space.core.location.AdaptiveLocationEngine
 import com.companion.space.core.location.CoordinateSystemDetector
+import com.companion.space.core.location.BootRecoveryReceiver
+import com.companion.space.core.location.LocationRecovery
+import com.companion.space.core.location.locationRecovery
 import com.companion.space.core.location.DozeHeartbeatScheduler
 import com.companion.space.core.location.GeofenceEventType
 import com.companion.space.core.location.GeofenceStateStore
@@ -55,6 +58,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -169,11 +173,14 @@ class LocationRepositoryImpl private constructor(
     private val dayBoundaryStartMs = MutableStateFlow(startOfTodayEpochMs())
 
     private val _latestSnapshot = MutableStateFlow<LocationSnapshot?>(null)
+    private val recoveryMutex = Mutex()
     private val commitFix = Mutex()
     @Volatile private var placeRevision = 0L
     private var labelJob: Job? = null
     override val latestSnapshot: StateFlow<LocationSnapshot?> = _latestSnapshot.asStateFlow()
 
+    private val foreground = MutableStateFlow(false)
+    private val appVisible get() = foreground.value
     private val _isSharingActive = MutableStateFlow(false)
     override val isSharingActive: StateFlow<Boolean> = _isSharingActive.asStateFlow()
 
@@ -267,8 +274,21 @@ class LocationRepositoryImpl private constructor(
             }
         }
         scope.launch {
-            privacySettingsStore.settings.collect { settings ->
-                _isSharingActive.value = settings.locationSharingEnabled && !settings.isLocationStealthActive()
+            combine(privacySettingsStore.settings, LocationShareService.serviceRunning, foreground) { settings, running, visible ->
+                val eligible = when (settings.effectiveLocationShareMode) {
+                    LocationShareMode.CONTINUOUS_BACKGROUND -> running
+                    LocationShareMode.FOREGROUND_ONLY -> visible
+                    LocationShareMode.OFF -> false
+                }
+                eligible to settings.locationPausedUntilEpochMs
+            }.collectLatest { (eligible, until) ->
+                val remaining = until - System.currentTimeMillis()
+                if (eligible && remaining > 0L) {
+                    _isSharingActive.value = false
+                    delay(remaining)
+                }
+                _isSharingActive.value = eligible && until <= System.currentTimeMillis() &&
+                    adaptiveLocationEngine.hasLocationPermission()
             }
         }
         // Schedule lightweight wakeups strictly at local midnight 00:00:01 so todayTrail /
@@ -301,10 +321,8 @@ class LocationRepositoryImpl private constructor(
         }
     }
 
-    @Volatile private var appVisible = false
-
     override fun setAppVisible(visible: Boolean) {
-        appVisible = visible
+        foreground.value = visible
     }
 
     override suspend fun startSharing() = setLocationShareMode(LocationShareMode.FOREGROUND_ONLY)
@@ -322,10 +340,9 @@ class LocationRepositoryImpl private constructor(
                 locationShareMode = mode,
             )
         }
-        _isSharingActive.value = mode != LocationShareMode.OFF
+        dozeHeartbeatScheduler.cancelResumption()
         if (mode == LocationShareMode.CONTINUOUS_BACKGROUND) {
-            dozeHeartbeatScheduler.scheduleAll()
-            LocationShareService.startServiceSafely(context)
+            recoverSharing()
         } else {
             LocationShareService.stopServiceSafely(context)
             dozeHeartbeatScheduler.cancelAll()
@@ -408,32 +425,63 @@ class LocationRepositoryImpl private constructor(
         }
         _isSharingActive.value = false
         LocationShareService.stopServiceSafely(context)
-        dozeHeartbeatScheduler.cancelLegacyDozeAlarm()
+        dozeHeartbeatScheduler.cancelAll()
         revokeServerLocation()
     }
 
     override suspend fun resumeFromStealth() {
+        dozeHeartbeatScheduler.cancelResumption()
         privacySettingsStore.update {
             it.copy(locationPausedUntilEpochMs = 0L)
         }
         val settings = privacySettingsStore.currentSettings()
         when (settings.effectiveLocationShareMode) {
-            LocationShareMode.CONTINUOUS_BACKGROUND -> {
-                _isSharingActive.value = true
-                dozeHeartbeatScheduler.scheduleAll()
-                LocationShareService.startServiceSafely(context)
-            }
+            LocationShareMode.CONTINUOUS_BACKGROUND -> recoverSharing()
             LocationShareMode.FOREGROUND_ONLY -> {
-                _isSharingActive.value = true
                 scope.launch { runCatching { uploadCurrentLocationNow() } }
             }
             LocationShareMode.OFF -> Unit
         }
     }
 
+    override suspend fun recoverSharing(expectedGrant: String?): Boolean = recoveryMutex.withLock {
+        val settings = privacySettingsStore.currentSettings()
+        val granted = if (appVisible || LocationShareService.isServiceRunning) {
+            adaptiveLocationEngine.hasLocationPermission()
+        } else BootRecoveryReceiver.hasBackgroundLocationFgsPermissions(context)
+        when (settings.locationRecovery(System.currentTimeMillis(), granted, LocationShareService.isServiceRunning, expectedGrant)) {
+            LocationRecovery.STOP -> false
+            LocationRecovery.WAIT -> {
+                dozeHeartbeatScheduler.scheduleResumption(settings.locationGrantId, settings.locationPausedUntilEpochMs)
+                false
+            }
+            LocationRecovery.NEEDS_FOREGROUND -> {
+                _isSharingActive.value = false
+                dozeHeartbeatScheduler.cancelAll()
+                if (!settings.isLocationStealthActive()) BootRecoveryReceiver.postGracefulResumeNotification(context)
+                false
+            }
+            LocationRecovery.RUNNING -> true
+            LocationRecovery.START -> {
+                if (authRepository.getGatewayBaseUrl().isBlank()) return@withLock false
+                val latest = privacySettingsStore.currentSettings()
+                if (latest.locationGrantId != settings.locationGrantId || !latest.allowsBackgroundLocationWork() ||
+                    !authRepository.authState.value.hasSession || authRepository.authState.value.pairingId != latest.pairingId
+                ) return@withLock false
+                val started = LocationShareService.startServiceSafely(context, fromBackground = !appVisible)
+                if (!started) BootRecoveryReceiver.postGracefulResumeNotification(context)
+                started
+            }
+        }
+    }
+
     override suspend fun revokeServerLocation(): GatewayResult<Boolean> {
         val pairing = authRepository.authState.value.pairingId
         privacySettingsStore.update { it.copy(locationGrantId = java.util.UUID.randomUUID().toString()) }
+        val current = privacySettingsStore.currentSettings()
+        if (current.effectiveLocationShareMode == LocationShareMode.CONTINUOUS_BACKGROUND &&
+            current.isLocationStealthActive() && BootRecoveryReceiver.hasBackgroundLocationFgsPermissions(context)
+        ) dozeHeartbeatScheduler.scheduleResumption(current.locationGrantId, current.locationPausedUntilEpochMs)
         clearLocalLocation()
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
@@ -973,10 +1021,14 @@ class LocationRepositoryImpl private constructor(
 
     override suspend fun sendHeartbeat(): GatewayResult<LocationSnapshot> {
         val current = privacySettingsStore.currentSettings()
-        if (!current.allowsBackgroundLocationWork()) return GatewayResult.Error("位置共享已暂停")
+        if (!current.allowsBackgroundLocationWork() || !LocationShareService.isServiceRunning) {
+            return GatewayResult.Error("位置共享已暂停")
+        }
         return authRepository.executeWithAutoAuthRetry { url, token ->
             val latest = privacySettingsStore.currentSettings()
-            if (!latest.allowsBackgroundLocationWork() || latest.locationGrantId != current.locationGrantId) {
+            if (!LocationShareService.isServiceRunning || !adaptiveLocationEngine.hasLocationPermission() ||
+                !latest.allowsBackgroundLocationWork() || latest.locationGrantId != current.locationGrantId
+            ) {
                 GatewayResult.Error("位置共享已暂停")
             } else apiClient.sendLocationHeartbeat(url, token)
         }

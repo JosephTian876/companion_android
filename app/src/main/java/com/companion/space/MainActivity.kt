@@ -245,6 +245,7 @@ class MainActivity : ComponentActivity() {
         deviceContextSyncManager.onAppForegrounded()
         lifecycleScope.launch {
             val settings = privacySettingsRepository.currentSettings()
+            locationRepository.recoverSharing(settings.locationGrantId)
             if (shouldTriggerForegroundLocationSync(
                     mode = settings.effectiveLocationShareMode,
                     isStealthActive = settings.isLocationStealthActive(),

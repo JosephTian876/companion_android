@@ -334,7 +334,7 @@ class HomeViewModel private constructor(
             latestTrailPoint = aux.latestTrailPoint,
             savedPlaces = aux.savedPlaces,
             locationTelemetry = tm.telemetry.copy(isUploading = effectiveUploading),
-            isLocationSharingActive = core.isLocationSharing || core.settings.locationSharingEnabled,
+            isLocationSharingActive = core.isLocationSharing,
             isUploadingLocation = effectiveUploading,
             isPrivacyBusy = status.isPrivacyBusy,
             handoffOffer = live.handoff,

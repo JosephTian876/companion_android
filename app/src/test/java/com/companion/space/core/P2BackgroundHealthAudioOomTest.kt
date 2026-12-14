@@ -13,6 +13,8 @@ import com.companion.space.core.health.HealthConnectBridge
 import com.companion.space.core.health.HealthFusionEngine
 import com.companion.space.core.health.HealthFusionInput
 import com.companion.space.core.location.BootRecoveryReceiver
+import com.companion.space.core.location.LocationRecovery
+import com.companion.space.core.location.locationRecovery
 import com.companion.space.core.location.CoordinateSystemDetector
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.network.SafeWebViewProxyHelper
@@ -42,6 +44,17 @@ class P2BackgroundHealthAudioOomTest {
 
     @Test
     fun bootRecoveryFgsPolicy_requiresBackgroundLocationOnApi29Plus() {
+        val pause = com.companion.space.core.model.PrivacySettings(
+            locationSharingEnabled = true, locationGrantId = "current",
+            locationShareMode = com.companion.space.core.model.LocationShareMode.CONTINUOUS_BACKGROUND,
+            locationPausedUntilEpochMs = 60L * 60_000,
+        )
+        assertEquals(LocationRecovery.WAIT, pause.locationRecovery(59L * 60_000, true, false, "current"))
+        assertEquals(LocationRecovery.START, pause.locationRecovery(60L * 60_000, true, false, "current"))
+        assertEquals(LocationRecovery.RUNNING, pause.locationRecovery(61L * 60_000, true, true, "current"))
+        assertEquals(LocationRecovery.STOP, pause.locationRecovery(61L * 60_000, true, false, "old"))
+        assertEquals(LocationRecovery.NEEDS_FOREGROUND, pause.locationRecovery(61L * 60_000, false, false))
+        assertEquals(LocationRecovery.STOP, pause.copy(locationSharingEnabled = false).locationRecovery(59L * 60_000, true, false))
         assertFalse(
             BootRecoveryReceiver.canStartLocationFgsFromBackground(
                 hasForegroundLocation = false,

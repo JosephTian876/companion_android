@@ -256,7 +256,7 @@ class MapStageViewModel @Inject constructor(
             settings = data.settings,
             locationSnapshot = effectiveLocation,
             locationTelemetry = telemetry.copy(isUploading = effectiveUploading),
-            isLocationSharingActive = data.sharing || data.settings.locationSharingEnabled,
+            isLocationSharingActive = data.sharing,
             isUploadingLocation = effectiveUploading,
             motionState = local.motionState,
             todayTrail = local.trail,

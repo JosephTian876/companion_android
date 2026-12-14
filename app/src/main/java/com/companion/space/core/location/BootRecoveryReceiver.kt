@@ -37,13 +37,14 @@ import javax.inject.Inject
 class BootRecoveryReceiver : BroadcastReceiver() {
 
     @Inject lateinit var privacySettingsStore: PrivacySettingsStore
+    @Inject lateinit var locationRepository: com.companion.space.data.repository.LocationRepository
     @Inject lateinit var dozeHeartbeatScheduler: DozeHeartbeatScheduler
     @Inject lateinit var hardwareStepCounterEngine: HardwareStepCounterEngine
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
 
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
+        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED && action != Intent.ACTION_USER_UNLOCKED) {
             return
         }
         val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
@@ -75,24 +76,8 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 if (shouldRequestNotificationRebind(settings)) {
                     NowPlayingListenerService.requestRebindSafely(context)
                 }
-                if (!settings.allowsBackgroundLocationWork()) {
-                    return@launch
-                }
-
-                // Always restore WorkManager + Doze alarm first (100% safe on API 34–36).
-                dozeHeartbeatScheduler.scheduleAll()
-                dozeHeartbeatScheduler.enqueueImmediateHeartbeat()
-
-                // Android 14–16 FGS gate: NEVER call startForegroundService(location) from
-                // BOOT_COMPLETED without ACCESS_BACKGROUND_LOCATION, preventing uncatchable
-                // ForegroundServiceDidNotStartInTimeException crashes!
-                val started = if (hasBackgroundLocationFgsPermissions(context)) {
-                    LocationShareService.startServiceSafely(context, fromBackground = true)
-                } else {
-                    false
-                }
-                if (!started) {
-                    postGracefulResumeNotification(context)
+                if (locationRepository.recoverSharing(settings.locationGrantId)) {
+                    dozeHeartbeatScheduler.enqueueImmediateHeartbeat()
                 }
             } finally {
                 pendingResult.finish()
@@ -170,7 +155,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 )
                     .setSmallIcon(R.drawable.ic_notification_companion)
                     .setContentTitle("轻点恢复位置陪伴")
-                    .setContentText("设备重启后需要前台打开或授予「始终允许」后台定位权限以恢复持续共享")
+                    .setContentText("请打开应用核对定位权限并恢复持续共享。")
                     .setAutoCancel(true)
                     .setSilent(true)
                     .setContentIntent(pi)
