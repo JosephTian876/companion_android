@@ -9,6 +9,7 @@ import androidx.room.withTransaction
 import com.companion.space.BuildConfig
 import com.companion.space.core.database.AnniversaryDao
 import com.companion.space.core.database.AnniversaryEntity
+import com.companion.space.core.database.CapsulePagesDao
 import com.companion.space.core.database.CompanionDatabase
 import com.companion.space.core.database.DiaryEntryDao
 import com.companion.space.core.location.CoordinateSystemDetector
@@ -23,6 +24,8 @@ import com.companion.space.core.database.SavedPlaceDao
 import com.companion.space.core.database.SavedPlaceEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -744,6 +747,7 @@ class TimeCapsuleBackupManager private constructor(
     private val clockMs: () -> Long,
     private val transactionRunner: suspend (suspend () -> Unit) -> Unit,
     private val contentResolverProvider: () -> ContentResolver?,
+    private val pages: CapsulePagesDao? = null,
 ) {
 
     @Inject
@@ -751,6 +755,7 @@ class TimeCapsuleBackupManager private constructor(
         @ApplicationContext context: Context,
         database: CompanionDatabase,
     ) : this(
+        pages = database.capsulePagesDao(),
         diaryEntryDao = database.diaryEntryDao(),
         anniversaryDao = database.anniversaryDao(),
         gameStatsDao = database.gameStatsDao(),
@@ -797,6 +802,7 @@ class TimeCapsuleBackupManager private constructor(
         appVersion: String = "test",
         contentResolverProvider: () -> ContentResolver? = { null },
     ) : this(
+        pages = database.capsulePagesDao(),
         diaryEntryDao = database.diaryEntryDao(),
         anniversaryDao = database.anniversaryDao(),
         gameStatsDao = database.gameStatsDao(),
@@ -825,6 +831,143 @@ class TimeCapsuleBackupManager private constructor(
         val byteLength: Long,
     )
 
+    private class RecordBudget {
+        private var remaining = MAX_TOTAL_RECORD_CHARS
+        private var count = 0
+
+        fun consume(length: Int) {
+            if (length > MAX_RECORD_CHARS || ++count > MAX_RECORD_COUNT || length > remaining) {
+                throw TimeCapsuleFormatException("记录超过当前版本的安全容量，未改动本机资料")
+            }
+            remaining -= length
+        }
+    }
+
+    private suspend fun <T, K> forEachPage(
+        first: K,
+        nextKey: (T) -> K,
+        all: suspend () -> List<T>,
+        page: suspend CapsulePagesDao.(K, Int) -> List<T>,
+        accept: (T) -> Unit,
+    ) {
+        val dao = pages
+        if (dao == null) {
+            all().forEach(accept)
+            return
+        }
+        var after = first
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val rows = dao.page(after, EXPORT_PAGE_SIZE)
+            rows.forEach(accept)
+            if (rows.size < EXPORT_PAGE_SIZE) break
+            after = nextKey(rows.last())
+        }
+    }
+
+    private suspend fun scanExport(
+        registerMediaRef: (String) -> String,
+        writer: BufferedWriter? = null,
+    ): ExportScan {
+        val budget = RecordBudget()
+        val digest = MessageDigest.getInstance("SHA-256")
+        val counts = mutableMapOf<String, Int>()
+        fun accept(record: TimeCapsuleNdjsonLine) {
+            val line = json.encodeToString(record)
+            budget.consume(line.length)
+            digest.update(line.toByteArray(StandardCharsets.UTF_8))
+            digest.update(10.toByte())
+            counts[record.kind] = (counts[record.kind] ?: 0) + 1
+            writer?.write(line)
+            writer?.newLine()
+        }
+        forEachPage(Long.MIN_VALUE, { it.id }, diaryEntryDao::getAll, CapsulePagesDao::diaries) { d ->
+            val row = TimeCapsuleDiaryRecord(
+                title = d.title,
+                content = d.content,
+                moodEmoji = d.moodEmoji,
+                authorRole = d.authorRole,
+                createdAtMs = d.createdAtMs,
+                updatedAtMs = d.updatedAtMs,
+                tagsCsv = d.tagsCsv,
+                weatherLabel = d.weatherLabel,
+                locationLabel = d.locationLabel,
+                imageRef = registerMediaRef(d.imageUri),
+                audioRef = registerMediaRef(d.audioUri),
+                isPinned = d.isPinned,
+                isDraft = d.isDraft,
+                syncedAtMs = d.syncedAtMs,
+                syncMomentId = d.syncMomentId.takeIf { d.syncedAtMs > 0L && it != "pending" }.orEmpty(),
+                stableId = "id:" + d.stableId,
+                paused = d.syncMomentId == "pending" || d.delivery == "paused",
+            )
+            accept(TimeCapsuleNdjsonLine(kind = KIND_DIARY, diary = row))
+        }
+        forEachPage(Long.MIN_VALUE, { it.id }, anniversaryDao::getAll, CapsulePagesDao::anniversaries) { a ->
+            val row = TimeCapsuleAnniversaryRecord(
+                title = a.title,
+                targetDateIso = a.targetDateIso,
+                emoji = a.emoji,
+                note = a.note,
+            )
+            accept(TimeCapsuleNdjsonLine(kind = KIND_ANNIVERSARY, anniversary = row))
+        }
+        forEachPage<GameStatsEntity, String?>(null, { it.gameType }, gameStatsDao::getAll, CapsulePagesDao::stats) { g ->
+            val row = TimeCapsuleGameStatsRecord(
+                gameType = g.gameType,
+                gameTitle = g.gameTitle,
+                userWins = g.userWins,
+                companionWins = g.companionWins,
+                draws = g.draws,
+                lastPlayedAtMs = g.lastPlayedAtMs,
+            )
+            accept(TimeCapsuleNdjsonLine(kind = KIND_GAME_STATS, gameStats = row))
+        }
+        forEachPage(Long.MIN_VALUE, { it.id }, localBookDao::getAll, CapsulePagesDao::books) { b ->
+            val row = TimeCapsuleLocalBookRecord(
+                title = b.title,
+                fileName = b.fileName,
+                mimeType = b.mimeType,
+                chapterTitle = b.chapterTitle,
+                paragraphIndex = b.paragraphIndex,
+                totalParagraphs = b.totalParagraphs,
+                localFileRef = registerMediaRef(b.localPath),
+                syncedToServer = b.syncedToServer,
+                updatedAtMs = b.updatedAtMs,
+            )
+            accept(TimeCapsuleNdjsonLine(kind = KIND_LOCAL_BOOK, localBook = row))
+        }
+        forEachPage(Long.MIN_VALUE, { it.id }, savedPlaceDao::getAll, CapsulePagesDao::places) { p ->
+            val row = TimeCapsuleSavedPlaceRecord(
+                name = p.name,
+                kind = p.kind,
+                latitude = p.latitude,
+                longitude = p.longitude,
+                radiusMeters = p.radiusMeters,
+                aliasesCsv = p.aliasesCsv,
+                parentName = p.parentName,
+                coordSystem = p.coordSystem,
+            )
+            accept(TimeCapsuleNdjsonLine(kind = KIND_SAVED_PLACE, savedPlace = row))
+        }
+        forEachPage(Long.MIN_VALUE, { it.id }, momentHistoryDao::getAll, CapsulePagesDao::moments) { m ->
+            val row = TimeCapsuleMomentRecord(
+                momentId = m.momentId,
+                kind = m.kind,
+                caption = m.caption,
+                locationLabel = m.locationLabel,
+                pinnedToMap = m.pinnedToMap,
+                createdAtMs = m.createdAtMs,
+            )
+            accept(TimeCapsuleNdjsonLine(kind = KIND_MOMENT, moment = row))
+        }
+        return ExportScan(bytesToHex(digest.digest()), counts)
+    }
+
+    private data class ExportScan(val digest: String, val counts: Map<String, Int>) {
+        operator fun get(kind: String): Int = counts[kind] ?: 0
+    }
+
     suspend fun exportToStream(
         output: OutputStream,
         passphrase: String,
@@ -836,13 +979,6 @@ class TimeCapsuleBackupManager private constructor(
             if (trimmedPass.length < TimeCapsuleCrypto.MIN_PASSPHRASE_LENGTH) {
                 throw IllegalArgumentException("口令长度至少需要 ${TimeCapsuleCrypto.MIN_PASSPHRASE_LENGTH} 位")
             }
-
-            val diaries = diaryEntryDao.getAll()
-            val anniversaries = anniversaryDao.getAll()
-            val gameStats = gameStatsDao.getAll()
-            val localBooks = localBookDao.getAll()
-            val savedPlaces = savedPlaceDao.getAll()
-            val moments = momentHistoryDao.getAll()
 
             val rawRefToMediaRef = linkedMapOf<String, String>()
             val mediaBySha256 = linkedMapOf<String, StagedExportMedia>()
@@ -875,92 +1011,18 @@ class TimeCapsuleBackupManager private constructor(
                 return ref
             }
 
-            val diaryRecords = diaries.map { d ->
-                TimeCapsuleDiaryRecord(
-                    title = d.title,
-                    content = d.content,
-                    moodEmoji = d.moodEmoji,
-                    authorRole = d.authorRole,
-                    createdAtMs = d.createdAtMs,
-                    updatedAtMs = d.updatedAtMs,
-                    tagsCsv = d.tagsCsv,
-                    weatherLabel = d.weatherLabel,
-                    locationLabel = d.locationLabel,
-                    imageRef = registerMediaRef(d.imageUri),
-                    audioRef = registerMediaRef(d.audioUri),
-                    isPinned = d.isPinned,
-                    isDraft = d.isDraft,
-                    syncedAtMs = d.syncedAtMs,
-                    syncMomentId = d.syncMomentId.takeIf { d.syncedAtMs > 0L && it != "pending" }.orEmpty(),
-                    stableId = "id:" + d.stableId,
-                    paused = d.syncMomentId == "pending" || d.delivery == "paused",
-                )
-            }
-            val anniversaryRecords = anniversaries.map { a ->
-                TimeCapsuleAnniversaryRecord(
-                    title = a.title,
-                    targetDateIso = a.targetDateIso,
-                    emoji = a.emoji,
-                    note = a.note,
-                )
-            }
-            val gameStatsRecords = gameStats.map { g ->
-                TimeCapsuleGameStatsRecord(
-                    gameType = g.gameType,
-                    gameTitle = g.gameTitle,
-                    userWins = g.userWins,
-                    companionWins = g.companionWins,
-                    draws = g.draws,
-                    lastPlayedAtMs = g.lastPlayedAtMs,
-                )
-            }
-            val localBookRecords = localBooks.map { b ->
-                TimeCapsuleLocalBookRecord(
-                    title = b.title,
-                    fileName = b.fileName,
-                    mimeType = b.mimeType,
-                    chapterTitle = b.chapterTitle,
-                    paragraphIndex = b.paragraphIndex,
-                    totalParagraphs = b.totalParagraphs,
-                    localFileRef = registerMediaRef(b.localPath),
-                    syncedToServer = b.syncedToServer,
-                    updatedAtMs = b.updatedAtMs,
-                )
-            }
-            val savedPlaceRecords = savedPlaces.map { p ->
-                TimeCapsuleSavedPlaceRecord(
-                    name = p.name,
-                    kind = p.kind,
-                    latitude = p.latitude,
-                    longitude = p.longitude,
-                    radiusMeters = p.radiusMeters,
-                    aliasesCsv = p.aliasesCsv,
-                    parentName = p.parentName,
-                    coordSystem = p.coordSystem,
-                )
-            }
-            val momentRecords = moments.map { m ->
-                TimeCapsuleMomentRecord(
-                    momentId = m.momentId,
-                    kind = m.kind,
-                    caption = m.caption,
-                    locationLabel = m.locationLabel,
-                    pinnedToMap = m.pinnedToMap,
-                    createdAtMs = m.createdAtMs,
-                )
-            }
-
+            val first = scanExport(::registerMediaRef)
             val manifest = TimeCapsuleManifestV2(
                 schemaVersion = 2,
                 format = "cspace-v2",
                 exportedAtMs = clockMs(),
                 appVersion = appVersion,
-                diaryCount = diaryRecords.size,
-                anniversaryCount = anniversaryRecords.size,
-                gameStatsCount = gameStatsRecords.size,
-                localBookCount = localBookRecords.size,
-                savedPlaceCount = savedPlaceRecords.size,
-                momentCount = momentRecords.size,
+                diaryCount = first[KIND_DIARY],
+                anniversaryCount = first[KIND_ANNIVERSARY],
+                gameStatsCount = first[KIND_GAME_STATS],
+                localBookCount = first[KIND_LOCAL_BOOK],
+                savedPlaceCount = first[KIND_SAVED_PLACE],
+                momentCount = first[KIND_MOMENT],
                 mediaFileCount = mediaBySha256.size,
             )
 
@@ -986,29 +1048,9 @@ class TimeCapsuleBackupManager private constructor(
                 // 2. records.ndjson (streamed line-by-line, zero giant JSON allocation)
                 zos.putNextEntry(ZipEntry(ZIP_ENTRY_RECORDS))
                 val writer = BufferedWriter(OutputStreamWriter(zos, StandardCharsets.UTF_8))
-                fun writeRecord(record: TimeCapsuleNdjsonLine) {
-                    val line = json.encodeToString(record)
-                    if (line.length > MAX_RECORD_CHARS) throw TimeCapsuleFormatException("有一条记录过大，备份未完成")
-                    writer.write(line)
-                    writer.newLine()
-                }
-                diaryRecords.forEach { r ->
-                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_DIARY, diary = r))
-                }
-                anniversaryRecords.forEach { r ->
-                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_ANNIVERSARY, anniversary = r))
-                }
-                gameStatsRecords.forEach { r ->
-                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_GAME_STATS, gameStats = r))
-                }
-                localBookRecords.forEach { r ->
-                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_LOCAL_BOOK, localBook = r))
-                }
-                savedPlaceRecords.forEach { r ->
-                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_SAVED_PLACE, savedPlace = r))
-                }
-                momentRecords.forEach { r ->
-                    writeRecord(TimeCapsuleNdjsonLine(kind = KIND_MOMENT, moment = r))
+                val written = scanExport(::registerMediaRef, writer)
+                if (written != first) {
+                    throw TimeCapsuleFormatException("导出期间资料有变动，请重新备份")
                 }
                 writer.flush()
                 zos.closeEntry()
@@ -1018,9 +1060,11 @@ class TimeCapsuleBackupManager private constructor(
                 val ioBuf = ByteArray(STREAM_BUFFER_BYTES)
                 for (staged in mediaBySha256.values) {
                     zos.putNextEntry(ZipEntry("$ZIP_MEDIA_DIR_PREFIX${staged.entryName}"))
+                    currentCoroutineContext().ensureActive()
                     val digest = MessageDigest.getInstance("SHA-256")
                     FileInputStream(staged.sourceFile).use { fis ->
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = fis.read(ioBuf)
                             if (read == -1) break
                             digest.update(ioBuf, 0, read)
@@ -1040,12 +1084,12 @@ class TimeCapsuleBackupManager private constructor(
             val totalBytes = encOut.totalWireBytesWritten
             Result.success(
                 TimeCapsuleSummary(
-                    diaryCount = diaryRecords.size,
-                    anniversaryCount = anniversaryRecords.size,
-                    gameStatsCount = gameStatsRecords.size,
-                    localBookCount = localBookRecords.size,
-                    savedPlaceCount = savedPlaceRecords.size,
-                    momentCount = momentRecords.size,
+                    diaryCount = first[KIND_DIARY],
+                    anniversaryCount = first[KIND_ANNIVERSARY],
+                    gameStatsCount = first[KIND_GAME_STATS],
+                    localBookCount = first[KIND_LOCAL_BOOK],
+                    savedPlaceCount = first[KIND_SAVED_PLACE],
+                    momentCount = first[KIND_MOMENT],
                     mediaFileCount = mediaBySha256.size,
                     archiveBytes = totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                     archiveBytesLong = totalBytes,
@@ -1121,6 +1165,7 @@ class TimeCapsuleBackupManager private constructor(
         var restoredMediaCount = 0
         var inventory: TimeCapsuleManifestV2? = null
         val archiveEntries = mutableSetOf<String>()
+        val budget = RecordBudget()
         var totalMediaBytesRestored = 0L
 
         val decIn = TimeCapsuleCrypto.openV2DecryptingStream(input, passphrase)
@@ -1152,7 +1197,9 @@ class TimeCapsuleBackupManager private constructor(
                     name == ZIP_ENTRY_RECORDS -> {
                         val reader = BufferedReader(InputStreamReader(zis, StandardCharsets.UTF_8))
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val line = readRecordLine(reader) ?: break
+                            budget.consume(line.length)
                             val trimmed = line.trim()
                             if (trimmed.isEmpty()) continue
                             val record = json.decodeFromString<TimeCapsuleNdjsonLine>(trimmed)
@@ -1729,6 +1776,9 @@ class TimeCapsuleBackupManager private constructor(
         private const val MAX_SINGLE_MEDIA_BYTES = 128L * 1024L * 1024L
         private const val MAX_TOTAL_MEDIA_BYTES = 256L * 1024L * 1024L
         private const val MAX_V1_ARCHIVE_READ_BYTES = 48 * 1024 * 1024
+        private const val EXPORT_PAGE_SIZE = 64
+        private const val MAX_RECORD_COUNT = 100_000
+        private const val MAX_TOTAL_RECORD_CHARS = 32 * 1024 * 1024
         private const val MAX_RECORD_CHARS = 2 * 1024 * 1024
         private const val MAX_MANIFEST_BYTES = 256 * 1024
 

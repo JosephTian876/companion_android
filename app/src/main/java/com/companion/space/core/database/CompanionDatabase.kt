@@ -29,6 +29,7 @@ import com.companion.space.core.location.CoordinateSystemDetector
     exportSchema = true,
 )
 abstract class CompanionDatabase : RoomDatabase() {
+    abstract fun capsulePagesDao(): CapsulePagesDao
     abstract fun savedPlaceDao(): SavedPlaceDao
     abstract fun locationTrailDao(): LocationTrailDao
     abstract fun diaryEntryDao(): DiaryEntryDao

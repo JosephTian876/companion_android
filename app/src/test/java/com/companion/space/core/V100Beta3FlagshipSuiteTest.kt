@@ -1009,6 +1009,45 @@ class V100Beta3FlagshipSuiteTest {
     }
 
     @Test
+    fun capsuleExportWalksMultiplePagesAndRejectsChangesDuringTheWrite() = runBlocking {
+        val root = Files.createTempDirectory("capsule-pages-").toFile()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(ctx, CompanionDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            val diary = db.diaryEntryDao()
+            val manager = TimeCapsuleBackupManager(db, root)
+            val pass = "synthetic-test"
+            assertEquals(0, manager.exportToStream(ByteArrayOutputStream(), pass, 10_000).getOrThrow().totalRecords)
+            val count = 129
+            repeat(count) { i ->
+                diary.upsert(
+                    DiaryEntryEntity(
+                        title = "合成记录",
+                        content = i.toString(),
+                        createdAtMs = 25L,
+                        updatedAtMs = 50L,
+                    ),
+                )
+            }
+            val archive = ByteArrayOutputStream()
+            assertEquals(count, manager.exportToStream(archive, pass, 10_000).getOrThrow().diaryCount)
+            val prior = diary.getAll().first()
+            val changed = object : ByteArrayOutputStream() {
+                override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    if (size() == 0) runBlocking { diary.upsert(prior.copy(content = "已修改")) }
+                    super.write(bytes, offset, length)
+                }
+            }
+            val result = manager.exportToStream(changed, pass, 10_000)
+            assertTrue(result.isFailure)
+            assertEquals("已修改", diary.getById(prior.id)?.content)
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun cspaceV2_streamingLargeMediaMemoryEnvelopeStaysWellUnder25MB() = runBlocking {
         // Stream a 24 MiB binary media file through v2 chunked AEAD export + import and verify
         // peak retained heap delta remains well below the 25 MB streaming ceiling.
