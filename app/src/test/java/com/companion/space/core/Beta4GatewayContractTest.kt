@@ -487,7 +487,7 @@ class Beta4GatewayContractTest {
                 mapFeatureGate = mapGate,
                 gameFeatureGate = GameFeatureGate.createForTest(store, capCache, dsScope),
             )
-            val cookies = companionRepo.primeMapSessionCookies()
+            val cookies = requireNotNull(companionRepo.primeMapSessionCookies())
             assertTrue("A successful response without a map cookie must remain unconfirmed", cookies.isEmpty())
         } finally {
             server.shutdown()

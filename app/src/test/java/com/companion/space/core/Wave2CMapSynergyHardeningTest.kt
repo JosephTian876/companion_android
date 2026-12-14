@@ -268,7 +268,7 @@ class Wave2CMapSynergyHardeningTest {
             )
 
             // 1) primeMapSessionCookies hits 401 -> calls refreshOrRecoverSession() -> retries -> gets mc_map_sid!
-            val cookies = repo.primeMapSessionCookies()
+            val cookies = requireNotNull(repo.primeMapSessionCookies())
             assertEquals(1, authRepo.repairCalls.get())
             assertTrue("Expected mc_map_sid after 401 self-heal, got $cookies", cookies.any { it.second.contains("mc_map_sid=repaired_cookie_xyz") })
 

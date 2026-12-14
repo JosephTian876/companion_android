@@ -334,7 +334,8 @@ object SafeWebViewProxyHelper {
     }
 
     const val STYLESHEET_SANITY_PROBE_JS =
-        "(function(){try{var l=document.querySelectorAll('link[rel=\"stylesheet\"]').length;" +
+        "(function(){try{if(document.contentType && !/html/i.test(document.contentType))return '0,0,0';" +
+            "var l=document.querySelectorAll('link[rel=\"stylesheet\"]').length;" +
             "var s=document.styleSheets?document.styleSheets.length:0;" +
             "var b=(document.body&&document.body.innerText)?document.body.innerText.trim().length:0;" +
             "return l+','+s+','+b;}catch(e){return '0,1,1';}})();"

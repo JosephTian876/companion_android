@@ -484,18 +484,17 @@ class CompanionRepositoryImpl @Inject constructor(
     }
 
     override suspend fun refreshMemorySummary(): GatewayResult<CompanionMemorySummary?> {
+        val pairing = authRepository.authState.value.pairingId
         val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Success(null)
-        if (!serverCapabilityCache.get(baseUrl).memorySummarySupported) {
+        if (baseUrl.isBlank() || pairingChanged(pairing) || !serverCapabilityCache.get(baseUrl).memorySummarySupported) {
             _memorySummary.value = null
             return GatewayResult.Success(null)
         }
         val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.fetchMemorySummary(activeBase, token)
         }
-        if (res is GatewayResult.Success) {
-            _memorySummary.value = res.data
-        }
+        if (pairingChanged(pairing)) return stalePairing()
+        _memorySummary.value = (res as? GatewayResult.Success)?.data
         return res
     }
 
@@ -648,7 +647,7 @@ class CompanionRepositoryImpl @Inject constructor(
 
     private val mapProbeClient by lazy { okHttpClient.newBuilder().followRedirects(false).build() }
 
-    override suspend fun primeMapSessionCookies(): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+    override suspend fun primeMapSessionCookies(): List<Pair<String, String>>? = withContext(Dispatchers.IO) {
         val pairing = authRepository.authState.value.pairingId
         val result = authRepository.executeWithAutoAuthRetry { endpoint, token ->
             val base = endpoint.trimEnd('/')
@@ -677,16 +676,20 @@ class CompanionRepositoryImpl @Inject constructor(
                     }
                     // Legacy gateways may still authenticate a first document via headers.
                     // Only a server-issued map cookie can confirm a renewed web session.
+                    val hasMapCookie = it.headers("Set-Cookie").any { header ->
+                        header.substringBefore('=').trim() == "mc_map_sid"
+                    }
+                    if (!hasMapCookie) return@executeWithAutoAuthRetry GatewayResult.Success(emptyList<Pair<String, String>>())
                     if (cookie == null || !cookie.hostOnly || cookie.path != "/map") {
                         return@executeWithAutoAuthRetry GatewayResult.Error("小屋未确认地图登录")
                     }
-                    GatewayResult.Success(url to cookie.toString())
+                    GatewayResult.Success(listOf(url to cookie.toString()))
                 }
             } catch (_: java.io.IOException) {
                 GatewayResult.Error("无法连接地图服务")
             }
         }
-        listOfNotNull((result as? GatewayResult.Success)?.data).takeUnless { pairingChanged(pairing) }.orEmpty()
+        (result as? GatewayResult.Success)?.data?.takeUnless { pairingChanged(pairing) }
     }
 
     override suspend fun validateRoomUrlOnIo(url: String): Result<String> =

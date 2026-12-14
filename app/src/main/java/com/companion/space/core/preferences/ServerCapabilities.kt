@@ -33,6 +33,7 @@ data class ServerCapabilities(
     val presenceSupported: Boolean = true,
     val healthSnapshotSupported: Boolean = true,
     val memorySummarySupported: Boolean = true,
+    val retryMemoryAfterNanos: Long = 0L,
     val statusProbed: Boolean = false,
 ) {
     fun isMapEffective(mode: MapFeatureMode): Boolean =
@@ -75,7 +76,13 @@ class ServerCapabilityCache @Inject constructor() {
     fun get(serverUrl: String): ServerCapabilities {
         val key = normalizeServerKey(serverUrl)
         if (key.isBlank()) return ServerCapabilities()
-        return cacheByServer[key] ?: ServerCapabilities(serverUrl = key)
+        val value = cacheByServer[key] ?: return ServerCapabilities(serverUrl = key)
+        if (!value.memorySummarySupported && value.retryMemoryAfterNanos != 0L &&
+            System.nanoTime() - value.retryMemoryAfterNanos >= 0L
+        ) {
+            return value.copy(memorySummarySupported = true)
+        }
+        return value
     }
 
     /**
@@ -196,6 +203,8 @@ class ServerCapabilityCache @Inject constructor() {
                     caps.presence || feats.presence -> true
                     else -> cur.presenceSupported
                 },
+                memorySummarySupported = caps.memorySummary ?: cur.memorySummarySupported,
+                retryMemoryAfterNanos = if (caps.memorySummary != null) 0L else cur.retryMemoryAfterNanos,
                 statusProbed = true,
             )
         }
@@ -258,11 +267,13 @@ class ServerCapabilityCache @Inject constructor() {
     }
 
     fun markMemorySummaryUnsupported(serverUrl: String) {
-        updateServer(normalizeServerKey(serverUrl)) { it.copy(memorySummarySupported = false) }
+        updateServer(normalizeServerKey(serverUrl)) {
+            it.copy(memorySummarySupported = false, retryMemoryAfterNanos = System.nanoTime() + 60_000_000_000L)
+        }
     }
 
     fun markMemorySummarySupported(serverUrl: String) {
-        updateServer(normalizeServerKey(serverUrl)) { it.copy(memorySummarySupported = true) }
+        updateServer(normalizeServerKey(serverUrl)) { it.copy(memorySummarySupported = true, retryMemoryAfterNanos = 0L) }
     }
 
     fun markMapAvailability(serverUrl: String, available: Boolean) {

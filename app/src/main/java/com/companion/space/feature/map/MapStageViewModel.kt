@@ -546,11 +546,11 @@ class MapStageViewModel @Inject constructor(
         }
     }
 
-    suspend fun primeMapSessionCookies(): List<Pair<String, String>> {
+    suspend fun primeMapSessionCookies(): List<Pair<String, String>>? {
         val pairing = authRepository.authState.value.pairingId
-        val cookies = companionRepository.primeMapSessionCookies()
+        val cookies = companionRepository.primeMapSessionCookies() ?: return null
         val token = authRepository.getActiveSessionToken()
-        if (pairing != authRepository.authState.value.pairingId) return emptyList()
+        if (pairing != authRepository.authState.value.pairingId) return null
         cachedBearerToken = token
         return cookies
     }
@@ -559,7 +559,7 @@ class MapStageViewModel @Inject constructor(
         val pairing = authRepository.authState.value.pairingId
         val failed = cachedBearerToken ?: return null to emptyList()
         if (authRepository.refreshOrRecoverSession(failed) !is GatewayResult.Success) return null to emptyList()
-        val cookies = primeMapSessionCookies()
+        val cookies = primeMapSessionCookies() ?: return null to emptyList()
         if (cookies.isEmpty() || pairing != authRepository.authState.value.pairingId) return null to emptyList()
         val url = companionRepository.buildAuthenticatedMapUrl(isDarkTheme = lastDarkTheme)
         if (url.isNullOrBlank() || pairing != authRepository.authState.value.pairingId) return null to emptyList()

@@ -752,7 +752,7 @@ class GatewayApiClient(
         return when (raw) {
             is RawResponse.Failure -> raw.toError()
             is RawResponse.Http -> {
-                if (raw.code in setOf(404, 405, 501, 503)) {
+                if (raw.code in setOf(404, 405, 501)) {
                     capabilityCache?.markMemorySummaryUnsupported(baseUrl)
                     return GatewayResult.Success(null)
                 }

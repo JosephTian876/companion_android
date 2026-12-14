@@ -110,6 +110,8 @@ class AuthRepositoryImpl internal constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshMutex = Mutex()
+    private data class RefreshFailure(val generation: Long, val atMs: Long, val error: GatewayResult.Error)
+    private var lastRefreshFailure: RefreshFailure? = null
     private val commitMutex = Mutex()
     private val generation = AtomicLong()
     @Volatile private var pendingSave: PendingSession? = null
@@ -325,6 +327,11 @@ class AuthRepositoryImpl internal constructor(
             ) {
                 return@withLock finishRecoveryError(expected, GatewayResult.Error(RECOVERY_AUTH_REVOKED_MESSAGE, httpCode = 401))
             }
+            if (!failedSessionToken.isNullOrBlank()) {
+                lastRefreshFailure?.takeIf {
+                    it.generation == expected && clockMs() - it.atMs in 0L..2_000L
+                }?.let { return@withLock it.error }
+            }
             val deviceName = resolveDeviceName()
             val request = RefreshTokenRequest(tokens.refreshToken, deviceId, deviceName, UUID.randomUUID().toString())
             var url = getGatewayBaseUrl()
@@ -339,7 +346,13 @@ class AuthRepositoryImpl internal constructor(
                     result = apiClient.refreshSession(url, request)
                 }
             }
-            if (result is GatewayResult.Error) return@withLock finishRecoveryError(expected, result)
+            if (result is GatewayResult.Error) {
+                if (result.httpCode == 0 || result.httpCode >= 500) {
+                    lastRefreshFailure = RefreshFailure(expected, clockMs(), result)
+                }
+                return@withLock finishRecoveryError(expected, result)
+            }
+            lastRefreshFailure = null
             val data = (result as GatewayResult.Success).data
             if (!data.matches(tokens.gatewayId, tokens.userId, tokens.personaId) ||
                 (!data.deviceId.isNullOrBlank() && data.deviceId != deviceId)

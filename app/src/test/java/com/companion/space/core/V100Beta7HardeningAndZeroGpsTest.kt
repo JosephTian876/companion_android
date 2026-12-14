@@ -416,6 +416,17 @@ class V100Beta7HardeningAndZeroGpsTest {
             assertEquals(12, memSummary!!.totalMemories)
             assertEquals("喜欢热拿铁少糖", memSummary.highlights.first().displayText)
 
+            server.enqueue(MockResponse().setResponseCode(503).setBody("""{"ok":false,"code":"summary_read_failed"}"""))
+            val transient = api.fetchMemorySummary(baseUrl, "sess_1")
+            assertTrue(transient is GatewayResult.Error)
+            assertTrue(capCache.get(baseUrl).memorySummarySupported)
+            server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"available":true,"total_memories":0,"counts":{}}}"""))
+            val empty = api.fetchMemorySummary(baseUrl, "sess_1")
+            assertTrue(empty is GatewayResult.Success && empty.data?.totalMemories == 0)
+            server.enqueue(MockResponse().setResponseCode(403).setBody("""{"ok":false,"code":"memory_read_denied"}"""))
+            val denied = api.fetchMemorySummary(baseUrl, "sess_1")
+            assertTrue(denied is GatewayResult.Error && denied.httpCode == 403)
+
             // 5. CompanionEventsSocket strips `ext.map.` prefix for live map events
             val socket = CompanionEventsSocket(OkHttpClient(), testJson, IoHostValidator())
             val ev1 = socket.parsePushEvent("""{"type":"ext.map.room_cobuild_delta","data":{"space_id":"s1","room_name":"客厅","narration":"换了盏台灯"}}""")

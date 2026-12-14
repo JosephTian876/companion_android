@@ -138,6 +138,15 @@ class P2HardeningAndColdStartTest {
             )
             awaitCondition(3_000L) { loadCount.get() == 3 }
             assertEquals(3, loadCount.get())
+            host.ensureLoaded(
+                rawUrl = "$baseUrl/map/?embed=android&theme=light",
+                validateUrlOnIo = { Result.success(it) },
+                primeCookiesOnIo = { null },
+                forceReload = true,
+            )
+            awaitCondition(3_000L) { host.state.value.inlineError != null }
+            assertFalse(host.state.value.isMapReady)
+            assertEquals("A failed probe must not open a 404 document with a bearer", 3, loadCount.get())
         } finally {
             host.destroy()
             assertFalse("destroy() on Activity finish MUST cancel scope", host.isScopeActiveForTest())

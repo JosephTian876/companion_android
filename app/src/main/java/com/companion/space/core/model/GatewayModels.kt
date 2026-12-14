@@ -161,6 +161,7 @@ data class GatewayCapabilities(
     @SerialName("moment_receipts") val momentReceipts: Boolean = false,
     @SerialName("location_receipts") val locationReceipts: Boolean = false,
     @SerialName("travel_plan_revision") val travelPlanRevision: Boolean = false,
+    @SerialName("memory_summary") val memorySummary: Boolean? = null,
     @SerialName("health_snapshot_patch") val healthSnapshotPatch: Boolean = false,
     val room: Boolean = false,
     val call: Boolean = false,
@@ -805,7 +806,8 @@ data class CompanionMemorySummary(
     val available: Boolean = true,
     @SerialName("total_memories")
     @JsonNames("total", "count", "memory_count")
-    val totalMemories: Int = 0,
+    val totalMemories: Int? = null,
+    val counts: Map<String, Int> = emptyMap(),
     val summary: String = "",
     @JsonNames("recent_highlights", "items", "memories", "entries")
     val highlights: List<CompanionMemoryHighlight> = emptyList(),
@@ -815,7 +817,7 @@ data class CompanionMemorySummary(
     @SerialName("updated_at") val updatedAt: Double = 0.0,
 ) {
     val hasVisibleContent: Boolean
-        get() = available && (summary.isNotBlank() || highlights.any { it.displayText.isNotBlank() } || totalMemories > 0)
+        get() = available && (summary.isNotBlank() || highlights.any { it.displayText.isNotBlank() } || totalMemories != null)
 }
 
 @Serializable

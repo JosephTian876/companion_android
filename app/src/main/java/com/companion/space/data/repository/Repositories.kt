@@ -189,7 +189,8 @@ interface CompanionRepository {
     ): GatewayResult<MapSceneState> = triggerSceneAction(action)
     suspend fun buildAuthenticatedMapUrl(): String?
     suspend fun buildAuthenticatedMapUrl(isDarkTheme: Boolean): String? = buildAuthenticatedMapUrl()
-    suspend fun primeMapSessionCookies(): List<Pair<String, String>> = emptyList()
+    /** Null means the probe failed. Only an authenticated legacy 2xx response may return an empty list. */
+    suspend fun primeMapSessionCookies(): List<Pair<String, String>>? = null
     suspend fun validateRoomUrlOnIo(url: String): Result<String>
 }
 

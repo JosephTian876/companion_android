@@ -551,7 +551,7 @@ class RetainedMapWebViewHost(
     private var activeLoadJob: Job? = null
     private var autoRecoveryJob: Job? = null
     private var validateUrlProvider: (suspend (String) -> Result<String>)? = null
-    private var primeCookiesProvider: (suspend () -> List<Pair<String, String>>)? = null
+    private var primeCookiesProvider: (suspend () -> List<Pair<String, String>>?)? = null
     private var lastRequestedUrl: String? = null
     @Volatile
     private var lastKnownTopLevelUrl: String? = null
@@ -745,7 +745,7 @@ class RetainedMapWebViewHost(
         } else if (cookiePrimer != null) {
             null to runCatching { withContext(Dispatchers.IO) { cookiePrimer() } }
                 .onSuccess { refreshSucceeded = true }
-                .getOrDefault(emptyList())
+                .getOrNull().orEmpty()
         } else {
             return false
         }
@@ -791,7 +791,7 @@ class RetainedMapWebViewHost(
                 } else {
                     null to runCatching { withContext(Dispatchers.IO) { cookiePrimer!!.invoke() } }
                         .onSuccess { refreshSucceeded = true }
-                        .getOrDefault(emptyList())
+                        .getOrNull().orEmpty()
                 }
                 val validFreshCookies = RetainedMapWebViewHelper.filterValidCookies(freshCookies)
                 if (!isActive || webView !== owner || isAppBackgrounded) return@launch
@@ -986,7 +986,7 @@ class RetainedMapWebViewHost(
     fun manualRecoverRenderer(
         rawUrl: String? = null,
         validateUrlOnIo: (suspend (String) -> Result<String>)? = null,
-        primeCookiesOnIo: (suspend () -> List<Pair<String, String>>)? = null,
+        primeCookiesOnIo: (suspend () -> List<Pair<String, String>>?)? = null,
     ) {
         autoRecoveryJob?.cancel()
         autoRecoveryJob = null
@@ -1019,7 +1019,7 @@ class RetainedMapWebViewHost(
     fun ensureLoaded(
         rawUrl: String,
         validateUrlOnIo: suspend (String) -> Result<String>,
-        primeCookiesOnIo: suspend () -> List<Pair<String, String>>,
+        primeCookiesOnIo: suspend () -> List<Pair<String, String>>?,
         forceReload: Boolean = false,
     ) {
         ensureLoadedInternal(
@@ -1034,7 +1034,7 @@ class RetainedMapWebViewHost(
     private fun ensureLoadedInternal(
         rawUrl: String,
         validateUrlOnIo: suspend (String) -> Result<String>,
-        primeCookiesOnIo: suspend () -> List<Pair<String, String>>,
+        primeCookiesOnIo: suspend () -> List<Pair<String, String>>?,
         forceReload: Boolean,
         resetAuth401Counter: Boolean,
     ) {
@@ -1126,7 +1126,17 @@ class RetainedMapWebViewHost(
             // Prime gateway HttpOnly / session cookies cleanly on IO before Chromium fetches /map/...
             val cookiePairs = runCatching {
                 withContext(Dispatchers.IO) { primeCookiesOnIo() }
-            }.getOrDefault(emptyList())
+            }.getOrNull()
+            if (!isActive || lastRequestedUrl != normalized) return@launch
+            if (cookiePairs == null) {
+                _state.update {
+                    it.copy(
+                        isWarming = false, isMapReady = false, health = MapWebViewHealth.ERROR,
+                        inlineError = "暂时无法连接实景地图，请稍后重试。轻简卡片仍可使用。",
+                    )
+                }
+                return@launch
+            }
             val activeSessionToken = runCatching {
                 sessionTokenProvider?.let { provider -> withContext(Dispatchers.IO) { provider() } }
             }.getOrNull()
