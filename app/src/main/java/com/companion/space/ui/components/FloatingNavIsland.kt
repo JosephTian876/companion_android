@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -208,6 +209,16 @@ fun FloatingNavIsland(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .drawWithCache {
+                val base = colors.background
+                val fade = androidx.compose.ui.graphics.Brush.verticalGradient(
+                    0f to base.copy(alpha = 0f),
+                    0.35f to base.copy(alpha = 0.93f),
+                    1f to base,
+                    endY = 66.dp.toPx(),
+                )
+                onDrawBehind { drawRect(fade) }
+            }
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = outerHorizontalPadding, vertical = 10.dp),

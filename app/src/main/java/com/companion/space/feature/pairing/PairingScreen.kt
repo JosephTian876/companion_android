@@ -448,7 +448,7 @@ fun PairingScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "从相册选二维码",
+                                        text = if (compact) "从相册选择" else "从相册选二维码",
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                                     )
                                 }

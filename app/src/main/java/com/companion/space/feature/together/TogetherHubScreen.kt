@@ -216,9 +216,9 @@ fun TogetherHubScreen(
                                 )
                                 Text(
                                     text = if (state.isTogetherReady) {
-                                        "语音视频通话、伴随观影、本地书架伴读与专注协同均已就绪"
+                                        "小屋已连接。可以选择通话、阅读、看影片或一起专注。"
                                     } else {
-                                        "支持本地书架与本地影片抢先体验，连接陪伴小屋后自动开启实时互动"
+                                        "本机书架和影片可用。实时互动需要小屋服务就绪。"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textSecondary,

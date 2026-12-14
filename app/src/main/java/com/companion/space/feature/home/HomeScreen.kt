@@ -1092,7 +1092,7 @@ private fun OfflineJournalCard(
                         }
                         if (entry.syncStatus != NoteSyncStatus.LOCAL_ONLY) {
                             Text(
-                                text = entry.syncStatus.label,
+                                text = entry.deliveryLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (entry.syncStatus == NoteSyncStatus.SYNCED) colors.accentPrimary else colors.warmLamp,
                             )

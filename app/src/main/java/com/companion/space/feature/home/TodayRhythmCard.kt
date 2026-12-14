@@ -390,12 +390,10 @@ fun TodayRhythmCard(
                         text = when {
                             stealthActive -> "隐身守护中 · 已暂停位置同步"
                             signalsConfigured -> "今日默契 · 轻声守护中"
-                            else -> "今日默契 · 可按需开启外卖/取餐码与家 Wi-Fi 感知"
+                            else -> "今日默契 · 可分别开启外卖提醒和到家感知"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     CompactActionPill(

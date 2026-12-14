@@ -202,8 +202,6 @@ fun CallScreen(
             viewModel.onMicPermissionGranted(roomUrl)
         } else {
             micDeniedOnce = true
-            // Graceful listen-only / text-whisper degradation: NEVER deadlock when mic is denied!
-            viewModel.startListenOnlyCallIfNeeded(roomUrl)
         }
     }
 
@@ -298,7 +296,10 @@ fun CallScreen(
         ) {
             Text("与${state.roleName}通话", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
             Text(
-                state.statusNote ?: "选择如何加入。你可以随时静音、发文字，或在通话中打开摄像头。",
+                when {
+                    micDeniedOnce -> "未开启麦克风。你仍可选择仅收听和发文字。"
+                    else -> state.statusNote ?: "选择如何加入。你可以随时静音、发文字，或在通话中打开摄像头。"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary,
             )
@@ -310,7 +311,10 @@ fun CallScreen(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text("开始语音通话") }
             OutlinedButton(
-                onClick = { viewModel.startListenOnlyCallIfNeeded(roomUrl) },
+                onClick = {
+                    micDeniedOnce = false
+                    viewModel.startListenOnlyCallIfNeeded(roomUrl)
+                },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text("仅收听和发文字") }
             TextButton(
