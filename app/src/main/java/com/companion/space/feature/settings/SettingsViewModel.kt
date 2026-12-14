@@ -502,9 +502,14 @@ class SettingsViewModel private constructor(
     fun runDiagnostics() {
         if (local.value.isRunningDiagnostics) return
         viewModelScope.launch {
-            local.update { it.copy(isRunningDiagnostics = true) }
+            val pairing = authRepository.authState.value.pairingId
+            local.update { it.copy(isRunningDiagnostics = true, diagnosticItems = emptyList()) }
             val rawItems = runCatching { diagnosticsRepository.runFullChainHealthCheck() }
                 .getOrElse { emptyList() }
+            if (authRepository.authState.value.pairingId != pairing) {
+                local.update { it.copy(isRunningDiagnostics = false, statusMessage = "配对已变更，请重新检测") }
+                return@launch
+            }
             val currentMode = privacySettingsRepository.currentSettings().mapFeatureMode
             val effectiveMap = currentMode.resolveEffectiveEnabled(local.value.serverMapAvailable)
             val normalized = DiagnosticsPureCompanionFilter.normalize(rawItems, effectiveMap)

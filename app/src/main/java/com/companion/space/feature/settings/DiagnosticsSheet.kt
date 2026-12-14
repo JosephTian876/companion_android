@@ -45,6 +45,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -204,8 +209,31 @@ fun DiagnosticsSheet(
     val colors = BotanicalTheme.colors
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var copiedNotice by remember { mutableStateOf(false) }
-    var lastCrashReport by remember { mutableStateOf(CrashReportStore.readLastCrashReport(context)) }
+    val scope = rememberCoroutineScope()
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var copyPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var lastCrashReport by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(context) {
+        lastCrashReport = withContext(Dispatchers.IO) { CrashReportStore.readLastCrashReport(context) }
+    }
+    copyPreview?.let { (title, content) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { copyPreview = null },
+            title = { Text("复制" + title) },
+            text = { Text(content, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val copied = runCatching {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText(title, content))
+                    }.isSuccess
+                    feedback = if (copied) "已复制$title" else "复制失败，请重试"
+                    copyPreview = null
+                }) { Text("确认复制") }
+            },
+            dismissButton = { TextButton(onClick = { copyPreview = null }) { Text("取消") } },
+        )
+    }
     val radarItems = remember(gatewayStatus, serverCapabilities, isPaired) {
         buildServerCapabilityRadar(
             gatewayStatus = gatewayStatus,
@@ -280,9 +308,9 @@ fun DiagnosticsSheet(
                 }
             }
 
-            if (copiedNotice) {
+            feedback?.let { message ->
                 Text(
-                    text = "已复制诊断报告到剪贴板（所有密钥与精确坐标已自动隐藏）",
+                    text = message,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.success,
                 )
@@ -322,8 +350,13 @@ fun DiagnosticsSheet(
                         }
                         IconButton(
                             onClick = {
-                                CrashReportStore.clearLastCrashReport(context)
-                                lastCrashReport = null
+                                scope.launch {
+                                    val removed = withContext(Dispatchers.IO) {
+                                        CrashReportStore.clearLastCrashReport(context, crashText)
+                                    }
+                                    if (removed) lastCrashReport = null
+                                    feedback = if (removed) "已清除本机异常摘要" else "异常记录未清除，请重新打开后重试"
+                                }
                             },
                             modifier = Modifier.size(28.dp),
                         ) {
@@ -344,15 +377,13 @@ fun DiagnosticsSheet(
                     )
                     TextButton(
                         onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("陪伴空间异常记录", crashText))
-                            copiedNotice = true
+                            copyPreview = "异常摘要" to crashText
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     ) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("复制完整异常记录", maxLines = 1, softWrap = false)
+                        Text("预览并复制异常摘要", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -402,10 +433,7 @@ fun DiagnosticsSheet(
 
                 Button(
                     onClick = {
-                        val report = onBuildSanitizedReport()
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("陪伴空间诊断报告", report))
-                        copiedNotice = true
+                        copyPreview = "诊断报告" to onBuildSanitizedReport()
                     },
                     enabled = items.isNotEmpty() && !isRunning,
                     shape = MaterialTheme.shapes.small,

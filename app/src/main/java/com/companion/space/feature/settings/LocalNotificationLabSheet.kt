@@ -80,6 +80,7 @@ fun LocalNotificationLabSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val entries by LocalNotificationLabBuffer.entries.collectAsStateWithLifecycle()
     var copiedReportNotice by remember { mutableStateOf(false) }
+    var copyFailed by remember { mutableStateOf(false) }
 
     var preview by remember { mutableStateOf(detailLevel) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -230,9 +231,10 @@ fun LocalNotificationLabSheet(
                 }
             }
 
+            if (copyFailed) Text("复制失败，请重试", color = colors.coralAlert)
             if (copiedReportNotice) {
                 Text(
-                    text = "已复制结构诊断报告（仅含包名、通道层级、字段键名与长度，零原文内容）",
+                    text = "已复制结构报告，包含识别规则、字段数和文本长度",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.success,
                 )
@@ -279,6 +281,7 @@ fun LocalNotificationLabSheet(
                         copiedReportNotice = runCatching {
                             checkNotNull(cm).setPrimaryClip(ClipData.newPlainText("companion_notif_lab_schema", report))
                         }.isSuccess
+                        copyFailed = !copiedReportNotice
                     },
                     shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(

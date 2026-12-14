@@ -817,8 +817,9 @@ class V170LifeSignalsAndAutonomyTest {
         assertEquals(LocalNotificationLabBuffer.MAX_CAPACITY, LocalNotificationLabBuffer.entries.value.size)
 
         val schemaReport = LocalNotificationLabBuffer.buildSchemaOnlyDiagnosticReport()
-        assertTrue(schemaReport.contains("com.MobileTicket"))
-        assertTrue(schemaReport.contains("android.title"))
+        assertFalse(schemaReport.contains("com.MobileTicket"))
+        assertFalse(schemaReport.contains("android.title"))
+        assertTrue(schemaReport.contains("extrasCount="))
         assertTrue(schemaReport.contains("tier3_standard_extras"))
         assertFalse("Schema report MUST NOT leak seat text", schemaReport.contains("05车12A"))
         assertFalse("Schema report MUST NOT leak body text", schemaReport.contains("秘密内容"))

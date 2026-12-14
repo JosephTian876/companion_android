@@ -120,17 +120,12 @@ object LocalNotificationLabBuffer {
             appendLine("=== Companion Space · 本地通知实验室（仅结构脱敏报告 · 零原文） ===")
             appendLine("样本数: ${entriesList.size} / $MAX_CAPACITY")
             entriesList.forEachIndexed { idx, item ->
-                val ts = runCatching {
-                    Instant.ofEpochMilli(item.capturedAtMs)
-                        .atZone(ZoneId.systemDefault())
-                        .format(timeFormatter)
-                }.getOrDefault("--:--:--")
                 appendLine()
-                appendLine("[#${idx + 1}] $ts | pkg=${item.packageName} | tier=${item.tier.wireValue} | sim=${item.isSimulated}")
+                appendLine("[#" + (idx + 1) + "] tier=" + item.tier.wireValue + " | sim=" + item.isSimulated)
                 appendLine("  rule=${item.matchedRuleKind}/${item.matchedStage} | level=${item.detailLevelWire} | remoteViewsFallback=${item.hasCustomRemoteViewsFallback}")
                 appendLine("  lengths: titleLen=${item.titleLength}, textLen=${item.textLength}")
                 appendLine("  throttle: ${item.throttleOutcome.decision.name}")
-                appendLine("  extrasKeys(${item.detectedExtrasKeys.size}): ${item.detectedExtrasKeys.joinToString(", ")}")
+                appendLine("  extrasCount=" + item.detectedExtrasKeys.size)
             }
         }.trimEnd()
     }

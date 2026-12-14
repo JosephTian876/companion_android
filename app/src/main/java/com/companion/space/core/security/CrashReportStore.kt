@@ -3,8 +3,6 @@ package com.companion.space.core.security
 import android.content.Context
 import android.os.Build
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.time.OffsetDateTime
 
 /**
@@ -31,32 +29,44 @@ object CrashReportStore {
         }
     }
 
+    private const val HEADER = "陪伴空间 · 异常摘要"
+
     fun writeCrashReport(context: Context, threadName: String, throwable: Throwable) {
-        val sw = StringWriter()
-        throwable.printStackTrace(PrintWriter(sw))
-        val rawStack = sw.toString().take(MAX_STACK_CHARS)
-        val sanitizedStack = sanitize(rawStack)
+        // Exception messages, full thread names, file paths and URLs can contain private content.
         val report = buildString {
-            appendLine("=== 陪伴空间 · 本地异常记录（已自动脱敏）===")
-            appendLine("时间：${OffsetDateTime.now()}")
-            appendLine("线程：$threadName")
-            appendLine("系统：Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-            appendLine("异常：${throwable.javaClass.name}: ${sanitize(throwable.message.orEmpty())}")
-            appendLine()
-            append(sanitizedStack)
+            appendLine(HEADER)
+            appendLine(OffsetDateTime.now().toString())
+            appendLine("Android API " + Build.VERSION.SDK_INT)
+            appendLine(if (threadName == "main") "主线程" else "后台线程")
+            appendLine(throwable.javaClass.name)
+            throwable.stackTrace.asSequence()
+                .filter { it.className.startsWith("com.companion.space.") }
+                .take(40)
+                .forEach { appendLine(it.className + "." + it.methodName + " · " + it.lineNumber) }
         }
-        File(context.filesDir, CRASH_FILE_NAME).writeText(report, Charsets.UTF_8)
+        File(context.filesDir, CRASH_FILE_NAME).writeText(report.take(MAX_STACK_CHARS), Charsets.UTF_8)
     }
 
-    fun readLastCrashReport(context: Context): String? {
+    fun readLastCrashReport(context: Context): String? = runCatching {
         val file = File(context.filesDir, CRASH_FILE_NAME)
-        if (!file.exists() || file.length() <= 0L) return null
-        return runCatching { file.readText(Charsets.UTF_8).trim().takeIf { it.isNotBlank() } }.getOrNull()
-    }
+        if (!file.isFile) return null
+        file.bufferedReader().use { reader ->
+            val text = buildString {
+                repeat(MAX_STACK_CHARS) {
+                    val ch = reader.read()
+                    if (ch < 0) return@buildString
+                    append(ch.toChar())
+                }
+            }
+            if (!text.startsWith(HEADER + "\n")) return "旧版异常记录可能包含个人数据，已隐藏详情。"
+            text.trim().takeIf(String::isNotBlank)
+        }
+    }.getOrNull()
 
-    fun clearLastCrashReport(context: Context) {
-        runCatching { File(context.filesDir, CRASH_FILE_NAME).delete() }
-    }
+    fun clearLastCrashReport(context: Context, expected: String): Boolean = runCatching {
+        val file = File(context.filesDir, CRASH_FILE_NAME)
+        !file.exists() || (readLastCrashReport(context) == expected && file.delete())
+    }.getOrDefault(false)
 
     fun sanitize(raw: String): String = raw
         .replace(TOKEN_REGEX, "[已脱敏凭证]")
