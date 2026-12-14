@@ -176,6 +176,13 @@ class V121HardwareFixesTest {
             motionState = "stationary",
             recordedAtMs = 1_700_000_000_000L,
         )
+        val oldTrailWhileOff = resolveUserLocationDisplayState(false, false, true, null, legacyTrailPt)
+        assertEquals("未开启位置共享", oldTrailWhileOff.text)
+        val oldTrailAfterRevoke = resolveUserLocationDisplayState(true, false, false, null, legacyTrailPt)
+        assertTrue(oldTrailAfterRevoke.needsPermissionAction)
+        val hiddenCity = resolveDualCityHeaderState(true, "林晚", "", "湖畔", null, "", null, null)
+        assertEquals("距离未知", hiddenCity.badgeText)
+        assertEquals("伙伴位置", hiddenCity.title)
         val fromTrail = resolveUserLocationDisplayState(
             locationSharingEnabled = true,
             isStealthActive = false,

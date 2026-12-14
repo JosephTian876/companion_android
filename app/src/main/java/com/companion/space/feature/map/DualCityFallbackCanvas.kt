@@ -154,7 +154,7 @@ fun resolveDualCityHeaderState(
             kotlin.math.abs(companionCoords.longitude),
             if (companionCoords.longitude >= 0.0) "E" else "W",
         )
-        cleanCompCity.isNotBlank() -> "已在线同步"
+        cleanCompCity.isNotBlank() -> "小屋最近一次近况"
         hasCompletedInitialSync -> "伙伴暂未上报位置"
         else -> "正在同步状态…"
     }
@@ -195,6 +195,16 @@ fun resolveDualCityHeaderState(
         )
     }
 
+    if (cleanUserCity.isBlank() && distanceKm == null) {
+        return DualCityHeaderState(
+            title = "伙伴位置",
+            subtitle = cleanCompCity.ifBlank { companionPlaceName.ifBlank { roleName } },
+            badgeText = "距离未知",
+            companionStatusText = companionStatus,
+            showRefreshAction = true,
+            modeKind = CompanionLocationModeKind.DUAL_CITY,
+        )
+    }
     val normUser = normalizeCityForComparison(cleanUserCity)
     val normComp = normalizeCityForComparison(cleanCompCity)
     val sameCityByName = normUser.isNotEmpty() && normComp.isNotEmpty() &&
@@ -202,7 +212,7 @@ fun resolveDualCityHeaderState(
     val sameCityByDistance = distanceKm != null && distanceKm >= 0.0 && distanceKm < 50.0
     val isSameCity = sameCityByName || sameCityByDistance
 
-    val formattedDistance = distanceKm?.let { km ->
+    val formattedDistance = distanceKm?.takeIf { it.isFinite() && it >= 0.0 }?.let { km ->
         if (km >= 100.0 || kotlin.math.abs(km - kotlin.math.round(km)) < 0.05) {
             "${NumberFormat.getIntegerInstance(Locale.US).format(kotlin.math.round(km).toLong())} km"
         } else {
@@ -224,7 +234,7 @@ fun resolveDualCityHeaderState(
 
     val leftCity = cleanUserCity.ifBlank { "你的城市" }
     val rightCity = cleanCompCity.ifBlank { "${roleName}所在城市" }
-    val distanceBadge = formattedDistance ?: "跨城相连"
+    val distanceBadge = formattedDistance ?: "距离未知"
 
     return DualCityHeaderState(
         title = "双城相伴",
@@ -262,14 +272,14 @@ fun resolveUserLocationDisplayState(
             !ThreeTierReverseGeocoder.isUnresolvedPlaceholder(it.resolvedPreview)
     }
 
-    if (!locationSharingEnabled && validSnap == null && latestTrailPoint == null) {
+    if (!locationSharingEnabled) {
         return UserLocationDisplayState(
             text = "未开启位置共享",
             needsPermissionAction = false,
         )
     }
 
-    if (locationSharingEnabled && !hasLocationPermission && validSnap == null && latestTrailPoint == null) {
+    if (!hasLocationPermission) {
         return UserLocationDisplayState(
             text = "需要定位权限（点此授权）",
             needsPermissionAction = true,
@@ -277,8 +287,8 @@ fun resolveUserLocationDisplayState(
     }
 
     if (validSnap != null) {
-        val lat = validSnap.exactLatitude ?: validSnap.latitude
-        val lon = validSnap.exactLongitude ?: validSnap.longitude
+        val lat = validSnap.latitude
+        val lon = validSnap.longitude
         val sanitized = ThreeTierReverseGeocoder.sanitizeDisplayLabel(
             rawLabel = validSnap.resolvedPreview,
             latitude = lat,
@@ -302,7 +312,7 @@ fun resolveUserLocationDisplayState(
         )
         val isCoordFallback = sanitized.startsWith("已共享当前位置")
         return UserLocationDisplayState(
-            text = sanitized,
+            text = "上次记录 · $sanitized",
             subtitle = if (isCoordFallback) ThreeTierReverseGeocoder.UNRESOLVED_FALLBACK_SUBTITLE else "",
             needsPermissionAction = false,
         )
@@ -388,7 +398,8 @@ fun DualCityFallbackCanvas(
     val resolvedPlaceName = sceneState?.placeName?.ifBlank { presence.placeName } ?: presence.placeName
     val resolvedWeatherLabel = presence.weather.label.ifBlank { sceneState?.weatherLabel.orEmpty() }
     val resolvedWeatherTemp = presence.weather.temperatureC ?: sceneState?.weatherTempC
-    val resolvedDistanceKm = presence.distanceKm ?: sceneState?.distanceKm
+    val resolvedDistanceKm = (presence.distanceKm ?: sceneState?.distanceKm)
+        ?.takeIf { userPoint != null && it.isFinite() && it >= 0.0 }
 
     val headerState = remember(
         isPaired,
