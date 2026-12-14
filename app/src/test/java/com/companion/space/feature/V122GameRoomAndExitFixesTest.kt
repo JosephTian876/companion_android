@@ -643,6 +643,8 @@ private class V122FakeBookDao : LocalBookDao {
 }
 
 private class V122FakeGameStatsDao : GameStatsDao {
+    override suspend fun claimRound(round: com.companion.space.core.database.GameRoundEntity) = 1L
+    override suspend fun roundOutcome(identity: String): String? = null
     override fun observeAll(): Flow<List<GameStatsEntity>> = flowOf(emptyList())
     override suspend fun getAll(): List<GameStatsEntity> = emptyList()
     override suspend fun getByType(gameType: String): GameStatsEntity? = null

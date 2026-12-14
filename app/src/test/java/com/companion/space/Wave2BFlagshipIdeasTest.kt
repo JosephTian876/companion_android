@@ -442,6 +442,13 @@ class Wave2BFlagshipIdeasTest {
             summary = "32 手连五绝杀",
             onSaved = { savedNoteId = it },
         )
+        vm.saveMatchResultToJournal(
+            gameType = "native_v2:gomoku",
+            gameTitle = "五子棋",
+            outcome = "win",
+            summary = "32 手连五绝杀",
+            onSaved = { savedNoteId = it },
+        )
         advanceUntilIdle()
         stateJob.cancel()
 
@@ -542,6 +549,7 @@ class Wave2BFlagshipIdeasTest {
     private class InMemoryDiaryDao(
         private val items: MutableList<DiaryEntryEntity> = mutableListOf(),
     ) : DiaryEntryDao {
+        override suspend fun findId(stableId: String): Long? = null
         private var nextId = (items.maxOfOrNull { it.id } ?: 0L) + 1L
         override fun observeAll(): Flow<List<DiaryEntryEntity>> = MutableStateFlow(items.toList())
         override suspend fun getAll(): List<DiaryEntryEntity> = items.toList()
@@ -597,6 +605,8 @@ class Wave2BFlagshipIdeasTest {
     private class InMemoryGameStatsDao(
         private val items: MutableList<GameStatsEntity> = mutableListOf(),
     ) : GameStatsDao {
+        override suspend fun claimRound(round: com.companion.space.core.database.GameRoundEntity) = 1L
+        override suspend fun roundOutcome(identity: String): String? = null
         override fun observeAll(): Flow<List<GameStatsEntity>> = MutableStateFlow(items.toList())
         override suspend fun getAll(): List<GameStatsEntity> = items.toList()
         override suspend fun getByType(gameType: String): GameStatsEntity? = items.firstOrNull { it.gameType == gameType }

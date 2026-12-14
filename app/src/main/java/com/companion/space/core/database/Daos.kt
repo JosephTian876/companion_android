@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -65,6 +66,10 @@ interface LocationTrailDao {
 
 @Dao
 interface DiaryEntryDao {
+    @Query("SELECT id FROM diary_entries WHERE stable_id = :stableId LIMIT 1")
+    suspend fun findId(stableId: String): Long?
+
+
     @Query("SELECT * FROM diary_entries ORDER BY is_pinned DESC, updated_at_ms DESC, created_at_ms DESC")
     fun observeAll(): Flow<List<DiaryEntryEntity>>
 
@@ -188,6 +193,31 @@ interface AnniversaryDao {
 
 @Dao
 interface GameStatsDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun claimRound(round: GameRoundEntity): Long
+
+    @Query("SELECT outcome FROM game_rounds WHERE identity = :identity")
+    suspend fun roundOutcome(identity: String): String?
+
+    @Transaction
+    suspend fun recordRound(identity: String, type: String, title: String, outcome: String): String {
+        require(identity.isNotBlank() && outcome in setOf("win", "loss", "draw"))
+        if (claimRound(GameRoundEntity(identity, outcome)) < 0) return checkNotNull(roundOutcome(identity))
+        val previous = getByType(type)
+        upsert(
+            GameStatsEntity(
+                gameType = type,
+                gameTitle = title.ifBlank { previous?.gameTitle ?: type },
+                userWins = (previous?.userWins ?: 0) + if (outcome == "win") 1 else 0,
+                companionWins = (previous?.companionWins ?: 0) + if (outcome == "loss") 1 else 0,
+                draws = (previous?.draws ?: 0) + if (outcome == "draw") 1 else 0,
+                lastPlayedAtMs = System.currentTimeMillis(),
+            ),
+        )
+        return outcome
+    }
+
+
     @Query("SELECT * FROM game_stats ORDER BY last_played_at_ms DESC")
     fun observeAll(): Flow<List<GameStatsEntity>>
 

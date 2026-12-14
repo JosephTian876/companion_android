@@ -40,6 +40,10 @@ class LocalJournalRepositoryImpl @Inject constructor(
 
     private val writes = Mutex()
 
+    override suspend fun saveDraftOnce(entry: DiaryEntry): Long = writes.withLock {
+        diaryEntryDao.findId(entry.stableId) ?: diaryEntryDao.insert(DiaryEntryEntity.fromDomain(entry))
+    }
+
     override suspend fun upsert(entry: DiaryEntry): Long = writes.withLock {
         val entity = DiaryEntryEntity.fromDomain(entry)
         if (entry.id == 0L) return@withLock diaryEntryDao.insert(entity)

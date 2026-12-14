@@ -3,7 +3,6 @@ package com.companion.space.data.repository.impl
 import android.content.Context
 import android.content.SharedPreferences
 import com.companion.space.core.database.GameStatsDao
-import com.companion.space.core.database.GameStatsEntity
 import com.companion.space.core.database.LocalBookDao
 import com.companion.space.core.database.LocalBookEntity
 import com.companion.space.core.database.WatchResumeDao
@@ -299,17 +298,11 @@ class TogetherRepositoryImpl(
         watchResumeDao.upsert(WatchResumeEntity.fromDomain(record))
     }
 
+    override suspend fun recordRound(identity: String, gameType: String, title: String, outcome: String): String =
+        gameStatsDao.recordRound(identity, gameType, title, outcome)
+
     override suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) {
-        val existing = gameStatsDao.getByType(gameType)
-        val updated = GameStatsEntity(
-            gameType = gameType,
-            gameTitle = gameTitle.ifBlank { existing?.gameTitle ?: gameType },
-            userWins = (existing?.userWins ?: 0) + if (outcome == "win") 1 else 0,
-            companionWins = (existing?.companionWins ?: 0) + if (outcome == "loss") 1 else 0,
-            draws = (existing?.draws ?: 0) + if (outcome == "draw") 1 else 0,
-            lastPlayedAtMs = System.currentTimeMillis(),
-        )
-        gameStatsDao.upsert(updated)
+        recordRound(UUID.randomUUID().toString(), gameType, gameTitle, outcome)
     }
 
     override suspend fun saveImportedBook(book: LocalBookRecord): Long =

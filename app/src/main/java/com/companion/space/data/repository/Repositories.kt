@@ -265,6 +265,11 @@ interface TogetherRepository {
     suspend fun joinRoomInvitation(invitationId: String): GatewayResult<RoomCreateResult> =
         GatewayResult.Error("当前版本暂不支持加入邀请")
     suspend fun saveWatchProgress(record: WatchResumeRecord)
+    suspend fun recordRound(identity: String, gameType: String, title: String, outcome: String): String {
+        recordGameOutcome(gameType, title, outcome)
+        return outcome
+    }
+
     suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) // win | loss | draw
     suspend fun saveImportedBook(book: LocalBookRecord): Long
     suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int)
@@ -277,6 +282,7 @@ interface LocalJournalRepository {
     val diaryEntries: Flow<List<DiaryEntry>>
     suspend fun addDiaryEntry(entry: DiaryEntry)
     suspend fun getById(id: Long): DiaryEntry? = null
+    suspend fun saveDraftOnce(entry: DiaryEntry): Long = upsert(entry)
     suspend fun upsert(entry: DiaryEntry): Long {
         addDiaryEntry(entry)
         return entry.id

@@ -18,13 +18,14 @@ import com.companion.space.core.location.CoordinateSystemDetector
         DiaryEntryEntity::class,
         AnniversaryEntity::class,
         GameStatsEntity::class,
+        GameRoundEntity::class,
         WatchResumeEntity::class,
         LocalBookEntity::class,
         MomentHistoryEntity::class,
         GeofenceEventEntity::class,
         PendingTravelEventEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class CompanionDatabase : RoomDatabase() {
@@ -169,6 +170,12 @@ abstract class CompanionDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE local_books ADD COLUMN sync_pairing TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE local_books ADD COLUMN server_book_id TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE game_rounds (identity TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(identity))")
             }
         }
     }

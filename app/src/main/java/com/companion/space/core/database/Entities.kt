@@ -243,6 +243,12 @@ data class AnniversaryEntity(
     }
 }
 
+@Entity(tableName = "game_rounds")
+data class GameRoundEntity(
+    @PrimaryKey val identity: String,
+    val outcome: String,
+)
+
 @Entity(tableName = "game_stats")
 data class GameStatsEntity(
     @PrimaryKey
