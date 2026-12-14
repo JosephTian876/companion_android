@@ -1,12 +1,15 @@
 package com.companion.space.core.network
 
 import com.companion.space.core.security.PrivateNetworkPolicy
+import com.companion.space.data.repository.AuthRepository
+import com.companion.space.ui.components.SafeWebViewOriginGuard
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -16,7 +19,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -68,6 +70,7 @@ sealed interface TogetherSocketFrame {
         val callTtsLanguage: String = "follow_plugin_tts",
         val effectiveTtsLanguage: String = "",
         val pluginTtsLanguage: String = "",
+        val memberId: String = "",
     ) : TogetherSocketFrame
 
     data class AudioChunk(
@@ -99,6 +102,10 @@ sealed interface TogetherSocketFrame {
         val text: String,
         val fromCompanion: Boolean,
         val isDelta: Boolean = false,
+        val memberId: String = "",
+        val speakerLabel: String = "",
+        val utteranceId: String = "",
+        val replayed: Boolean = false,
     ) : TogetherSocketFrame
 
     data class PlaybackSync(
@@ -143,6 +150,7 @@ class TogetherSocketClient @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val json: Json,
     private val hostValidator: IoHostValidator,
+    private val auth: AuthRepository? = null,
 ) {
 
     // Sequential single-lane IO dispatcher guarantees strict FIFO WebSocket wire frame order
@@ -168,138 +176,171 @@ class TogetherSocketClient @Inject constructor(
     @Volatile
     private var webSocket: WebSocket? = null
 
-    @Volatile
-    private var lastRoomUrl: String? = null
+    private data class Room(
+        val url: String,
+        val pairing: String?,
+        val header: String,
+        val mode: String?,
+        val gatewayOrigin: String?,
+    )
 
-    @Volatile
-    private var lastSessionToken: String? = null
+    private val stateLock = Any()
+    private var generation = 0L
+    private var pairingWatch: Job? = null
+    @Volatile private var room: Room? = null
+    @Volatile private var opening: CompletableDeferred<TogetherSocketFrame.Ready>? = null
+    @Volatile private var currentMember: TogetherSocketFrame.Ready? = null
+    val isOwner: Boolean get() = currentMember?.memberRole == "owner"
 
-    @Volatile
-    private var lastNativeClientHeader: String = CLIENT_HEADER_CALL
+    private fun currentPairing() = auth?.authState?.value?.takeIf { it.hasSession }?.pairingId
 
-    @Volatile
-    private var intentionalDisconnect: Boolean = false
+    private fun activeSocket(ownerOnly: Boolean = false): WebSocket? {
+        val target = room ?: return null
+        if (!_isConnected.value || target.pairing != currentPairing() || ownerOnly && !isOwner) return null
+        return webSocket
+    }
+
+    private fun isCurrent(socket: WebSocket): Boolean = synchronized(stateLock) {
+        webSocket === socket && room?.pairing == currentPairing()
+    }
 
     suspend fun connect(
         roomUrl: String,
         sessionToken: String? = null,
         resumeToken: String? = null,
         nativeClientHeader: String = CLIENT_HEADER_CALL,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        val validated = hostValidator.validateUrl(roomUrl).getOrElse { return@withContext Result.failure(it) }
-        val effectiveResume = resumeToken?.trim()?.takeIf { it.isNotEmpty() }
-        val wsUrl = deriveTogetherWebSocketUrl(validated, effectiveResume)
-        val validatedWs = hostValidator.validateUrl(wsUrl).getOrElse { return@withContext Result.failure(it) }
+        expectedMode: String? = null,
+    ): Result<Unit> = establish(
+        roomUrl, sessionToken, resumeToken, nativeClientHeader, expectedMode, 10_000L,
+    ).map { Unit }
 
-        disconnect(clearResumeState = effectiveResume == null)
-        intentionalDisconnect = false
-        lastRoomUrl = validated
-        lastSessionToken = sessionToken
-        lastNativeClientHeader = nativeClientHeader.ifBlank { CLIENT_HEADER_CALL }
-        if (effectiveResume != null) {
-            _resumeToken.value = effectiveResume
-        }
-
-        val wsUri = URI(validatedWs)
-        val originScheme = if (wsUri.scheme.equals("wss", ignoreCase = true)) "https" else "http"
-        val extractedHost = PrivateNetworkPolicy.extractHost(wsUri)
-            ?: return@withContext Result.failure(IllegalArgumentException("房间地址缺少有效主机名"))
-        val formattedHost = if (extractedHost.contains(':') && !extractedHost.startsWith("[")) {
-            "[$extractedHost]"
-        } else {
-            extractedHost
-        }
-        val explicitPort = PrivateNetworkPolicy.extractPort(wsUri)
-        val originPort = if (explicitPort > 0) ":$explicitPort" else ""
-        val originHeader = "$originScheme://$formattedHost$originPort"
-
-        val builder = Request.Builder()
-            .url(validatedWs)
-            .header("Origin", originHeader)
-            .header(HEADER_NATIVE_CLIENT, lastNativeClientHeader)
-        if (!sessionToken.isNullOrBlank()) {
-            builder.header("Authorization", "Bearer $sessionToken")
-            builder.header("X-Companion-Mobile-Token", sessionToken)
-        }
-
-        webSocket = okHttpClient.newWebSocket(builder.build(), listener)
-        Result.success(Unit)
-    }
-
-    /**
-     * Opens a Together WebSocket connection and awaits the server's `ready` bootstrap frame
-     * carrying the authoritative `room.id` (`X-Together-Room`) and `resume_token`
-     * (`X-Together-Resume`) required by `/api/novels/import` and reconnects.
-     */
     suspend fun openAndAwaitReady(
         roomUrl: String,
         sessionToken: String? = null,
         timeoutMs: Long = 10_000L,
         nativeClientHeader: String = CLIENT_HEADER_CALL,
-    ): Result<TogetherSocketFrame.Ready> = withContext(Dispatchers.IO) {
-        coroutineScope {
-            val handshakeDeferred = async(start = CoroutineStart.UNDISPATCHED) {
-                frames.first {
-                    it is TogetherSocketFrame.Ready || it is TogetherSocketFrame.ErrorNotice
+        expectedMode: String? = null,
+    ): Result<TogetherSocketFrame.Ready> = establish(
+        roomUrl, sessionToken, null, nativeClientHeader, expectedMode, timeoutMs,
+    )
+
+    private suspend fun establish(
+        roomUrl: String,
+        sessionToken: String?,
+        resumeToken: String?,
+        header: String,
+        expectedMode: String?,
+        timeoutMs: Long,
+        previous: Room? = null,
+    ): Result<TogetherSocketFrame.Ready> {
+        val pairing = currentPairing()
+        val attempt = synchronized(stateLock) {
+            if (previous != null && (room !== previous || previous.pairing != pairing)) {
+                return Result.failure(IllegalStateException("配对已变化，请重新进入房间"))
+            }
+            closeLocked(clearResumeState = previous == null)
+            ++generation
+        }
+        val waiting = CompletableDeferred<TogetherSocketFrame.Ready>()
+        var established = false
+        try {
+            val verified = hostValidator.validateUrl(roomUrl).getOrThrow()
+            val url = hostValidator.validateUrl(deriveTogetherWebSocketUrl(verified, resumeToken)).getOrThrow()
+            val uri = URI(url)
+            require(uri.userInfo == null)
+            val origin = (if (uri.scheme == "wss") "https" else "http") + "://" + uri.rawAuthority
+            val base = auth?.getGatewayBaseUrl().orEmpty()
+            val sameOrigin = SafeWebViewOriginGuard.isSameOrigin(SafeWebViewOriginGuard.extractOrigin(base), origin)
+            // No URL, caller-supplied token or private IP is proof of the paired origin.
+            val token = if (sameOrigin && pairing != null) auth?.getActiveSessionToken() else null
+            if (sameOrigin && !sessionToken.isNullOrBlank() && sessionToken != token) {
+                return Result.failure(IllegalStateException("登录状态已变化，请重新进入房间"))
+            }
+            if (token.isNullOrBlank() && uri.rawQuery.orEmpty().split('&').none {
+                    it.substringBefore('=') in setOf("ticket", "resume") && it.substringAfter('=', "").isNotBlank()
                 }
-            }
-            val connectRes = connect(
-                roomUrl = roomUrl,
-                sessionToken = sessionToken,
-                nativeClientHeader = nativeClientHeader,
-            )
-            if (connectRes.isFailure) {
-                handshakeDeferred.cancel()
-                return@coroutineScope Result.failure(
-                    connectRes.exceptionOrNull() ?: IllegalStateException("房间连线失败")
-                )
-            }
-            runCatching {
-                val frame = withTimeout(timeoutMs) { handshakeDeferred.await() }
-                when (frame) {
-                    is TogetherSocketFrame.Ready -> {
-                        require(frame.roomId.isNotBlank() && frame.resumeToken.isNotBlank()) {
-                            "房间握手未返回有效的房间身份与续传令牌"
+            ) return Result.failure(IllegalStateException("房间票据已失效，请重新进入"))
+            val target = Room(verified, pairing, header, expectedMode, base.takeIf { sameOrigin })
+            val request = Request.Builder()
+                .url(url)
+                .header("Origin", origin)
+                .header(HEADER_NATIVE_CLIENT, header.ifBlank { CLIENT_HEADER_CALL })
+                .apply {
+                    if (!token.isNullOrBlank()) {
+                        header("Authorization", "Bearer $token")
+                        header("X-Companion-Mobile-Token", token)
+                    }
+                }.build()
+            synchronized(stateLock) {
+                check(attempt == generation && currentPairing() == pairing) { "配对已变化，请重新进入房间" }
+                room = target
+                opening = waiting
+                webSocket = okHttpClient.newWebSocket(request, listener)
+                if (auth != null) {
+                    pairingWatch = ioScope.launch {
+                        auth.authState.first { state -> state.pairingId.takeIf { state.hasSession } != pairing }
+                        synchronized(stateLock) {
+                            if (attempt == generation) {
+                                closeLocked(true)
+                                _disconnectEvents.tryEmit("配对已变化，请重新进入房间")
+                            }
                         }
-                        frame
                     }
-                    is TogetherSocketFrame.ErrorNotice -> {
-                        throw IllegalStateException(frame.message.ifBlank { "房间握手被拒绝" })
-                    }
-                    else -> throw IllegalStateException("未预期的房间握手帧")
                 }
-            }.onFailure {
-                handshakeDeferred.cancel()
-                disconnect()
+            }
+            val ready = withTimeoutOrNull(timeoutMs) { waiting.await() }
+                ?: throw IllegalStateException("房间暂未就绪，请稍后重试")
+            check(room === target && currentPairing() == pairing && _isConnected.value) { "房间已关闭" }
+            established = true
+            return Result.success(ready)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return Result.failure(failure)
+        } finally {
+            synchronized(stateLock) {
+                if (generation == attempt && !established) closeLocked(true)
             }
         }
     }
 
     suspend fun reconnect(sessionTokenOverride: String? = null): Result<Unit> {
-        val roomUrl = lastRoomUrl ?: return Result.failure(IllegalStateException("尚未建立房间连接"))
-        val effectiveToken = sessionTokenOverride?.trim()?.takeIf { it.isNotEmpty() } ?: lastSessionToken
-        return connect(
-            roomUrl = roomUrl,
-            sessionToken = effectiveToken,
-            resumeToken = _resumeToken.value,
-            nativeClientHeader = lastNativeClientHeader,
-        )
+        val previous = room ?: return Result.failure(IllegalStateException("尚未建立房间连接"))
+        val ticket = _resumeToken.value ?: return Result.failure(IllegalStateException("请重新进入房间"))
+        val active = auth?.getGatewayBaseUrl()?.trimEnd('/')
+        val target = if (previous.gatewayOrigin != null && !active.isNullOrBlank() && active != previous.gatewayOrigin) {
+            val original = URI(previous.url)
+            active + original.rawPath + original.rawQuery?.let { "?$it" }.orEmpty()
+        } else previous.url
+        return establish(
+            target, sessionTokenOverride, ticket, previous.header, previous.mode, 10_000L, previous,
+        ).map { Unit }
     }
 
-    fun disconnect(clearResumeState: Boolean = true) {
-        intentionalDisconnect = true
+    fun disconnect(clearResumeState: Boolean = true) = synchronized(stateLock) {
+        closeLocked(clearResumeState)
+    }
+
+    private fun closeLocked(clearResumeState: Boolean) {
+        generation++
+        pairingWatch?.cancel()
+        pairingWatch = null
         val socket = webSocket
         webSocket = null
-        socket?.close(1000, "client_disconnect")
+        opening?.completeExceptionally(IllegalStateException("房间连接已取消"))
+        opening = null
+        currentMember = null
         _isConnected.value = false
         if (clearResumeState) {
             _resumeToken.value = null
             _roomId.value = null
+            room = null
         }
+        socket?.close(1000, "client_disconnect")
     }
 
     suspend fun sendCallState(active: Boolean) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         val payload = buildJsonObject {
             put("type", "call_state")
             put("active", active)
@@ -308,12 +349,12 @@ class TogetherSocketClient @Inject constructor(
     }
 
     suspend fun sendCallActivity() = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         socket.send("""{"type":"call_activity"}""")
     }
 
     suspend fun sendCallIdle() = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket(ownerOnly = true) ?: return@withContext
         socket.send(buildCallIdlePayload())
     }
 
@@ -323,7 +364,7 @@ class TogetherSocketClient @Inject constructor(
         frameJpegBytes: ByteArray? = null,
         utteranceId: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext false
+        val socket = activeSocket() ?: return@withContext false
         if (audioBytes.isEmpty()) return@withContext false
         val payload = buildAudioUtterancePayload(
             audioBytes = audioBytes,
@@ -351,13 +392,13 @@ class TogetherSocketClient @Inject constructor(
     }
 
     suspend fun sendVideoFrame(jpegBytes: ByteArray) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         if (jpegBytes.isEmpty()) return@withContext
         socket.send(buildCallFramePayload(jpegBytes))
     }
 
     suspend fun sendCallFrameActive(active: Boolean) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         val payload = buildJsonObject {
             put("type", "call_frame")
             put("active", active)
@@ -374,14 +415,14 @@ class TogetherSocketClient @Inject constructor(
         frameJpegBytes: ByteArray? = null,
         source: String? = "android_native",
     ) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return@withContext
         socket.send(
             buildUserTextPayload(
                 text = trimmed,
                 selectedText = selectedText,
-                mediaState = mediaState,
+                mediaState = mediaState.takeIf { isOwner },
                 frameJpegBytes = frameJpegBytes,
                 source = source,
             )
@@ -397,7 +438,7 @@ class TogetherSocketClient @Inject constructor(
         source: String = "url",
         playbackRate: Float = 1.0f,
     ) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket(ownerOnly = true) ?: return@withContext
         socket.send(
             buildPlayerStatePayload(
                 isPlaying = isPlaying,
@@ -419,7 +460,7 @@ class TogetherSocketClient @Inject constructor(
         text = text,
         selectedText = null,
         mediaState = mediaState,
-        frameJpegBytes = frameJpegBytes,
+        frameJpegBytes = frameJpegBytes.takeIf { isOwner },
         source = "android_native",
     )
 
@@ -430,7 +471,7 @@ class TogetherSocketClient @Inject constructor(
         sceneScore: Double = 0.0,
         mediaState: WatchMediaStatePayload? = null,
     ) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket(ownerOnly = true) ?: return@withContext
         if (jpegBytes.isEmpty()) return@withContext
         socket.send(
             buildWatchFramePayload(
@@ -444,7 +485,7 @@ class TogetherSocketClient @Inject constructor(
     }
 
     suspend fun sendResolveMedia(url: String) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket(ownerOnly = true) ?: return@withContext
         val clean = url.trim()
         if (clean.isEmpty()) return@withContext
         val payload = buildJsonObject {
@@ -455,7 +496,7 @@ class TogetherSocketClient @Inject constructor(
     }
 
     suspend fun sendNovelLibraryRequest() = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         socket.send("""{"type":"novel_library_request"}""")
     }
 
@@ -464,7 +505,7 @@ class TogetherSocketClient @Inject constructor(
         chapterIndex: Int = 0,
         navigationSequence: Int = 0,
     ) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         val payload = buildJsonObject {
             put("type", "novel_open")
             put("book_id", bookId)
@@ -481,7 +522,7 @@ class TogetherSocketClient @Inject constructor(
         chapterIndex: Int,
         navigationSequence: Int = 0,
     ) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         val payload = buildJsonObject {
             put("type", "novel_chapter_request")
             put("book_id", bookId)
@@ -499,7 +540,7 @@ class TogetherSocketClient @Inject constructor(
         paragraphIndex: Int,
         progressSequence: Int = 0,
     ) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket(ownerOnly = true) ?: return@withContext
         val payload = buildJsonObject {
             put("type", "novel_progress")
             put("book_id", bookId)
@@ -513,17 +554,17 @@ class TogetherSocketClient @Inject constructor(
     }
 
     suspend fun sendInterrupt() = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         socket.send("""{"type":"interrupt"}""")
     }
 
     suspend fun sendPing() = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket() ?: return@withContext
         socket.send("""{"type":"ping"}""")
     }
 
     suspend fun sendSetMode(mode: String) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket(ownerOnly = true) ?: return@withContext
         val payload = buildJsonObject {
             put("type", "set_mode")
             put("mode", mode)
@@ -532,7 +573,7 @@ class TogetherSocketClient @Inject constructor(
     }
 
     suspend fun sendSetCallTts(enabled: Boolean) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket(ownerOnly = true) ?: return@withContext
         val payload = buildJsonObject {
             put("type", "set_call_tts")
             put("enabled", enabled)
@@ -541,7 +582,7 @@ class TogetherSocketClient @Inject constructor(
     }
 
     suspend fun sendSetCallTtsLanguage(language: String): Boolean = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext false
+        val socket = activeSocket(ownerOnly = true) ?: return@withContext false
         socket.send(buildSetCallTtsLanguagePayload(language))
     }
 
@@ -551,7 +592,7 @@ class TogetherSocketClient @Inject constructor(
     }.toString()
 
     suspend fun sendSetWatchTts(enabled: Boolean) = withContext(Dispatchers.IO) {
-        val socket = webSocket ?: return@withContext
+        val socket = activeSocket(ownerOnly = true) ?: return@withContext
         val payload = buildJsonObject {
             put("type", "set_watch_tts")
             put("enabled", enabled)
@@ -560,62 +601,52 @@ class TogetherSocketClient @Inject constructor(
     }
 
     private val listener = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (this@TogetherSocketClient.webSocket !== webSocket) return
-            _isConnected.value = true
-        }
-
         override fun onMessage(webSocket: WebSocket, text: String) {
-            if (this@TogetherSocketClient.webSocket !== webSocket) return
-            // Decode JSON & any Base64 audio strictly on Dispatchers.IO in FIFO wire order.
             ioScope.launch {
-                if (this@TogetherSocketClient.webSocket !== webSocket) return@launch
-                decodeTextFrameOnIo(text)
+                if (isCurrent(webSocket)) decodeTextFrameOnIo(text, webSocket)
             }
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (this@TogetherSocketClient.webSocket !== webSocket) return
             ioScope.launch {
-                if (this@TogetherSocketClient.webSocket !== webSocket) return@launch
-                _frames.emit(
-                    TogetherSocketFrame.AudioChunk(
-                        bytes = bytes.toByteArray(),
-                        mimeType = "audio/pcm",
-                        sampleRate = 24000,
-                        isRawPcm = true,
-                    )
-                )
+                if (!isCurrent(webSocket) || !_isConnected.value) return@launch
+                _frames.emit(TogetherSocketFrame.AudioChunk(bytes.toByteArray(), "audio/pcm", isRawPcm = true))
             }
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
+            ended(webSocket, "房间连接已关闭")
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (this@TogetherSocketClient.webSocket !== webSocket) return
-            _isConnected.value = false
-            if (!intentionalDisconnect) {
-                ioScope.launch {
-                    _disconnectEvents.emit(reason.ifBlank { "连接已关闭" })
-                }
-            }
+            ended(webSocket, "房间连接已关闭")
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (this@TogetherSocketClient.webSocket !== webSocket) return
-            _isConnected.value = false
-            val friendlyMsg = NetworkErrorFormatter.formatThrowable(t).message
-            ioScope.launch {
-                _frames.emit(TogetherSocketFrame.ErrorNotice(friendlyMsg))
-                if (!intentionalDisconnect) {
-                    _disconnectEvents.emit(friendlyMsg)
-                }
-            }
+            ended(webSocket, NetworkErrorFormatter.formatThrowable(t).message)
+        }
+
+        private fun ended(socket: WebSocket, message: String) = synchronized(stateLock) {
+            if (!isCurrent(socket)) return@synchronized
+            val wasReady = _isConnected.value
+            closeLocked(clearResumeState = !wasReady)
+            if (wasReady) _disconnectEvents.tryEmit(message)
+            Unit
         }
     }
 
-    internal suspend fun decodeTextFrameOnIo(rawText: String) {
+    internal suspend fun decodeTextFrameOnIo(rawText: String, source: WebSocket? = null) {
         val root = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull() ?: return
         val type = root.stringField("type").orEmpty().lowercase()
         val dataObj = (root["data"] as? JsonObject) ?: root
+        if (source != null && !isCurrent(source)) return
+        if (source != null && !_isConnected.value && type != "ready") {
+            if (type in setOf("error", "error_notice")) {
+                opening?.completeExceptionally(IllegalStateException("房间拒绝了连接，请重新进入"))
+            }
+            return
+        }
 
         when (type) {
             "ready" -> {
@@ -627,6 +658,8 @@ class TogetherSocketClient @Inject constructor(
                     ?: root.stringField("room_id")
                     .orEmpty()
                 val mode = roomObj?.stringField("mode")
+                    ?: roomObj?.stringField("room_mode")
+                    ?: root.stringField("room_mode")
                     ?: root.stringField("mode")
                     .orEmpty()
                 val resumed = root["resumed"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -647,27 +680,40 @@ class TogetherSocketClient @Inject constructor(
                     ?: root.stringField("plugin_tts_language")
                     .orEmpty()
 
-                if (resume.isNotBlank()) {
-                    _resumeToken.value = resume
-                }
-                if (id.isNotBlank()) {
-                    _roomId.value = id
-                }
-                _frames.emit(
-                    TogetherSocketFrame.Ready(
-                        resumeToken = resume,
-                        roomId = id,
-                        mode = mode,
-                        resumed = resumed,
-                        memberRole = memberRole,
-                        companionName = companionName,
-                        callIdleSeconds = idleSec,
-                        callTtsEnabled = ttsEnabled,
-                        callTtsLanguage = ttsLanguage,
-                        effectiveTtsLanguage = effectiveTtsLanguage,
-                        pluginTtsLanguage = pluginTtsLanguage,
-                    )
+                val ready = TogetherSocketFrame.Ready(
+                    resumeToken = resume,
+                    roomId = id,
+                    mode = mode,
+                    resumed = resumed,
+                    memberRole = memberRole,
+                    companionName = companionName,
+                    callIdleSeconds = idleSec,
+                    callTtsEnabled = ttsEnabled,
+                    callTtsLanguage = ttsLanguage,
+                    effectiveTtsLanguage = effectiveTtsLanguage,
+                    pluginTtsLanguage = pluginTtsLanguage,
+                    memberId = root.stringField("member_id").orEmpty(),
                 )
+                synchronized(stateLock) {
+                    if (source != null && !isCurrent(source)) return
+                    val expected = room?.mode
+                    if (source != null && (resume.isBlank() || id.isBlank() ||
+                            (expected != null && !mode.equals(expected, ignoreCase = true)) ||
+                            (_roomId.value != null && id != _roomId.value))
+                    ) {
+                        opening?.completeExceptionally(IllegalStateException("房间身份或类型不匹配，请重新进入"))
+                        return
+                    }
+                    _resumeToken.value = resume.takeIf { it.isNotBlank() }
+                    _roomId.value = id.takeIf { it.isNotBlank() }
+                    currentMember = ready
+                    if (source != null) {
+                        _isConnected.value = true
+                        opening?.complete(ready)
+                        opening = null
+                    }
+                }
+                _frames.emit(ready)
             }
 
             "call_tts" -> {
@@ -793,7 +839,16 @@ class TogetherSocketClient @Inject constructor(
                 val text = dataObj.stringField("text") ?: dataObj.stringField("transcript") ?: return
                 val clean = TogetherTextSanitizer.cleanForDisplay(text)
                 if (clean.isNotBlank()) {
-                    _frames.emit(TogetherSocketFrame.Transcript(text = clean, fromCompanion = false))
+                    _frames.emit(
+                        TogetherSocketFrame.Transcript(
+                            text = clean,
+                            fromCompanion = false,
+                            memberId = dataObj.stringField("member_id").orEmpty(),
+                            speakerLabel = dataObj.stringField("speaker_label").orEmpty(),
+                            utteranceId = dataObj.stringField("utterance_id").orEmpty(),
+                            replayed = dataObj["replayed"]?.jsonPrimitive?.booleanOrNull == true,
+                        )
+                    )
                 }
             }
 
@@ -917,7 +972,7 @@ class TogetherSocketClient @Inject constructor(
             else -> "ws"
         }
         val rawHost = PrivateNetworkPolicy.extractHost(uri)
-            ?: throw IllegalArgumentException("房间地址缺少有效主机名：$roomUrl")
+            ?: throw IllegalArgumentException("房间地址缺少有效主机名")
         val hostPart = if (rawHost.contains(':') && !rawHost.startsWith("[")) "[$rawHost]" else rawHost
         val explicitPort = PrivateNetworkPolicy.extractPort(uri)
         val portPart = if (explicitPort > 0) ":$explicitPort" else ""
@@ -952,6 +1007,7 @@ class TogetherSocketClient @Inject constructor(
         uri.rawQuery?.takeIf { it.isNotBlank() }?.split("&")?.forEach { part ->
             if (part.isBlank()) return@forEach
             val key = part.substringBefore("=").lowercase()
+            if (key == "token" || key == "session_token") return@forEach
             if (cleanResume != null && (key == "ticket" || key == "resume")) {
                 return@forEach
             }

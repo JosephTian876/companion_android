@@ -22,6 +22,7 @@ import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.network.IoHostValidator
 import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
 import com.companion.space.data.repository.TogetherRepository
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -47,6 +48,7 @@ interface IdempotentRequestStore {
 class PrefsIdempotentRequestStore(
     private val prefs: SharedPreferences,
 ) : IdempotentRequestStore {
+    @Synchronized
     override fun getOrCreate(key: String, prefix: String): String {
         val existing = prefs.getString(key, null)?.trim()
         if (!existing.isNullOrEmpty()) return existing
@@ -351,16 +353,19 @@ class TogetherRepositoryImpl(
         fileName: String,
         bytes: ByteArray,
     ): GatewayResult<Boolean> {
-        val sessionToken = authRepository.getActiveSessionToken()
+        val owner = authRepository.authState.value.pairingId
         val handshake = togetherSocketClient.openAndAwaitReady(
             roomUrl = roomUrl,
-            sessionToken = sessionToken,
+            expectedMode = "novel",
             timeoutMs = 10_000L,
         )
         val ready = handshake.getOrElse { err ->
             return GatewayResult.Error(err.message ?: "共读房间握手失败，无法获取上传凭证")
         }
         return try {
+            if (owner != authRepository.authState.value.pairingId || ready.memberRole != "owner") {
+                return GatewayResult.Error("请在自己的共读房间里选择上传")
+            }
             uploadBookToTogether(
                 roomId = ready.roomId,
                 resumeToken = ready.resumeToken,
@@ -410,19 +415,7 @@ class TogetherRepositoryImpl(
     private suspend fun <T> withAutoAuthRetry(
         initialBaseUrl: String,
         call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val token = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(initialBaseUrl, token)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
-                return call(latestBase, refreshed.data.sessionToken)
-            }
-        }
-        return first
-    }
+    ): GatewayResult<T> = authRepository.executeWithAutoAuthRetry(initialBaseUrl, call = call)
 
     companion object {
         private const val PREFS_ROOM_REQUESTS = "companion_requests"

@@ -26,9 +26,6 @@ import com.companion.space.core.model.CallTtsLanguage
 import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.network.TogetherTextSanitizer
-import com.companion.space.core.security.ResilientTokenVault
-import com.companion.space.core.security.VaultReadResult
-import com.companion.space.data.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +44,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.math.sqrt
 
 /**
@@ -61,34 +57,12 @@ import kotlin.math.sqrt
  * - Multi-turn transcript history with `<pc_tts>` / `<tts>` sanitization
  * - Automatic WS reconnect countdown using `resume_token` on unexpected drops
  */
-@Singleton
-class FullDuplexAudioEngine private constructor(
-    private val context: Context,
+class FullDuplexAudioEngine @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val togetherSocketClient: TogetherSocketClient,
-    private val tokenVault: ResilientTokenVault,
     private val privacySettingsStore: PrivacySettingsStore,
     private val localTtsPlayer: LocalTtsFallbackPlayer,
-    private val authRepository: AuthRepository?,
-    @Suppress("UNUSED_PARAMETER") internalMarker: Boolean,
 ) : CallSessionController {
-
-    @Inject
-    constructor(
-        @ApplicationContext context: Context,
-        togetherSocketClient: TogetherSocketClient,
-        tokenVault: ResilientTokenVault,
-        privacySettingsStore: PrivacySettingsStore,
-        localTtsPlayer: LocalTtsFallbackPlayer,
-        authRepository: AuthRepository,
-    ) : this(context, togetherSocketClient, tokenVault, privacySettingsStore, localTtsPlayer, authRepository, true)
-
-    constructor(
-        context: Context,
-        togetherSocketClient: TogetherSocketClient,
-        tokenVault: ResilientTokenVault,
-        privacySettingsStore: PrivacySettingsStore,
-        localTtsPlayer: LocalTtsFallbackPlayer,
-    ) : this(context, togetherSocketClient, tokenVault, privacySettingsStore, localTtsPlayer, null, false)
 
     private val audioManager: AudioManager? =
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -146,16 +120,13 @@ class FullDuplexAudioEngine private constructor(
     private var aec: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
-    private var callActiveAnnounced: Boolean = false
     private val streamingReplyBuffer = StringBuilder()
     private val transcriptIdSeq = AtomicLong(1L)
 
     override suspend fun connect(roomUrl: String, roleName: String) {
         disconnect()
         val initialSpeakerOn = detectInitialSpeakerState()
-        configureCommunicationAudioMode(speakerOn = initialSpeakerOn)
         activeCallSession = true
-        callActiveAnnounced = false
         reconnectAttempt = 0
         idleSecondsThreshold = DEFAULT_IDLE_SECONDS
         lastActivityAtMs = System.currentTimeMillis()
@@ -179,19 +150,6 @@ class FullDuplexAudioEngine private constructor(
             )
         }
 
-        val token = resolveFreshSessionToken()
-
-        val result = togetherSocketClient.connect(
-            roomUrl = roomUrl,
-            sessionToken = token,
-            nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_CALL,
-        )
-        if (result.isFailure) {
-            activeCallSession = false
-            restoreAudioMode()
-            return
-        }
-
         connectionWatchJob = ioScope.launch {
             togetherSocketClient.isConnected.collect { connected ->
                 _state.update {
@@ -205,10 +163,6 @@ class FullDuplexAudioEngine private constructor(
                     reconnectJob?.cancel()
                     reconnectJob = null
                     touchActivity()
-                    if (!callActiveAnnounced) {
-                        callActiveAnnounced = true
-                        togetherSocketClient.sendCallState(active = true)
-                    }
                 }
             }
         }
@@ -221,12 +175,22 @@ class FullDuplexAudioEngine private constructor(
             }
         }
 
-        incomingJob = ioScope.launch {
+        incomingJob = ioScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             togetherSocketClient.frames.collect { frame ->
                 handleIncomingFrameOnIo(frame)
             }
         }
 
+        val result = togetherSocketClient.connect(
+            roomUrl = roomUrl,
+            nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_CALL,
+            expectedMode = "call",
+        )
+        if (result.isFailure || !activeCallSession || !togetherSocketClient.isConnected.value) {
+            disconnect()
+            throw IllegalStateException("通话房间未就绪，请重新进入")
+        }
+        configureCommunicationAudioMode(speakerOn = initialSpeakerOn)
         startIdleHeartbeatLoop()
         startMicrophoneCaptureOnIo()
     }
@@ -248,7 +212,6 @@ class FullDuplexAudioEngine private constructor(
         connectionWatchJob = null
         disconnectWatchJob?.cancel()
         disconnectWatchJob = null
-        callActiveAnnounced = false
         latestCameraFrameJpeg = null
         streamingReplyBuffer.clear()
 
@@ -414,8 +377,7 @@ class FullDuplexAudioEngine private constructor(
         reconnectJob?.cancel()
         reconnectJob = null
         _state.update { it.copy(reconnectingInSeconds = null, statusText = "正在重新连线…") }
-        val freshToken = resolveFreshSessionToken()
-        val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
+        val res = togetherSocketClient.reconnect()
         if (res.isFailure && activeCallSession) {
             scheduleReconnectCountdown("重连失败，稍后重试")
         }
@@ -426,7 +388,7 @@ class FullDuplexAudioEngine private constructor(
         idleWatchJob = ioScope.launch {
             while (isActive && activeCallSession) {
                 delay(5_000L)
-                if (!togetherSocketClient.isConnected.value) continue
+                if (!togetherSocketClient.isConnected.value || !togetherSocketClient.isOwner) continue
                 val idleMs = System.currentTimeMillis() - lastActivityAtMs
                 val thresholdMs = idleSecondsThreshold.coerceIn(30, 600) * 1000L
                 if (idleMs >= thresholdMs && !_state.value.isUserSpeaking && !_state.value.isCompanionSpeaking) {
@@ -457,8 +419,7 @@ class FullDuplexAudioEngine private constructor(
             }
             if (!activeCallSession || togetherSocketClient.isConnected.value) return@launch
             _state.update { it.copy(reconnectingInSeconds = 0, statusText = "正在自动恢复通话…") }
-            val freshToken = resolveFreshSessionToken()
-            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
+            val res = togetherSocketClient.reconnect()
             if (res.isFailure && activeCallSession) {
                 reconnectJob = null
                 scheduleReconnectCountdown(reason)
@@ -470,17 +431,7 @@ class FullDuplexAudioEngine private constructor(
         lastActivityAtMs = System.currentTimeMillis()
     }
 
-    private suspend fun resolveFreshSessionToken(): String? {
-        runCatching { authRepository?.getActiveSessionToken() }
-            .getOrNull()
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { return it }
-        return when (val res = tokenVault.readTokens()) {
-            is VaultReadResult.Success -> res.value.sessionToken?.trim()?.takeIf { it.isNotEmpty() }
-            else -> null
-        }
-    }
+
 
     private fun detectInitialSpeakerState(): Boolean {
         val am = audioManager ?: return true
@@ -945,7 +896,6 @@ class FullDuplexAudioEngine private constructor(
     internal suspend fun handleIncomingFrameOnIo(frame: TogetherSocketFrame) = withContext(Dispatchers.IO) {
         when (frame) {
             is TogetherSocketFrame.Ready -> {
-                callActiveAnnounced = true
                 idleSecondsThreshold = frame.callIdleSeconds.coerceIn(30, 600)
                 touchActivity()
                 val serverLang = CallTtsLanguage.fromWire(frame.callTtsLanguage)
@@ -969,7 +919,7 @@ class FullDuplexAudioEngine private constructor(
                     )
                 }
                 togetherSocketClient.sendCallState(active = true)
-                if (targetLang != serverLang) {
+                if (togetherSocketClient.isOwner && targetLang != serverLang) {
                     togetherSocketClient.sendSetCallTtsLanguage(targetLang.wireValue)
                 }
             }

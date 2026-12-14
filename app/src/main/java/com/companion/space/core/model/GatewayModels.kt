@@ -952,13 +952,14 @@ data class RoomCreateRequest(
     val client: String = "android_native",
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class RoomCreateResult(
     val url: String = "",
     @SerialName("join_url") val joinUrl: String = "",
     @SerialName("room_url") val roomUrl: String = "",
     @SerialName("room_id") val roomId: String = "",
-    val mode: String = "",
+    @kotlinx.serialization.json.JsonNames("room_mode") val mode: String = "",
     @SerialName("game_type") val gameType: String = "",
     val engine: String = "",
     @SerialName("reused_room") val reusedRoom: Boolean = false,

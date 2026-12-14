@@ -369,7 +369,8 @@ class ParityV12CapabilitiesTest {
             sessionToken = "tok_w",
             nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_WATCH,
         )
-        assertTrue(connRes.isSuccess)
+        assertTrue("Transport without ready is not a room", connRes.isFailure)
+        assertFalse(client.isConnected.value)
         val upgradeReq = server.takeRequest()
         assertEquals("android-watch-v1", upgradeReq.getHeader(TogetherSocketClient.HEADER_NATIVE_CLIENT))
         client.disconnect()

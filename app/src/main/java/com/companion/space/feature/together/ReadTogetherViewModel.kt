@@ -283,14 +283,13 @@ class ReadTogetherViewModel @Inject constructor(
                     is GatewayResult.Success -> roomRes.data.resolvedUrl.ifBlank { roomRes.data.url }
                 }
             }
-            val token = authRepository.getActiveSessionToken()
             activeRoomUrl = resolvedRoomUrl
             wsSessionActive = true
             reconnectAttempt = 0
             attachSocketCollectors()
             val connRes = togetherSocketClient.connect(
                 roomUrl = resolvedRoomUrl,
-                sessionToken = token,
+                expectedMode = "novel",
                 nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_CALL,
             )
             if (connRes.isFailure) {
@@ -453,8 +452,7 @@ class ReadTogetherViewModel @Inject constructor(
             }
             if (!wsSessionActive || togetherSocketClient.isConnected.value) return@launch
             internal.update { it.copy(reconnectingInSeconds = 0) }
-            val freshToken = authRepository.getActiveSessionToken()
-            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
+            val res = togetherSocketClient.reconnect()
             if (res.isFailure && wsSessionActive) {
                 wsReconnectJob = null
                 scheduleReconnectCountdown()
@@ -468,8 +466,7 @@ class ReadTogetherViewModel @Inject constructor(
         wsReconnectJob = null
         viewModelScope.launch {
             internal.update { it.copy(reconnectingInSeconds = null) }
-            val freshToken = authRepository.getActiveSessionToken()
-            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
+            val res = togetherSocketClient.reconnect()
             if (res.isFailure) {
                 connectNovelRoom(explicitRoomUrl = activeRoomUrl)
             }

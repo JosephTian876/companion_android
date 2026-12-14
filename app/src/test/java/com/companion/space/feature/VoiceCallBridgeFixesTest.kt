@@ -14,7 +14,6 @@ import com.companion.space.core.network.IoHostValidator
 import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.security.PrivateCleartextGuardInterceptor
-import com.companion.space.core.security.ResilientTokenVault
 import com.companion.space.feature.together.CallViewModel
 import io.mockk.coVerify
 import io.mockk.every
@@ -221,14 +220,12 @@ class VoiceCallBridgeFixesTest {
     fun fullDuplexAudioEngine_surfacesErrorNotices_clearsOnTranscript_andSyncsCallLanguage() = runBlocking {
         val mockContext = mockk<Context>(relaxed = true)
         every { mockContext.getSystemService(Context.AUDIO_SERVICE) } returns null
-        val mockVault = mockk<ResilientTokenVault>(relaxed = true)
         val mockStore = mockk<PrivacySettingsStore>(relaxed = true)
         val mockLocalTts = mockk<LocalTtsFallbackPlayer>(relaxed = true)
 
         val engine = FullDuplexAudioEngine(
             context = mockContext,
             togetherSocketClient = socketClient,
-            tokenVault = mockVault,
             privacySettingsStore = mockStore,
             localTtsPlayer = mockLocalTts,
         )

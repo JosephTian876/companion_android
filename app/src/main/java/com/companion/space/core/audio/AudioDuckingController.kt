@@ -12,9 +12,6 @@ import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.network.TogetherTextSanitizer
 import com.companion.space.core.network.WatchMediaStatePayload
-import com.companion.space.core.security.ResilientTokenVault
-import com.companion.space.core.security.VaultReadResult
-import com.companion.space.data.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +30,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Watch Together audio ducking & sync controller implementing [WatchDuckingSessionController].
@@ -43,34 +39,12 @@ import javax.inject.Singleton
  *   - When OFF, video volume stays at full `1.0f` during companion commentary.
  *   - When ON, smoothly ducks ExoPlayer volume to 30% (`0.3f`) during TTS speech and restores to `1.0f`.
  */
-@Singleton
-class AudioDuckingController private constructor(
-    private val context: Context,
+class AudioDuckingController @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val togetherSocketClient: TogetherSocketClient,
-    private val tokenVault: ResilientTokenVault,
-    private val localTtsPlayer: LocalTtsFallbackPlayer,
     private val privacySettingsStore: PrivacySettingsStore,
-    private val authRepository: AuthRepository?,
-    @Suppress("UNUSED_PARAMETER") internalMarker: Boolean,
+    private val localTtsPlayer: LocalTtsFallbackPlayer,
 ) : WatchDuckingSessionController {
-
-    @Inject
-    constructor(
-        @ApplicationContext context: Context,
-        togetherSocketClient: TogetherSocketClient,
-        tokenVault: ResilientTokenVault,
-        localTtsPlayer: LocalTtsFallbackPlayer,
-        privacySettingsStore: PrivacySettingsStore,
-        authRepository: AuthRepository,
-    ) : this(context, togetherSocketClient, tokenVault, localTtsPlayer, privacySettingsStore, authRepository, true)
-
-    constructor(
-        context: Context,
-        togetherSocketClient: TogetherSocketClient,
-        tokenVault: ResilientTokenVault,
-        localTtsPlayer: LocalTtsFallbackPlayer,
-        privacySettingsStore: PrivacySettingsStore,
-    ) : this(context, togetherSocketClient, tokenVault, localTtsPlayer, privacySettingsStore, null, false)
 
     private val audioManager: AudioManager? =
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -116,8 +90,10 @@ class AudioDuckingController private constructor(
     @Volatile
     private var commentaryTempFile: File? = null
 
-    init {
-        scope.launch {
+    private var settingsJob: Job? = null
+
+    private fun observeSettings() {
+        settingsJob = scope.launch {
             privacySettingsStore.settings
                 .map { it.watchTogetherAutoDuckAudio }
                 .distinctUntilChanged()
@@ -135,19 +111,8 @@ class AudioDuckingController private constructor(
     override suspend fun connect(roomUrl: String) {
         disconnect()
         activeWatchSession = true
+        observeSettings()
         reconnectAttempt = 0
-        val token = resolveFreshSessionToken()
-
-        val result = togetherSocketClient.connect(
-            roomUrl = roomUrl,
-            sessionToken = token,
-            nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_WATCH,
-        )
-        if (result.isFailure) {
-            activeWatchSession = false
-            return
-        }
-
         connWatchJob = scope.launch {
             togetherSocketClient.isConnected.collect { connected ->
                 _isConnected.value = connected
@@ -183,7 +148,7 @@ class AudioDuckingController private constructor(
             }
         }
 
-        socketJob = scope.launch {
+        socketJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             togetherSocketClient.frames.collect { frame ->
                 when (frame) {
                     is TogetherSocketFrame.Ready -> {
@@ -277,10 +242,21 @@ class AudioDuckingController private constructor(
                 }
             }
         }
+        val result = togetherSocketClient.connect(
+            roomUrl = roomUrl,
+            nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_WATCH,
+            expectedMode = "watch",
+        )
+        if (result.isFailure || !activeWatchSession || !togetherSocketClient.isConnected.value) {
+            disconnect()
+            throw IllegalStateException("观影房间未就绪，请重新进入")
+        }
     }
 
     override suspend fun disconnect() {
         activeWatchSession = false
+        settingsJob?.cancel()
+        settingsJob = null
         reconnectJob?.cancel()
         reconnectJob = null
         pingJob?.cancel()
@@ -354,8 +330,7 @@ class AudioDuckingController private constructor(
         reconnectJob?.cancel()
         reconnectJob = null
         _reconnectingInSeconds.value = null
-        val freshToken = resolveFreshSessionToken()
-        val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
+        val res = togetherSocketClient.reconnect()
         if (res.isFailure && activeWatchSession) {
             scheduleReconnectCountdown()
         }
@@ -389,24 +364,11 @@ class AudioDuckingController private constructor(
             }
             if (!activeWatchSession || togetherSocketClient.isConnected.value) return@launch
             _reconnectingInSeconds.value = 0
-            val freshToken = resolveFreshSessionToken()
-            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
+            val res = togetherSocketClient.reconnect()
             if (res.isFailure && activeWatchSession) {
                 reconnectJob = null
                 scheduleReconnectCountdown()
             }
-        }
-    }
-
-    private suspend fun resolveFreshSessionToken(): String? {
-        runCatching { authRepository?.getActiveSessionToken() }
-            .getOrNull()
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { return it }
-        return when (val res = tokenVault.readTokens()) {
-            is VaultReadResult.Success -> res.value.sessionToken?.trim()?.takeIf { it.isNotEmpty() }
-            else -> null
         }
     }
 

@@ -1,6 +1,13 @@
 package com.companion.space.core
 
+import com.companion.space.core.model.AuthState
+import com.companion.space.core.model.ConnectionState
+import com.companion.space.data.repository.AuthRepository
 import com.companion.space.core.network.IoHostValidator
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.network.WatchMediaStatePayload
@@ -29,6 +36,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -370,6 +378,8 @@ class TogetherSocketClientTest {
         val firstUpgradeReq = server.takeRequest(5, TimeUnit.SECONDS)
         assertNotNull(firstUpgradeReq)
         assertEquals("/ws?ticket=tkt_live_99", firstUpgradeReq!!.path)
+        assertNull(firstUpgradeReq.getHeader("Authorization"))
+        assertNull(firstUpgradeReq.getHeader("X-Companion-Mobile-Token"))
         assertEquals("http://${server.hostName}:${server.port}", firstUpgradeReq.getHeader("Origin"))
 
         val audioFrame = withTimeout(5_000L) { audioReceived.await() }
@@ -428,6 +438,49 @@ class TogetherSocketClientTest {
         assertEquals("/ws?resume=res_live_42", reconnectReq!!.path)
         val resumedFrame = withTimeout(5_000L) { resumedReady.await() }
         assertTrue(resumedFrame.resumed)
+        client.disconnect()
+        assertNull(client.resumeToken.value)
+        assertNull(client.roomId.value)
+        assertTrue(client.reconnect().isFailure)
+    }
+
+    @Test
+    fun roomHeadersRequireTheCurrentPairingAndSamePort() = runBlocking {
+        val base = server.url("/").toString().trimEnd('/')
+        val state = MutableStateFlow(
+            AuthState(connectionState = ConnectionState.CONNECTED_V2, baseUrl = base, pairingId = "pair-a"),
+        )
+        val auth = mockk<AuthRepository>()
+        every { auth.authState } returns state
+        coEvery { auth.getGatewayBaseUrl() } answers { state.value.baseUrl }
+        coEvery { auth.getActiveSessionToken() } returns "sample-token"
+        val scoped = TogetherSocketClient(okHttpClient, json, IoHostValidator(), auth)
+        fun allowRoom() = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                serverSockets += webSocket
+                webSocket.send("""{"type":"ready","resume_token":"room-only","room":{"id":"local","mode":"call"},"member_role":"guest"}""")
+            }
+        })
+        try {
+            server.enqueue(allowRoom())
+            assertTrue(scoped.connect("$base/join/test", expectedMode = "call").isSuccess)
+            assertEquals("Bearer sample-token", server.takeRequest(3, TimeUnit.SECONDS)?.getHeader("Authorization"))
+            assertFalse(scoped.isOwner)
+            state.value = state.value.copy(pairingId = "pair-b", baseUrl = "http://localhost:2")
+            assertTrue(scoped.reconnect().isFailure)
+            scoped.disconnect()
+            server.enqueue(allowRoom())
+            assertTrue(scoped.connect("$base/join/foreign", expectedMode = "call").isSuccess)
+            val foreign = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertNull(foreign.getHeader("Authorization"))
+            assertNull(foreign.getHeader("X-Companion-Mobile-Token"))
+            server.enqueue(allowRoom())
+            assertTrue(scoped.connect("$base/join/mismatched", expectedMode = "novel").isFailure)
+            assertFalse(scoped.isConnected.value)
+            assertNull(scoped.resumeToken.value)
+        } finally {
+            scoped.disconnect()
+        }
     }
 
     @Test
