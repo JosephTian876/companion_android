@@ -388,43 +388,8 @@ class GlobalSearchViewModel private constructor(
 
                 // ---- Tier 2: 6 Permission / Action-Aware Switches ----
                 InlineToggleBinding.HEALTH_MASTER -> {
-                    privacySettingsRepository.update { cur ->
-                        val allSubOff = !cur.healthStepsEnabled &&
-                            !cur.healthSleepEnabled &&
-                            !cur.healthHeartRateEnabled &&
-                            !cur.healthBloodPressureEnabled &&
-                            !cur.healthExerciseEnabled
-                        cur.copy(
-                            healthConnectEnabled = enabled,
-                            healthStepsEnabled = when {
-                                !enabled -> false
-                                allSubOff -> true
-                                else -> cur.healthStepsEnabled
-                            },
-                            healthSleepEnabled = if (!enabled) false else cur.healthSleepEnabled,
-                            healthHeartRateEnabled = if (!enabled) false else cur.healthHeartRateEnabled,
-                            healthBloodPressureEnabled = if (!enabled) false else cur.healthBloodPressureEnabled,
-                            healthExerciseEnabled = if (!enabled) false else cur.healthExerciseEnabled,
-                        )
-                    }
-                    if (enabled) {
-                        val needsStepPerm = perms.hasStepCounterSensor && !perms.hasActivityRecognitionPermission
-                        val hcAvail = runCatching { healthTelemetryRepository.isHealthConnectAvailable() }.getOrDefault(false)
-                        val needsHcPerm = hcAvail && !perms.hasHealthConnectPermission
-                        if (needsStepPerm || needsHcPerm) {
-                            local.update {
-                                it.copy(
-                                    pendingPermissionPrompt = Tier2PermissionPrompt.HEALTH_PERMISSION,
-                                    inlineFeedback = "已开启健康守护，请完成授权以同步步数与健康摘要",
-                                )
-                            }
-                        } else {
-                            runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
-                            showInlineFeedback("已开启健康作息守护并开始同步")
-                        }
-                    } else {
-                        showInlineFeedback("已关闭健康作息守护")
-                    }
+                    privacySettingsRepository.update { it.withHealthEnabled(enabled) }
+                    showInlineFeedback(if (enabled) "已开启健康守护，请选择希望共享的项目" else "已关闭健康作息守护")
                 }
 
                 InlineToggleBinding.NOW_PLAYING -> {

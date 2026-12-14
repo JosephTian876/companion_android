@@ -110,6 +110,7 @@ class P2BackgroundHealthAudioOomTest {
                     healthConnectEnabled = true,
                     healthStepsEnabled = false,
                     healthHeartRateEnabled = true,
+                    healthAverageRateEnabled = true,
                 ),
                 todayDateIso = "2026-12-11",
                 isHealthConnectAvailable = true,
@@ -131,6 +132,7 @@ class P2BackgroundHealthAudioOomTest {
                     healthConnectEnabled = true,
                     healthStepsEnabled = false,
                     healthHeartRateEnabled = true,
+                    healthAverageRateEnabled = true,
                 ),
                 todayDateIso = "2026-12-11",
                 isHealthConnectAvailable = true,
@@ -144,6 +146,29 @@ class P2BackgroundHealthAudioOomTest {
         )
         assertNull("24h exercise-inflated avg HR must NEVER be written into restingHeartRateBpm", avgOnlyFused.restingHeartRateBpm)
         assertEquals(88, avgOnlyFused.avgHeartRateBpm)
+
+        val restingOnly = HealthFusionEngine.fuse(
+            HealthFusionInput(
+                settings = PrivacySettings(healthConnectEnabled = true, healthHeartRateEnabled = true),
+                todayDateIso = "2026-12-11", isHealthConnectAvailable = true,
+                hasAnyHealthConnectPermission = true, hasHealthStepsPermission = false,
+                hcHeartRateBpm = 58, hcAvgHeartRateBpm = 92,
+                hasStepCounterSensor = false, hasActivityRecognitionPermission = false,
+            ),
+        )
+        assertNull(restingOnly.avgHeartRateBpm)
+        val stepInput = HealthFusionInput(
+            settings = PrivacySettings(healthConnectEnabled = true, healthStepsEnabled = true),
+            todayDateIso = "2026-12-11", isHealthConnectAvailable = true,
+            hasAnyHealthConnectPermission = true, hasHealthStepsPermission = true,
+            hcSteps = 500, hasStepCounterSensor = true,
+            hasActivityRecognitionPermission = true, hardwareSteps = 100,
+        )
+        val counted = HealthFusionEngine.fuse(stepInput)
+        val missed = HealthFusionEngine.fuse(stepInput.copy(hcSteps = null, previousTodaySnapshot = counted))
+        val missedAgain = HealthFusionEngine.fuse(stepInput.copy(hcSteps = null, previousTodaySnapshot = missed))
+        assertEquals(500, missedAgain.todaySteps)
+        assertEquals(counted.stepsSource, missedAgain.stepsSource)
 
         // Check permission constants exist for resting HR + sleep + HR
         assertTrue(HealthPermission.getReadPermission(RestingHeartRateRecord::class).contains("RESTING_HEART_RATE"))

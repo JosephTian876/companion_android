@@ -367,6 +367,7 @@ class AuthRepositoryImpl internal constructor(
                 userId = status.userId,
                 personaId = status.personaId,
                 momentReceipts = caps.momentReceipts,
+                healthSnapshotPatch = caps.healthSnapshotPatch,
                 refreshRetryNonce = caps.refreshRetryNonce,
             )
             if (cached != confirmed) {
@@ -687,6 +688,7 @@ class AuthRepositoryImpl internal constructor(
             personaId = data.personaId,
             refreshRetryNonce = data.capabilities.refreshRetryNonce || previous?.refreshRetryNonce == true,
             momentReceipts = data.capabilities.momentReceipts || previous?.momentReceipts == true,
+            healthSnapshotPatch = data.capabilities.healthSnapshotPatch || previous?.healthSnapshotPatch == true,
         )
         if (!tokens.sessionValid()) {
             return@withLock GatewayResult.Error("小屋返回的会话已失效，请重新配对", httpCode = 401)
@@ -757,6 +759,7 @@ class AuthRepositoryImpl internal constructor(
             gatewayId = tokens.gatewayId,
             personaId = tokens.personaId,
             momentReceipts = tokens.momentReceipts,
+            healthSnapshotPatch = tokens.healthSnapshotPatch,
         )
     }
 

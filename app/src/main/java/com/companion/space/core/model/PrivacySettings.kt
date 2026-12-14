@@ -236,6 +236,9 @@ data class PrivacySettings(
     val healthHeartRateEnabled: Boolean = false,
     val healthBloodPressureEnabled: Boolean = false,
     val healthExerciseEnabled: Boolean = false,
+    val healthAverageRateEnabled: Boolean = false,
+    val healthWorkoutDetailsEnabled: Boolean = false,
+    val healthBackgroundEnabled: Boolean = false,
     val nowPlayingEnabled: Boolean = false,
     val gentleRoutineEnabled: Boolean = false,
     val screenHeartbeatEnabled: Boolean = false,
@@ -314,6 +317,9 @@ data class PrivacySettings(
         healthHeartRateEnabled = false,
         healthBloodPressureEnabled = false,
         healthExerciseEnabled = false,
+        healthAverageRateEnabled = false,
+        healthWorkoutDetailsEnabled = false,
+        healthBackgroundEnabled = false,
         nowPlayingEnabled = false,
         gentleRoutineEnabled = false,
         screenHeartbeatEnabled = false,
@@ -336,6 +342,14 @@ data class PrivacySettings(
         wifiAnchorSalt = "",
         activeTripPlanJson = "",
     )
+
+    fun withHealthEnabled(enabled: Boolean): PrivacySettings = if (enabled) copy(healthConnectEnabled = true)
+        else copy(
+            healthConnectEnabled = false, healthStepsEnabled = false, healthSleepEnabled = false,
+            healthHeartRateEnabled = false, healthBloodPressureEnabled = false,
+            healthExerciseEnabled = false, healthAverageRateEnabled = false,
+            healthWorkoutDetailsEnabled = false, healthBackgroundEnabled = false,
+        )
 
     fun isLocationStealthActive(nowMs: Long = System.currentTimeMillis()): Boolean =
         locationPausedUntilEpochMs > nowMs

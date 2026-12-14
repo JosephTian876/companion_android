@@ -55,7 +55,8 @@ import com.companion.space.data.repository.LocationRepository
 import com.companion.space.data.repository.MomentRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.feature.home.AnniversaryCountdownMath
-import com.companion.space.feature.home.HealthQuickSheetPermissions
+import com.companion.space.core.health.selectedHealthPermissions
+import androidx.health.connect.client.records.RestingHeartRateRecord
 import com.companion.space.feature.home.HomeViewModel
 import com.companion.space.feature.home.RhythmItemKind
 import com.companion.space.feature.home.TodayRhythmPlanner
@@ -541,7 +542,14 @@ class V180Golden4TabHomeAndNotebookTest {
 
     @Test
     fun healthQuickSheet_includesReadExercisePermission_andAllFiveCoreMetrics() {
-        val perms = HealthQuickSheetPermissions.REQUIRED_PERMISSIONS
+        assertTrue(PrivacySettings().selectedHealthPermissions().isEmpty())
+        val resting = PrivacySettings(healthConnectEnabled = true, healthHeartRateEnabled = true)
+        assertEquals(setOf(HealthPermission.getReadPermission(RestingHeartRateRecord::class)), resting.selectedHealthPermissions())
+        val perms = resting.copy(
+            healthStepsEnabled = true, healthSleepEnabled = true, healthAverageRateEnabled = true,
+            healthBloodPressureEnabled = true, healthExerciseEnabled = true,
+        ).selectedHealthPermissions()
+        assertFalse(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in perms)
         assertTrue(perms.contains(HealthPermission.getReadPermission(StepsRecord::class)))
         assertTrue(perms.contains(HealthPermission.getReadPermission(SleepSessionRecord::class)))
         assertTrue(perms.contains(HealthPermission.getReadPermission(HeartRateRecord::class)))

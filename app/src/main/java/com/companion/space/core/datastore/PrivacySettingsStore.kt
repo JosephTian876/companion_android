@@ -180,6 +180,9 @@ class PrivacySettingsStore(
         prefs[KEY_HEALTH_SLEEP_ENABLED] = updated.healthSleepEnabled
         prefs[KEY_HEALTH_HEART_RATE_ENABLED] = updated.healthHeartRateEnabled
         prefs[KEY_HEALTH_BLOOD_PRESSURE_ENABLED] = updated.healthBloodPressureEnabled
+        prefs[KEY_HEALTH_AVERAGE_RATE] = updated.healthAverageRateEnabled
+        prefs[KEY_HEALTH_WORKOUT_DETAILS] = updated.healthWorkoutDetailsEnabled
+        prefs[KEY_HEALTH_BACKGROUND] = updated.healthBackgroundEnabled
         prefs[KEY_HEALTH_EXERCISE_ENABLED] = updated.healthExerciseEnabled
         prefs[KEY_NOW_PLAYING_ENABLED] = updated.nowPlayingEnabled
         prefs[KEY_GENTLE_ROUTINE_ENABLED] = updated.gentleRoutineEnabled
@@ -329,6 +332,9 @@ class PrivacySettingsStore(
             healthSleepEnabled = prefs[KEY_HEALTH_SLEEP_ENABLED] ?: false,
             healthHeartRateEnabled = prefs[KEY_HEALTH_HEART_RATE_ENABLED] ?: false,
             healthBloodPressureEnabled = prefs[KEY_HEALTH_BLOOD_PRESSURE_ENABLED] ?: false,
+            healthAverageRateEnabled = prefs[KEY_HEALTH_AVERAGE_RATE] ?: false,
+            healthWorkoutDetailsEnabled = prefs[KEY_HEALTH_WORKOUT_DETAILS] ?: false,
+            healthBackgroundEnabled = prefs[KEY_HEALTH_BACKGROUND] ?: false,
             healthExerciseEnabled = prefs[KEY_HEALTH_EXERCISE_ENABLED] ?: false,
             nowPlayingEnabled = prefs[KEY_NOW_PLAYING_ENABLED] ?: false,
             gentleRoutineEnabled = prefs[KEY_GENTLE_ROUTINE_ENABLED] ?: false,
@@ -414,6 +420,9 @@ class PrivacySettingsStore(
         private val KEY_HEALTH_SLEEP_ENABLED = booleanPreferencesKey("health_sleep_enabled")
         private val KEY_HEALTH_HEART_RATE_ENABLED = booleanPreferencesKey("health_heart_rate_enabled")
         private val KEY_HEALTH_BLOOD_PRESSURE_ENABLED = booleanPreferencesKey("health_blood_pressure_enabled")
+        private val KEY_HEALTH_AVERAGE_RATE = booleanPreferencesKey("health_average_rate_enabled")
+        private val KEY_HEALTH_WORKOUT_DETAILS = booleanPreferencesKey("health_workout_details_enabled")
+        private val KEY_HEALTH_BACKGROUND = booleanPreferencesKey("health_background_enabled")
         private val KEY_HEALTH_EXERCISE_ENABLED = booleanPreferencesKey("health_exercise_enabled")
         private val KEY_NOW_PLAYING_ENABLED = booleanPreferencesKey("now_playing_enabled")
         private val KEY_GENTLE_ROUTINE_ENABLED = booleanPreferencesKey("gentle_routine_enabled")

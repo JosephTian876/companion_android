@@ -324,6 +324,19 @@ class V100Beta7HardeningAndZeroGpsTest {
                 deviceName = "Android Test",
             )
             assertNotNull(healthReq)
+            val sleepRead = HealthConnectRawRead(
+                available = true, sleepMinutes = 440, sleepBedtimeSec = 1000.0, sleepWaketimeSec = 27400.0,
+            )
+            fun partial(patch: Boolean) = HealthTelemetryRepositoryImpl.buildHealthSnapshotRequest(
+                "2026-12-12", HealthSummarySnapshot(lastNightSleepHours = 7.3),
+                sleepRead, 1_765_530_000.0, "Asia/Shanghai", patchSupported = patch,
+            )
+            assertTrue(partial(false) == null)
+            val acceptedSleep = partial(true)!!.days.single()
+            assertEquals(listOf("sleep"), acceptedSleep.updateFields)
+            assertEquals(440, acceptedSleep.sleep?.asleepMin)
+            assertTrue(acceptedSleep.sleep?.bedtime == null && acceptedSleep.sleep?.waketime == null)
+            assertTrue(partial(true)!!.requestId != partial(true)!!.requestId)
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)

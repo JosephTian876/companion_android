@@ -15,13 +15,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
-import androidx.health.connect.client.records.BloodPressureRecord
-import androidx.health.connect.client.records.ExerciseSessionRecord
-import androidx.health.connect.client.records.HeartRateRecord
-import androidx.health.connect.client.records.RestingHeartRateRecord
-import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import com.companion.space.core.health.HealthConnectBridge
+import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.health.selectedHealthPermissions
 import com.companion.space.core.model.SystemPermissionChecker
 import com.companion.space.core.model.SystemPermissionSnapshot
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -39,15 +36,17 @@ import javax.inject.Singleton
 class AndroidSystemPermissionChecker @Inject constructor(
     @ApplicationContext private val context: Context,
     private val healthConnectBridge: HealthConnectBridge,
+    private val settings: PrivacySettingsStore,
 ) : SystemPermissionChecker {
 
     override suspend fun checkAll(): SystemPermissionSnapshot = withContext(Dispatchers.IO) {
         val hasLocation = checkLocationPermission()
         val grantedHealthPerms = readGrantedHealthPermissions()
+        val requested = settings.currentSettings().selectedHealthPermissions()
         SystemPermissionSnapshot(
             hasUsageAccessPermission = checkUsageAccessPermission(),
             hasNotificationListenerPermission = checkNotificationListenerPermission(),
-            hasHealthConnectPermission = grantedHealthPerms.any { it in TRACKED_HEALTH_PERMISSIONS },
+            hasHealthConnectPermission = requested.isNotEmpty() && grantedHealthPerms.containsAll(requested),
             hasLocationPermission = hasLocation,
             hasBackgroundLocationPermission = checkBackgroundLocationPermission(hasLocation),
             isIgnoringBatteryOptimizations = checkIgnoringBatteryOptimizations(),
@@ -175,13 +174,5 @@ class AndroidSystemPermissionChecker @Inject constructor(
 
     companion object {
         private val STEPS_READ_PERMISSION = HealthPermission.getReadPermission(StepsRecord::class)
-        private val TRACKED_HEALTH_PERMISSIONS = setOf(
-            STEPS_READ_PERMISSION,
-            HealthPermission.getReadPermission(SleepSessionRecord::class),
-            HealthPermission.getReadPermission(HeartRateRecord::class),
-            HealthPermission.getReadPermission(RestingHeartRateRecord::class),
-            HealthPermission.getReadPermission(BloodPressureRecord::class),
-            HealthPermission.getReadPermission(ExerciseSessionRecord::class),
-        )
     }
 }

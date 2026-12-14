@@ -650,7 +650,13 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = json.encodeToString(request),
         )
-        return raw.decodeOkBoolean()
+        return raw.decodeConfirmation { data ->
+            val received = data["measurements"] as? JsonObject
+            data.booleanField("accepted") ?: (request.measurements.isNotEmpty() && request.measurements.all { sample ->
+                val item = received?.get(sample.type) as? JsonObject
+                item?.doubleField("value") == sample.value && item.doubleField("captured_at") == sample.capturedAt
+            })
+        }
     }
 
     /**

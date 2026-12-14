@@ -524,29 +524,30 @@ class SettingsViewModel private constructor(
     // Explicit Privacy Opt-In Setters (ALL default OFF)
     fun setHealthConnectEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            privacySettingsRepository.update { cur ->
-                val allSubOff = !cur.healthStepsEnabled &&
-                    !cur.healthSleepEnabled &&
-                    !cur.healthHeartRateEnabled &&
-                    !cur.healthBloodPressureEnabled &&
-                    !cur.healthExerciseEnabled
-                cur.copy(
-                    healthConnectEnabled = enabled,
-                    healthStepsEnabled = when {
-                        !enabled -> false
-                        allSubOff -> true
-                        else -> cur.healthStepsEnabled
-                    },
-                    healthSleepEnabled = if (!enabled) false else cur.healthSleepEnabled,
-                    healthHeartRateEnabled = if (!enabled) false else cur.healthHeartRateEnabled,
-                    healthBloodPressureEnabled = if (!enabled) false else cur.healthBloodPressureEnabled,
-                    healthExerciseEnabled = if (!enabled) false else cur.healthExerciseEnabled,
-                )
-            }
+            privacySettingsRepository.update { it.withHealthEnabled(enabled) }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
-            if (enabled) {
-                syncHealthNow()
-            }
+            if (enabled) showStatusHint("请选择希望共享的健康摘要")
+        }
+    }
+
+    fun setHealthAverageRateEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacySettingsRepository.update { it.copy(healthAverageRateEnabled = enabled) }
+            if (enabled) syncHealthNow()
+        }
+    }
+
+    fun setHealthWorkoutDetailsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacySettingsRepository.update { it.copy(healthWorkoutDetailsEnabled = enabled && it.healthExerciseEnabled) }
+            if (enabled) syncHealthNow()
+        }
+    }
+
+    fun setHealthBackgroundEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacySettingsRepository.update { it.copy(healthBackgroundEnabled = enabled) }
+            refreshSystemPermissions()
         }
     }
 
@@ -580,7 +581,10 @@ class SettingsViewModel private constructor(
 
     fun setHealthExerciseEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(healthExerciseEnabled = enabled) }
+            privacySettingsRepository.update { it.copy(
+                healthExerciseEnabled = enabled,
+                healthWorkoutDetailsEnabled = enabled && it.healthWorkoutDetailsEnabled,
+            ) }
             if (enabled) syncHealthNow()
         }
     }
@@ -737,16 +741,9 @@ class SettingsViewModel private constructor(
             local.update { it.copy(isSyncingHealth = true, statusMessage = null) }
             when (val res = healthTelemetryRepository.syncHealthIfEnabled()) {
                 is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.MOMENT_SENT)
                     val snap = res.data
-                    val msg = if (snap.todaySteps != null) {
-                        val sourceTag = snap.stepsSource.displayLabel
-                        "身心数据已同步（今日 ${snap.todaySteps} 步 · $sourceTag）"
-                    } else if (snap.statusDetail.isNotBlank()) {
-                        snap.statusDetail
-                    } else {
-                        "身心数据同步完成"
-                    }
+                    hapticEngine.perform(if (snap.confirmedAtMs > 0L) HapticEmotion.MOMENT_SENT else HapticEmotion.TAB_TICK)
+                    val msg = snap.statusDetail.ifBlank { "已更新本机摘要" }
                     local.update {
                         it.copy(
                             isSyncingHealth = false,

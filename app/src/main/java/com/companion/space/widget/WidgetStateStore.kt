@@ -527,6 +527,13 @@ object WidgetStateStore {
         persistAndRefresh(context, updated)
     }
 
+    suspend fun clearHealth(context: Context) = updateWidget {
+        val previous = readSnapshot(context)
+        if (previous.todaySteps != null || previous.stepsDateIso.isNotBlank()) {
+            persistAndRefresh(context, previous.copy(todaySteps = null, stepsDateIso = ""))
+        }
+    }
+
     suspend fun updateHealthSteps(
         context: Context,
         steps: Int?,

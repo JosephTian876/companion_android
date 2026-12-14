@@ -54,13 +54,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
-import androidx.health.connect.client.permission.HealthPermission
-import androidx.health.connect.client.records.BloodPressureRecord
-import androidx.health.connect.client.records.ExerciseSessionRecord
-import androidx.health.connect.client.records.HeartRateRecord
-import androidx.health.connect.client.records.RestingHeartRateRecord
-import androidx.health.connect.client.records.SleepSessionRecord
-import androidx.health.connect.client.records.StepsRecord
+import com.companion.space.core.health.selectedHealthPermissions
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -269,17 +263,7 @@ fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val healthPermissions = remember {
-        setOf(
-            HealthPermission.getReadPermission(StepsRecord::class),
-            HealthPermission.getReadPermission(SleepSessionRecord::class),
-            HealthPermission.getReadPermission(HeartRateRecord::class),
-            HealthPermission.getReadPermission(RestingHeartRateRecord::class),
-            HealthPermission.getReadPermission(BloodPressureRecord::class),
-            HealthPermission.getReadPermission(ExerciseSessionRecord::class),
-            HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND,
-        )
-    }
+    val healthPermissions = remember(state.settings) { state.settings.selectedHealthPermissions() }
     val healthPermissionLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract(),
     ) { granted ->
@@ -511,26 +495,10 @@ fun SettingsScreen(
                 onToggleExpanded = {
                     expandedCategory = if (isExpanded) null else SettingsHubCategory.LIFE_HEALTH
                 },
-                onToggleHealthMaster = { enable ->
-                    viewModel.setHealthConnectEnabled(enable)
-                    if (enable) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                            state.permissions.hasStepCounterSensor &&
-                            !state.permissions.hasActivityRecognitionPermission
-                        ) {
-                            runCatching {
-                                activityRecognitionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                            }
-                        } else if (state.isHealthConnectAvailable && !state.permissions.hasHealthConnectPermission) {
-                            HealthPermissionIntentHelper.launchPermissionsOrFallback(
-                                context = context,
-                                permissions = healthPermissions,
-                                launcher = healthPermissionLauncher,
-                                onFallbackFeedback = viewModel::showStatusHint,
-                            )
-                        }
-                    }
-                },
+                onToggleHealthMaster = viewModel::setHealthConnectEnabled,
+                onSetAverageRate = viewModel::setHealthAverageRateEnabled,
+                onSetWorkoutDetails = viewModel::setHealthWorkoutDetailsEnabled,
+                onSetHealthBackground = viewModel::setHealthBackgroundEnabled,
                 onSetHealthStepsEnabled = viewModel::setHealthStepsEnabled,
                 onSetHealthSleepEnabled = viewModel::setHealthSleepEnabled,
                 onSetHealthHeartRateEnabled = viewModel::setHealthHeartRateEnabled,

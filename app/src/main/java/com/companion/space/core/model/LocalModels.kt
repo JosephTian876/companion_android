@@ -183,6 +183,8 @@ data class HealthSummarySnapshot(
     val latestExerciseMinutes: Int? = null,
     val latestExerciseTitle: String? = null,
     val syncedAtMs: Long = 0L,
+    val confirmedAtMs: Long = 0L,
+    val pairingId: String = "",
     val dateIso: String = "",
     val stepsSource: StepsSource = StepsSource.NONE,
     val syncState: HealthSyncState = HealthSyncState.DISABLED,
@@ -249,6 +251,7 @@ data class AuthState(
     val gatewayId: String = "",
     val personaId: String = "",
     val momentReceipts: Boolean = false,
+    val healthSnapshotPatch: Boolean = false,
 ) {
     val hasSession: Boolean
         get() = connectionState == ConnectionState.CONNECTED_V1 ||

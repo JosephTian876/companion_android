@@ -42,6 +42,7 @@ data class VaultTokens(
     val personaId: String = "",
     val refreshRetryNonce: Boolean = false,
     val momentReceipts: Boolean = false,
+    val healthSnapshotPatch: Boolean = false,
 ) {
     val hasAnyCredential: Boolean
         get() = !sessionToken.isNullOrBlank() || !refreshToken.isNullOrBlank()

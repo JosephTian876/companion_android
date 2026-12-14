@@ -159,6 +159,7 @@ object FlexibleCapabilityFlagSerializer : KSerializer<Boolean> {
 data class GatewayCapabilities(
     @SerialName("refresh_retry_nonce") val refreshRetryNonce: Boolean = false,
     @SerialName("moment_receipts") val momentReceipts: Boolean = false,
+    @SerialName("health_snapshot_patch") val healthSnapshotPatch: Boolean = false,
     val room: Boolean = false,
     val call: Boolean = false,
     val watch: Boolean = false,
@@ -741,6 +742,7 @@ data class HealthSnapshotWorkoutPayload(
 
 @Serializable
 data class HealthSnapshotDayPayload(
+    @SerialName("update_fields") val updateFields: List<String>? = null,
     val date: String, // YYYY-MM-DD
     val sleep: HealthSnapshotSleepPayload? = null,
     @SerialName("resting_hr") val restingHr: Int? = null,
@@ -763,7 +765,7 @@ data class HealthSnapshotUploadRequest(
 
 @Serializable
 data class HealthSnapshotUploadReceipt(
-    val accepted: Boolean = true,
+    val accepted: Boolean = false,
     @SerialName("days_written") val daysWritten: Int = 0,
     val serverUnsupported: Boolean = false,
 )
