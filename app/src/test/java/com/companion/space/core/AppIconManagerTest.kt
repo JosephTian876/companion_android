@@ -5,6 +5,16 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import com.companion.space.core.model.PrivacySettings
+import com.companion.space.data.repository.PrivacySettingsRepository
+import com.companion.space.feature.settings.AppearanceConflict
+import com.companion.space.feature.settings.AppearanceMediaStore
+import com.companion.space.feature.settings.CropFrame
+import com.companion.space.feature.settings.LocalMediaCropTarget
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import androidx.test.core.app.ApplicationProvider
 import com.companion.space.core.icon.AppIconManager
 import com.companion.space.core.icon.AppIconPreset
@@ -436,5 +446,58 @@ class AppIconManagerTest {
         assertNotNull(warmPaperBmp)
         assertEquals(128, warmPaperBmp.width)
         warmPaperBmp.recycle()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun cropCommitPreservesPublishedImagesUntilTheSettingsWriteSucceeds() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(context.filesDir, "custom_media")
+        val source = Bitmap.createBitmap(160, 80, Bitmap.Config.ARGB_8888)
+        for (y in 0 until source.height) {
+            for (x in 0 until source.width) source.setPixel(x, y, if (x < 80) Color.RED else Color.GREEN)
+        }
+        var rejectWrite = false
+        val repo = object : PrivacySettingsRepository {
+            override val settings = MutableStateFlow(PrivacySettings(locationPausedUntilEpochMs = 55L))
+            override suspend fun currentSettings() = settings.value
+            override suspend fun update(transform: (PrivacySettings) -> PrivacySettings) {
+                val next = transform(settings.value)
+                if (rejectWrite) throw java.io.IOException()
+                settings.value = next
+            }
+        }
+        val media = AppearanceMediaStore(dir, repo) { false }
+        val target = LocalMediaCropTarget.AVATAR
+        val left = CropFrame(source, 1f, Offset(200f, 0f), IntSize(400, 400))
+        val right = CropFrame(source, 1f, Offset(-100f, 0f), IntSize(200, 200))
+        fun center(path: String) = android.graphics.BitmapFactory.decodeFile(path)!!.getPixel(256, 256)
+        assertTrue(media.replace(target, "", left).widgetPending)
+        val first = repo.currentSettings().customAvatarPath
+        assertEquals(Color.RED, center(first))
+        rejectWrite = true
+        assertTrue(runCatching { media.replace(target, first, right) }.exceptionOrNull() is java.io.IOException)
+        assertEquals(first, repo.currentSettings().customAvatarPath)
+        assertEquals(listOf(File(first)), dir.listFiles()!!.toList())
+        assertTrue(runCatching { media.reset(repo.currentSettings()) }.isFailure)
+        assertEquals(Color.RED, center(first))
+        rejectWrite = false
+        repo.update { it.copy(dayWallpaperPath = first) }
+        val before = repo.currentSettings()
+        media.replace(target, first, right)
+        val second = repo.currentSettings().customAvatarPath
+        assertEquals(Color.GREEN, center(second))
+        assertEquals(Color.RED, center(first))
+        assertTrue(runCatching { media.replace(target, first, null) }.exceptionOrNull() is AppearanceConflict)
+        assertTrue(runCatching { media.reset(before) }.exceptionOrNull() is AppearanceConflict)
+        assertEquals(second, repo.currentSettings().customAvatarPath)
+        val other = File(dir, "other.png").apply { writeText("unrelated") }
+        val after = media.reset(repo.currentSettings())
+        assertTrue(after.widgetPending)
+        assertFalse(after.cleanupPending)
+        assertEquals("", repo.currentSettings().customAvatarPath)
+        assertEquals(55L, repo.currentSettings().locationPausedUntilEpochMs)
+        assertEquals(listOf(other), dir.listFiles()!!.toList())
+        source.recycle()
     }
 }

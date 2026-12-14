@@ -18,6 +18,7 @@ import com.companion.space.core.model.HapticIntensity
 import com.companion.space.core.model.LifeSignalDetailLevel
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.withDefaultAppearance
 import com.companion.space.core.model.normalizedPackageName
 import com.companion.space.core.model.ProactiveTravelMode
 import com.companion.space.core.model.ReaderFontChoice
@@ -148,32 +149,7 @@ class PrivacySettingsStore(
      * gateway connection metadata and NEVER touching encrypted credentials in ResilientTokenVault.
      */
     suspend fun resetUiPreferencesPreservingConnection() {
-        dataStore.edit { prefs ->
-            val current = mapPreferences(prefs)
-            val defaults = PrivacySettings()
-            val reset = current.copy(
-                themeMode = defaults.themeMode,
-                accentPalette = defaults.accentPalette,
-                dynamicAvatarThemeEnabled = defaults.dynamicAvatarThemeEnabled,
-                frostedDepth = defaults.frostedDepth,
-                customAvatarPath = "",
-                dayWallpaperPath = "",
-                nightWallpaperPath = "",
-                atmosphereParticlesEnabled = defaults.atmosphereParticlesEnabled,
-                hapticIntensity = defaults.hapticIntensity,
-                callTalkMode = defaults.callTalkMode,
-                callTtsLanguage = defaults.callTtsLanguage,
-                watchTogetherAutoDuckAudio = defaults.watchTogetherAutoDuckAudio,
-                readerFontSizeSp = defaults.readerFontSizeSp,
-                readerLineSpacing = defaults.readerLineSpacing,
-                readerFontChoice = defaults.readerFontChoice,
-                readerPaperTheme = defaults.readerPaperTheme,
-                readerEyeCareFilter = defaults.readerEyeCareFilter,
-                readerAutoScroll = defaults.readerAutoScroll,
-                readerVolumeKeyPageTurn = defaults.readerVolumeKeyPageTurn,
-            )
-            writeSettings(prefs, reset)
-        }
+        update { it.withDefaultAppearance() }
     }
 
     private fun writeSettings(

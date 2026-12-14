@@ -565,6 +565,8 @@ class ParityV12CapabilitiesTest {
                 frostedDepth = 0.7f,
                 customAvatarPath = "/tmp/avatar.png",
                 callTalkMode = CallTalkMode.PUSH_TO_TALK,
+                watchTogetherAutoDuckAudio = true,
+                readerVolumeKeyPageTurn = true,
                 readerLineSpacing = ReaderLineSpacing.SPACIOUS,
                 readerPaperTheme = ReaderPaperTheme.NIGHT_INK,
             )
@@ -582,7 +584,9 @@ class ParityV12CapabilitiesTest {
         assertEquals(AccentPalettePreset.BOTANICAL_JADE, after.accentPalette)
         assertEquals(0f, after.frostedDepth, 1e-4f)
         assertEquals("", after.customAvatarPath)
-        assertEquals(CallTalkMode.CONTINUOUS_VAD, after.callTalkMode)
+        assertEquals(CallTalkMode.PUSH_TO_TALK, after.callTalkMode)
+        assertTrue(after.watchTogetherAutoDuckAudio)
+        assertTrue(after.readerVolumeKeyPageTurn)
         assertEquals(ReaderLineSpacing.COMFORTABLE, after.readerLineSpacing)
         assertEquals(ReaderPaperTheme.XUAN_PAPER, after.readerPaperTheme)
     }

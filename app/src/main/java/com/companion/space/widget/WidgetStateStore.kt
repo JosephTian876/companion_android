@@ -21,8 +21,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.companion.space.core.media.AppearanceImage
 import java.io.File
-import java.io.FileOutputStream
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -268,37 +268,25 @@ object WidgetStateStore {
     ): String {
         val candidate = resolveLocalSourceFile(context, sourcePath) ?: return ""
         return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(candidate.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return ""
-
-            var sampleSize = 1
-            val minDim = min(bounds.outWidth, bounds.outHeight)
-            while (minDim / (sampleSize * 2) >= WIDGET_AVATAR_SIZE_PX) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val decoded = BitmapFactory.decodeFile(candidate.absolutePath, decodeOpts) ?: return ""
+            val decoded = AppearanceImage.read(candidate, 1024) ?: return ""
             val baked = bakeCircularAvatar(decoded, WIDGET_AVATAR_SIZE_PX)
-            if (baked !== decoded) {
-                decoded.recycle()
-            }
-
+            if (baked !== decoded) decoded.recycle()
             val target = File(context.filesDir, WIDGET_AVATAR_FILENAME)
-            val tmp = File(context.filesDir, "$WIDGET_AVATAR_FILENAME.tmp")
-            FileOutputStream(tmp).use { out ->
-                baked.compress(Bitmap.CompressFormat.PNG, 92, out)
+            val tmp = try {
+                AppearanceImage.writeVerified(context.filesDir, target.name, baked)
+            } finally {
+                baked.recycle()
             }
-            baked.recycle()
-            if (tmp.exists() && tmp.length() > 64L) {
-                if (target.exists()) target.delete()
-                if (tmp.renameTo(target)) target.absolutePath else ""
-            } else {
+            try {
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+                target.absolutePath
+            } finally {
                 tmp.delete()
-                ""
             }
         }.getOrDefault("")
     }
@@ -417,37 +405,41 @@ object WidgetStateStore {
         dynamicSeedArgb: Long? = null,
         clearDynamicSeed: Boolean = false,
         mapEnabled: Boolean? = null,
-    ) = updateWidget {
-        val current = readSnapshot(context)
-        val nextAvatarPath = when {
-            customAvatarPath == null -> current.cachedAvatarLocalPath.ifBlank {
-                prepareWidgetAvatarCache(context, "")
-            }
-            customAvatarPath.isBlank() -> {
-                prepareWidgetAvatarCache(context, "").also { baked ->
-                    if (baked.isBlank()) clearWidgetAvatarCache(context)
+    ): Boolean {
+        var refreshed = false
+        updateWidget {
+            val current = readSnapshot(context)
+            val nextAvatarPath = when {
+                customAvatarPath == null -> current.cachedAvatarLocalPath.ifBlank {
+                    prepareWidgetAvatarCache(context, "")
                 }
+                customAvatarPath.isBlank() -> {
+                    prepareWidgetAvatarCache(context, "").also { baked ->
+                        if (baked.isBlank()) clearWidgetAvatarCache(context)
+                    }
+                }
+                else -> prepareWidgetAvatarCache(context, customAvatarPath)
+                    .ifBlank { return@updateWidget }
             }
-            else -> prepareWidgetAvatarCache(context, customAvatarPath)
-                .ifBlank { current.cachedAvatarLocalPath }
+            val nextSeed = when {
+                clearDynamicSeed -> null
+                dynamicSeedArgb != null -> dynamicSeedArgb
+                else -> current.dynamicSeedArgb
+            }
+            val updated = mergeAppearance(
+                current = current,
+                accentPalette = accentPalette,
+                themeMode = themeMode,
+                dynamicSeedArgb = nextSeed,
+                cachedAvatarLocalPath = nextAvatarPath,
+                mapEnabled = mapEnabled,
+            ).copy(
+                customAvatar = customAvatarPath?.isNotBlank() ?: current.customAvatar,
+                updatedAtMs = current.updatedAtMs,
+            )
+            refreshed = persistAndRefresh(context, updated)
         }
-        val nextSeed = when {
-            clearDynamicSeed -> null
-            dynamicSeedArgb != null -> dynamicSeedArgb
-            else -> current.dynamicSeedArgb
-        }
-        val updated = mergeAppearance(
-            current = current,
-            accentPalette = accentPalette,
-            themeMode = themeMode,
-            dynamicSeedArgb = nextSeed,
-            cachedAvatarLocalPath = nextAvatarPath,
-            mapEnabled = mapEnabled,
-        ).copy(
-            customAvatar = customAvatarPath?.isNotBlank() ?: current.customAvatar,
-            updatedAtMs = current.updatedAtMs,
-        )
-        persistAndRefresh(context, updated)
+        return refreshed
     }
 
     suspend fun updateMapEnabled(
@@ -561,12 +553,13 @@ object WidgetStateStore {
         persistAndRefresh(context, updated)
     }
 
-    private suspend fun persistAndRefresh(context: Context, snapshot: WidgetDisplaySnapshot) {
+    private suspend fun persistAndRefresh(context: Context, snapshot: WidgetDisplaySnapshot): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_SNAPSHOT, json.encodeToString(snapshot)).apply()
-        runCatching { CompanionMiniWidget().updateAll(context) }
-        runCatching { CompanionDualCityWidget().updateAll(context) }
-        runCatching { CompanionDashboardWidget().updateAll(context) }
+        val small = runCatching { CompanionMiniWidget().updateAll(context) }
+        val city = runCatching { CompanionDualCityWidget().updateAll(context) }
+        val dashboard = runCatching { CompanionDashboardWidget().updateAll(context) }
+        return small.isSuccess && city.isSuccess && dashboard.isSuccess
     }
 
     private fun computeDaysUntil(isoDate: String): Long? = runCatching {

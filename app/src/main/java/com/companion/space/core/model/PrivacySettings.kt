@@ -397,3 +397,23 @@ data class PrivacySettings(
         proactiveTravelMode = mode.toProactiveTravelMode(),
     )
 }
+
+/** Reset only visual choices. Personal, privacy, call and input preferences remain in force. */
+fun PrivacySettings.withDefaultAppearance(): PrivacySettings {
+    val defaults = PrivacySettings()
+    return copy(
+        themeMode = defaults.themeMode,
+        accentPalette = defaults.accentPalette,
+        dynamicAvatarThemeEnabled = defaults.dynamicAvatarThemeEnabled,
+        frostedDepth = defaults.frostedDepth,
+        customAvatarPath = "",
+        dayWallpaperPath = "",
+        nightWallpaperPath = "",
+        atmosphereParticlesEnabled = defaults.atmosphereParticlesEnabled,
+        readerFontSizeSp = defaults.readerFontSizeSp,
+        readerLineSpacing = defaults.readerLineSpacing,
+        readerFontChoice = defaults.readerFontChoice,
+        readerPaperTheme = defaults.readerPaperTheme,
+        readerEyeCareFilter = defaults.readerEyeCareFilter,
+    )
+}

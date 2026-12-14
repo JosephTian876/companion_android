@@ -45,6 +45,7 @@ import com.companion.space.ui.theme.AvatarDynamicThemeEngine
 import com.companion.space.widget.WidgetStateStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -964,42 +965,70 @@ class SettingsViewModel private constructor(
         }
     }
 
-    fun setCustomAvatarPath(path: String) {
-        val cleanPath = path.trim()
-        viewModelScope.launch {
-            val currentSettings = privacySettingsRepository.currentSettings()
-            privacySettingsRepository.update { it.copy(customAvatarPath = cleanPath) }
-            appContext?.let { ctx ->
-                val seedArgb = if (currentSettings.dynamicAvatarThemeEnabled) {
-                    val avatarSource = resolveActiveAvatarSource(
-                        customPath = cleanPath,
-                        presenceUrl = companionRepository.presence.value.avatarUrl,
-                        context = ctx,
-                    )
-                    runCatching {
-                        AvatarDynamicThemeEngine.extractSeedFromAvatarSource(avatarSource)?.seedColor
-                    }.getOrNull()?.let {
-                        AvatarDynamicThemeEngine.toOpaqueArgb(it).toLong() and 0xFFFFFFFFL
-                    }
-                } else {
-                    null
-                }
-                runCatching {
-                    WidgetStateStore.updateThemeAndAppearance(
-                        context = ctx,
-                        customAvatarPath = cleanPath,
-                        dynamicSeedArgb = seedArgb,
-                        clearDynamicSeed = currentSettings.dynamicAvatarThemeEnabled && seedArgb == null,
-                    )
-                }
-            }
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            local.update {
-                it.copy(
-                    statusMessage = if (cleanPath.isBlank()) "已恢复同步默认头像" else "已更新本地伙伴头像并同步至桌面小组件",
+    private val mediaStore = appContext?.let { context ->
+        AppearanceMediaStore(File(context.filesDir, "custom_media"), privacySettingsRepository) { settings ->
+            val seed = if (settings.dynamicAvatarThemeEnabled) {
+                val source = resolveActiveAvatarSource(
+                    settings.customAvatarPath,
+                    companionRepository.presence.value.avatarUrl,
+                    context,
                 )
-            }
+                AvatarDynamicThemeEngine.extractSeedFromAvatarSource(source)?.seedColor?.let {
+                    AvatarDynamicThemeEngine.toOpaqueArgb(it).toLong() and 0xFFFFFFFFL
+                }
+            } else null
+            WidgetStateStore.updateThemeAndAppearance(
+                context = context,
+                accentPalette = settings.accentPalette,
+                themeMode = settings.themeMode,
+                customAvatarPath = settings.customAvatarPath,
+                dynamicSeedArgb = seed,
+                clearDynamicSeed = seed == null,
+            )
         }
+    }
+
+    internal suspend fun saveAppearance(
+        target: LocalMediaCropTarget,
+        expected: String,
+        frame: CropFrame?,
+    ): String? = changeAppearance(if (frame == null) "已恢复默认图片" else "已保存裁剪效果") {
+        it.replace(target, expected, frame)
+    }
+
+    fun clearCustomAvatar(expected: String) {
+        viewModelScope.launch {
+            saveAppearance(LocalMediaCropTarget.AVATAR, expected, null)?.let(::showStatusHint)
+        }
+    }
+
+    fun safeResetUiPreservingTokens(expected: PrivacySettings) {
+        viewModelScope.launch {
+            changeAppearance("已恢复默认外观，配对和共享设置保留") { it.reset(expected) }?.let(::showStatusHint)
+        }
+    }
+
+    private suspend fun changeAppearance(
+        message: String,
+        apply: suspend (AppearanceMediaStore) -> AppearanceChange,
+    ): String? {
+        val store = mediaStore ?: return "暂时无法打开本机图片目录"
+        val change = try {
+            apply(store)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: AppearanceConflict) {
+            return "外观正在保存或已有变化，请重新打开后再试"
+        } catch (_: Exception) {
+            return "未能保存，请检查可用空间后重试"
+        }
+        showStatusHint(buildString {
+            append(message)
+            if (change.widgetPending) append("。桌面小组件尚未刷新")
+            if (change.cleanupPending) append("。部分旧图片未清理")
+        })
+        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+        return null
     }
 
     private fun resolveActiveAvatarSource(
@@ -1013,54 +1042,6 @@ class SettingsViewModel private constructor(
         if (fromPresence.isNotBlank()) return fromPresence
         val synced = File(context.filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
         return if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
-    }
-
-    fun setDayWallpaperPath(path: String) {
-        viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(dayWallpaperPath = path.trim()) }
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            local.update {
-                it.copy(
-                    statusMessage = if (path.isBlank()) "已恢复默认浅色背景" else "已设置浅色日间壁纸",
-                )
-            }
-        }
-    }
-
-    fun setNightWallpaperPath(path: String) {
-        viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(nightWallpaperPath = path.trim()) }
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            local.update {
-                it.copy(
-                    statusMessage = if (path.isBlank()) "已恢复默认暗夜背景" else "已设置深色夜间壁纸",
-                )
-            }
-        }
-    }
-
-    /**
-     * Safe UI & cache reset strictly preserving Keystore pairing tokens and gateway endpoints.
-     */
-    fun safeResetUiPreservingTokens() {
-        viewModelScope.launch {
-            privacySettingsRepository.resetUiPreferencesPreservingConnection()
-            appContext?.let { ctx ->
-                runCatching {
-                    WidgetStateStore.updateThemeAndAppearance(
-                        context = ctx,
-                        accentPalette = AccentPalettePreset.BOTANICAL_JADE,
-                        themeMode = ThemeMode.SYSTEM,
-                        customAvatarPath = "",
-                        clearDynamicSeed = true,
-                    )
-                }
-            }
-            hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-            local.update {
-                it.copy(statusMessage = "已清理临时缓存并恢复默认外观，电脑端连接已完整保留")
-            }
-        }
     }
 
     fun setAtmosphereParticlesEnabled(enabled: Boolean) {

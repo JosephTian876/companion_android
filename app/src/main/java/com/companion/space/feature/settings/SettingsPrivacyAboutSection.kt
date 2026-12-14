@@ -341,7 +341,7 @@ internal fun SettingsPrivacyAboutSectionCard(
             Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(17.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "清理临时缓存并恢复默认外观（不会断开配对）",
+                text = "恢复默认外观",
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

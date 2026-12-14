@@ -75,7 +75,6 @@ import com.companion.space.core.search.SettingsFocusCoordinator
 import com.companion.space.core.search.SettingsSubExpand
 import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.theme.BotanicalTheme
-import java.io.File
 
 internal fun mapCalibrationHelperCaption(mode: CoordSystemMode): String = when (mode) {
     CoordSystemMode.AUTO -> "推荐：自动识别所在地区，防止地图上的小蓝点偏移几百米"
@@ -127,7 +126,7 @@ fun SettingsScreen(
     var showNotificationOnboardingSheet by remember { mutableStateOf(false) }
     var showNotificationLabSheet by remember { mutableStateOf(false) }
     var showAdvancedDebug by remember { mutableStateOf(false) }
-    var activeCropTarget by remember { mutableStateOf<LocalMediaCropTarget?>(null) }
+    var activeCropTarget by rememberSaveable { mutableStateOf<LocalMediaCropTarget?>(null) }
     var showSafeResetDialog by remember { mutableStateOf(false) }
     var showCapsuleExportDialog by remember { mutableStateOf(false) }
     var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
@@ -477,7 +476,7 @@ fun SettingsScreen(
                 resetAvatarAction = {
                     CompactActionPill(
                         text = "恢复自动同步电脑端头像",
-                        onClick = { viewModel.setCustomAvatarPath("") },
+                        onClick = { viewModel.clearCustomAvatar(state.settings.customAvatarPath) },
                     )
                 },
                 hapticTestAction = {
@@ -719,30 +718,10 @@ fun SettingsScreen(
     }
 
     activeCropTarget?.let { cropTarget ->
-        val currentPath = when (cropTarget) {
-            LocalMediaCropTarget.AVATAR -> state.settings.customAvatarPath
-            LocalMediaCropTarget.DAY_WALLPAPER -> state.settings.dayWallpaperPath
-            LocalMediaCropTarget.NIGHT_WALLPAPER -> state.settings.nightWallpaperPath
-        }
         ImageCropSheet(
             target = cropTarget,
-            currentPath = currentPath,
-            onSaved = { saved ->
-                when (cropTarget) {
-                    LocalMediaCropTarget.AVATAR -> viewModel.setCustomAvatarPath(saved)
-                    LocalMediaCropTarget.DAY_WALLPAPER -> viewModel.setDayWallpaperPath(saved)
-                    LocalMediaCropTarget.NIGHT_WALLPAPER -> viewModel.setNightWallpaperPath(saved)
-                }
-                activeCropTarget = null
-            },
-            onCleared = {
-                when (cropTarget) {
-                    LocalMediaCropTarget.AVATAR -> viewModel.setCustomAvatarPath("")
-                    LocalMediaCropTarget.DAY_WALLPAPER -> viewModel.setDayWallpaperPath("")
-                    LocalMediaCropTarget.NIGHT_WALLPAPER -> viewModel.setNightWallpaperPath("")
-                }
-                activeCropTarget = null
-            },
+            currentPath = cropTarget.path(state.settings),
+            onCommit = { expected, frame -> viewModel.saveAppearance(cropTarget, expected, frame) },
             onDismiss = { activeCropTarget = null },
         )
     }
@@ -879,28 +858,23 @@ fun SettingsScreen(
     }
 
     if (showSafeResetDialog) {
+        val expected = remember { state.settings }
         AlertDialog(
             onDismissRequest = { showSafeResetDialog = false },
-            title = { Text("清理临时缓存并恢复默认外观？") },
+            title = { Text("恢复默认外观？") },
             text = {
                 Text(
-                    "将恢复默认主题色板、壁纸、排版设置并清理临时缓存文件。\n\n你的电脑端小屋连接和加密登录信息会被完整保留，无需重新配对。",
+                    "将恢复主题和阅读排版，清除本机自选的伙伴头像、日间和夜间壁纸。\n\n配对、隐身、共享权限和通话方式均保留。",
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showSafeResetDialog = false
-                        runCatching {
-                            File(context.filesDir, "custom_media").deleteRecursively()
-                            context.cacheDir.listFiles()?.forEach { f ->
-                                if (f.isFile) f.delete()
-                            }
-                        }
-                        viewModel.safeResetUiPreservingTokens()
+                        viewModel.safeResetUiPreservingTokens(expected)
                     },
                 ) {
-                    Text("确认清理", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("确认恢复", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             },
             dismissButton = {
