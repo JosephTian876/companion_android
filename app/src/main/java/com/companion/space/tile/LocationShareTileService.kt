@@ -1,6 +1,5 @@
 package com.companion.space.tile
 
-import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import com.companion.space.MainActivity
@@ -49,13 +48,7 @@ class LocationShareTileService : TileService() {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                     putExtra(MomentSnapTileService.EXTRA_QUICK_ACTION, "open_location_privacy")
                 }
-                if (Build.VERSION.SDK_INT >= 34) {
-                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    startActivityAndCollapse(PendingIntent.getActivity(this@LocationShareTileService, 3108, intent, flags))
-                } else {
-                    @Suppress("DEPRECATION")
-                    startActivityAndCollapse(intent)
-                }
+                openFromTile(intent, requestCode = 3108)
             }
             refreshTileState()
         }

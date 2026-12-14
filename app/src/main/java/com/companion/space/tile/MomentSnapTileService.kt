@@ -33,27 +33,29 @@ class MomentSnapTileService : TileService() {
             putExtra(EXTRA_QUICK_ACTION, ACTION_OPEN_MOMENT_SNAP)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                3102,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            runCatching { startActivityAndCollapse(pendingIntent) }
-        } else {
-            startLegacyActivityAndCollapse(intent)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    @SuppressLint("StartActivityAndCollapseDeprecated")
-    private fun startLegacyActivityAndCollapse(intent: Intent) {
-        runCatching { startActivityAndCollapse(intent) }
+        openFromTile(intent, requestCode = 3102)
     }
 
     companion object {
         const val EXTRA_QUICK_ACTION = "companion_quick_action"
         const val ACTION_OPEN_MOMENT_SNAP = "open_moment_snap"
     }
+}
+
+internal fun TileService.openFromTile(intent: Intent, requestCode: Int) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val target = PendingIntent.getActivity(
+            this, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        runCatching { startActivityAndCollapse(target) }
+    } else {
+        startLegacyActivityAndCollapse(intent)
+    }
+}
+
+// The PendingIntent overload does not exist on API 26–33.
+@Suppress("DEPRECATION")
+@SuppressLint("StartActivityAndCollapseDeprecated")
+private fun TileService.startLegacyActivityAndCollapse(intent: Intent) {
+    runCatching { startActivityAndCollapse(intent) }
 }
