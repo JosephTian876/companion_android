@@ -8,7 +8,6 @@ import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.ParsedQrPairingUri
 import com.companion.space.data.repository.AuthRepository
-import com.companion.space.data.repository.CompanionRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -67,7 +66,6 @@ private sealed interface PendingPairingRetry {
 @HiltViewModel
 class PairingViewModel(
     private val authRepository: AuthRepository,
-    private val companionRepository: CompanionRepository,
     private val hapticEngine: HapticFeedbackEngine,
     private val clockMs: () -> Long,
 ) : ViewModel() {
@@ -75,11 +73,9 @@ class PairingViewModel(
     @Inject
     constructor(
         authRepository: AuthRepository,
-        companionRepository: CompanionRepository,
         hapticEngine: HapticFeedbackEngine,
     ) : this(
         authRepository = authRepository,
-        companionRepository = companionRepository,
         hapticEngine = hapticEngine,
         clockMs = System::currentTimeMillis,
     )
@@ -387,6 +383,22 @@ class PairingViewModel(
         }
     }
 
+    private fun finishPairing() {
+        // The foreground session observer owns initial refresh and the live subscription.
+        pendingRetryAction = null
+        hapticEngine.perform(HapticEmotion.CALL_CONNECT)
+        form.update {
+            it.copy(
+                pairingToken = "",
+                isSubmitting = false,
+                isPairedSuccess = true,
+                errorMessage = null,
+                untrustedCleartextHost = null,
+                infoMessage = "配对成功，欢迎回家",
+            )
+        }
+    }
+
     private fun executeQrPairing(
         parsed: ParsedQrPairingUri,
         rawPayload: String,
@@ -403,19 +415,7 @@ class PairingViewModel(
             }
             when (val res = authRepository.pairWithQr(parsed)) {
                 is GatewayResult.Success -> {
-                    pendingRetryAction = null
-                    hapticEngine.perform(HapticEmotion.CALL_CONNECT)
-                    val refreshed = companionRepository.refreshAll()
-                    companionRepository.startRealtimePush()
-                    form.update {
-                        it.copy(
-                            isSubmitting = false,
-                            isPairedSuccess = true,
-                            errorMessage = null,
-                            untrustedCleartextHost = null,
-                            infoMessage = if (refreshed is GatewayResult.Success) "配对成功，欢迎回家" else "已配对，近况暂未更新",
-                        )
-                    }
+                    finishPairing()
                 }
 
                 is GatewayResult.Error -> {
@@ -461,19 +461,7 @@ class PairingViewModel(
             }
             when (val res = authRepository.pairWithToken(url, token, userId)) {
                 is GatewayResult.Success -> {
-                    pendingRetryAction = null
-                    hapticEngine.perform(HapticEmotion.CALL_CONNECT)
-                    val refreshed = companionRepository.refreshAll()
-                    companionRepository.startRealtimePush()
-                    form.update {
-                        it.copy(
-                            isSubmitting = false,
-                            isPairedSuccess = true,
-                            errorMessage = null,
-                            untrustedCleartextHost = null,
-                            infoMessage = if (refreshed is GatewayResult.Success) "配对成功，欢迎回家" else "已配对，近况暂未更新",
-                        )
-                    }
+                    finishPairing()
                 }
 
                 is GatewayResult.Error -> {

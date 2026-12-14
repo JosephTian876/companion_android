@@ -2,20 +2,14 @@ package com.companion.space.feature
 
 import com.companion.space.core.model.AuthSessionData
 import com.companion.space.core.model.AuthState
-import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.DiscoveredGateway
 import com.companion.space.core.model.GatewayResult
-import com.companion.space.core.model.GatewayStatusData
-import com.companion.space.core.model.HandoffOffer
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
-import com.companion.space.core.model.MapSceneState
-import com.companion.space.core.model.NowPlayingInfo
 import com.companion.space.core.model.PairedDeviceInfo
 import com.companion.space.core.model.ParsedQrPairingUri
 import com.companion.space.core.security.PrivateNetworkPolicy
 import com.companion.space.data.repository.AuthRepository
-import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.feature.pairing.PairingTab
 import com.companion.space.feature.pairing.PairingViewModel
 import com.companion.space.feature.pairing.QrImageDecoder
@@ -191,12 +185,10 @@ class PairingAndQrDecoderTest {
     fun pairingViewModel_suppressesRepeatedFailingCameraQrAndSupportsPublicHttpOptIn() = runTest(testDispatcher) {
         var fakeNow = 10_000L
         val authRepo = FakePairingAuthRepository()
-        val companionRepo = FakePairingCompanionRepository()
         val haptics = RecordingPairingHaptics()
 
         val vm = PairingViewModel(
             authRepository = authRepo,
-            companionRepository = companionRepo,
             hapticEngine = haptics,
             clockMs = { fakeNow },
         )
@@ -234,6 +226,7 @@ class PairingAndQrDecoderTest {
         assertTrue("Expected 203.0.113.10 to be registered as trusted", authRepo.trustedHosts.contains("203.0.113.10"))
         assertTrue("Expected pairing to succeed immediately on opt-in retry", vm.uiState.value.isPairedSuccess)
         assertNull(vm.uiState.value.untrustedCleartextHost)
+        assertEquals("", vm.uiState.value.pairingToken)
         assertNull(vm.uiState.value.errorMessage)
 
         job.cancel()
@@ -242,12 +235,10 @@ class PairingAndQrDecoderTest {
     @Test
     fun pairingViewModel_handlesInvalidQrGalleryFailureLanFillAndValidPair() = runTest(testDispatcher) {
         val authRepo = FakePairingAuthRepository()
-        val companionRepo = FakePairingCompanionRepository()
         val haptics = RecordingPairingHaptics()
 
         val vm = PairingViewModel(
             authRepository = authRepo,
-            companionRepository = companionRepo,
             hapticEngine = haptics,
         )
         val job = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
@@ -276,13 +267,15 @@ class PairingAndQrDecoderTest {
         assertTrue(vm.uiState.value.confirmationTarget.orEmpty().contains("192.168.1.20"))
         assertFalse(vm.uiState.value.confirmationTarget.orEmpty().contains("ok_code"))
         vm.rejectPairing()
-        assertEquals(0, companionRepo.refreshCount)
+        assertEquals(0, authRepo.qrPairCallCount)
 
         // 4. Valid pairing QR redeems and completes pairing
         vm.handleQrPayload("companion://pair?url=http%3A%2F%2F192.168.1.20%3A6322&code=ok_code&v=2", fromGallery = true)
         assertTrue(vm.uiState.value.isPairedSuccess)
         assertNull(vm.uiState.value.errorMessage)
-        assertEquals(1, companionRepo.refreshCount)
+        vm.handleQrPayload(external, fromGallery = true, external = true)
+        assertNull(vm.uiState.value.confirmationTarget)
+        assertEquals(1, authRepo.qrPairCallCount)
         assertTrue(haptics.events.contains(HapticEmotion.CALL_CONNECT))
 
         job.cancel()
@@ -370,25 +363,4 @@ private class FakePairingAuthRepository : AuthRepository {
         return ParsedQrPairingUri(baseUrl = PrivateNetworkPolicy.normalizeBaseUrl(url), ephemeralCode = code)
     }
     override fun discoverLanGateways(): Flow<List<DiscoveredGateway>> = flowOf(emptyList())
-}
-
-private class FakePairingCompanionRepository : CompanionRepository {
-    var refreshCount = 0
-    override val presence: StateFlow<CompanionPresence> = MutableStateFlow(CompanionPresence())
-    override val gatewayStatus: StateFlow<GatewayStatusData?> = MutableStateFlow(null)
-    override val handoffOffer: StateFlow<HandoffOffer?> = MutableStateFlow(null)
-    override val nowPlaying: StateFlow<NowPlayingInfo?> = MutableStateFlow(null)
-    override suspend fun refreshAll(): GatewayResult<CompanionPresence> {
-        refreshCount++
-        return GatewayResult.Success(presence.value)
-    }
-    override suspend fun updateRoleAlias(alias: String) = GatewayResult.Success(alias)
-    override fun startRealtimePush() = Unit
-    override fun stopRealtimePush() = Unit
-    override fun dismissHandoff() = Unit
-    override suspend fun fetchMapScene(): GatewayResult<MapSceneState> = GatewayResult.Error("off")
-    override suspend fun sendSceneChat(message: String): GatewayResult<String> = GatewayResult.Error("off")
-    override suspend fun triggerSceneAction(action: String): GatewayResult<MapSceneState> = GatewayResult.Error("off")
-    override suspend fun buildAuthenticatedMapUrl(): String? = null
-    override suspend fun validateRoomUrlOnIo(url: String): Result<String> = Result.success(url)
 }

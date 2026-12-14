@@ -315,7 +315,7 @@ fun SettingsScreen(
     }
 
     val connLabel = when (state.authState.connectionState) {
-        ConnectionState.CONNECTED_V2 -> "已连接 · 实时同步"
+        ConnectionState.CONNECTED_V2 -> "已配对"
         ConnectionState.CONNECTED_V1 -> "已连接 · 兼容模式"
         ConnectionState.CONNECTING -> "正在连接…"
         ConnectionState.RECONNECTING -> "网络切换重连中…"

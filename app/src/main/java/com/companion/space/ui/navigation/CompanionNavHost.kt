@@ -263,7 +263,11 @@ fun CompanionNavHost(
             is IncomingAppAction.OpenPairingQr -> {
                 val request = ++signalSeq
                 pendingPairing = request.toLong() to action.rawUri
-                navController.navigate(AppDestination.pairing(request.toLong()))
+                navController.navigate(AppDestination.pairing(request.toLong())) {
+                    if (currentRoute == AppDestination.PAIRING_PATTERN) {
+                        popUpTo(AppDestination.PAIRING_PATTERN) { inclusive = true }
+                    }
+                }
             }
         }
         onConsumeIncomingAction()
@@ -564,8 +568,11 @@ fun CompanionNavHost(
                         initialQrUri = pendingPairing?.takeIf { it.first == request }?.second,
                         onConsumeExternalQr = { if (pendingPairing?.first == request) pendingPairing = null },
                         onPairedSuccess = {
-                            navController.popBackStack()
-                            navigateToTab(MainTab.HOME)
+                            pendingPairing = null
+                            navController.navigate(MainTab.HOME.route) {
+                                popUpTo(navController.graph.findStartDestination().id)
+                                launchSingleTop = true
+                            }
                         },
                         onNavigateBack = { navController.popBackStack() },
                     )
