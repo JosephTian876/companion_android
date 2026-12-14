@@ -3,6 +3,7 @@ package com.companion.space.core.location
 import android.os.Build
 import android.os.Bundle
 import com.companion.space.core.model.CoordSystemMode
+import com.companion.space.core.model.SavedPlace
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -12,6 +13,18 @@ import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+internal fun SavedPlace.forStorage(previous: SavedPlace?): SavedPlace {
+    if (previous != null && previous.coordSystem == coordSystem &&
+        previous.latitude == latitude && previous.longitude == longitude
+    ) return this
+    require(latitude in -90.0..90.0 && longitude in -180.0..180.0)
+    require(coordSystem.lowercase() in setOf("wgs84", "wgs-84", "gcj02", "gcj-02", "mars", "bd09", "bd-09", "bd09ll"))
+    val (lat, lon) = CoordinateSystemDetector.toCanonicalWgs84(
+        latitude, longitude, coordSystem,
+    )
+    return copy(latitude = lat, longitude = lon, coordSystem = "wgs84")
+}
 
 /**
  * Pure JVM-testable subset of Android [android.location.Location.getExtras] relevant to
@@ -151,7 +164,7 @@ object CoordinateSystemDetector {
     private const val BD09_X_PI = PI * 3000.0 / 180.0
     private const val GCJ02_INVERSE_ITERATIONS = 5
 
-    const val GPS_CROSS_CHECK_MAX_AGE_MS = 5L * 60L * 1000L
+    const val GPS_CROSS_CHECK_MAX_AGE_MS = 30_000L
     const val GPS_WGS84_MATCH_MAX_DELTA_M = 150.0
     const val GCJ02_OFFSET_MIN_M = 300.0
     const val GCJ02_OFFSET_MAX_M = 750.0
@@ -447,6 +460,7 @@ object CoordinateSystemDetector {
             CoordSystemMode.AUTO -> Unit
         }
 
+        detectExplicitExtrasCoordSystem(extrasHint)?.let { return it }
         val normProvider = provider.trim().lowercase(Locale.ROOT)
         if (normProvider == "amap") {
             return "gcj02"
@@ -456,8 +470,6 @@ object CoordinateSystemDetector {
         }
 
         // Check explicit datum / Chinese map SDK extras before provider heuristics
-        detectExplicitExtrasCoordSystem(extrasHint)?.let { return it }
-
         if (normProvider == "gps" || normProvider == "gnss") {
             val netType = extrasHint?.networkLocationType?.trim()?.lowercase(Locale.ROOT).orEmpty()
             val hasNetworkFallbackExtra = netType in NETWORK_FALLBACK_TYPES
@@ -520,7 +532,7 @@ object CoordinateSystemDetector {
                     recentHardwareGpsFix.longitude,
                 )
                 val deltaFromExpectedGcj = distanceMeters(latitude, longitude, expectedGcjLat, expectedGcjLon)
-                if (deltaFromExpectedGcj <= GCJ02_ANALYTICAL_MATCH_MAX_M ||
+                if (deltaFromExpectedGcj <= GCJ02_ANALYTICAL_MATCH_MAX_M &&
                     deltaFromWgs84 in GCJ02_OFFSET_MIN_M..GCJ02_OFFSET_MAX_M
                 ) {
                     return "gcj02"

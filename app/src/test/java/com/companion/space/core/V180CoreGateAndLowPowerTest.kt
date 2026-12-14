@@ -15,6 +15,7 @@ import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.discovery.NetworkReconnectMonitor
 import com.companion.space.core.health.HealthConnectBridge
 import com.companion.space.core.location.AdaptiveLocationEngine
+import com.companion.space.core.location.LocationPowerMode
 import com.companion.space.core.location.DozeHeartbeatScheduler
 import com.companion.space.core.location.GeofenceEventType
 import com.companion.space.core.location.LocationShareService
@@ -745,7 +746,13 @@ class V180CoreGateAndLowPowerTest {
         val engine = AdaptiveLocationEngine(context)
         engine.setWifiAnchorOverrideForTest("home")
         assertTrue(engine.isAnchoredAtHomeOrWorkWifi())
+        for (next in LocationPowerMode.entries) {
+            engine.applyPowerMode(next)
+            assertEquals(LocationPowerMode.LOW_POWER_GEOFENCE, engine.powerMode.value)
+        }
         assertNull(engine.requestBackgroundHighPrecisionBurstFix())
+        assertEquals(46_000L, com.companion.space.core.location.sensorSampleTimeMs(6_000_000_000, 10_000_000_000, 50_000))
+        assertNull(com.companion.space.core.location.sensorSampleTimeMs(1L, 20_000_000_000L, 60_000L))
 
         // 2. StepWakeAccumulator requires >= 20 steps within 15 seconds (1 step or 19 steps never wakes!)
         val acc = StepWakeAccumulator()

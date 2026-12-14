@@ -26,6 +26,7 @@ import com.companion.space.core.health.StepCounterLedgerState
 import com.companion.space.core.health.StepCounterReducer
 import com.companion.space.core.location.AdaptiveLocationEngine
 import com.companion.space.core.location.CoordinateSystemDetector
+import com.companion.space.core.location.forStorage
 import com.companion.space.core.location.DozeHeartbeatScheduler
 import com.companion.space.core.location.GeofenceEventType
 import com.companion.space.core.location.GeofenceStateStore
@@ -773,6 +774,21 @@ class V160LocationAccuracyAndStepsTest {
             assertEquals(9L, restored.activePlaceId)
             assertEquals(t0, restored.activePlaceEnteredAtMs)
             assertEquals("南山小屋", restored.lastConfirmedPlaceName)
+            val retired = MotionGeofenceEngine()
+            retired.restorePersistedState(restored, emptyList())
+            assertNull(retired.exportPersistedState().activePlaceId)
+            assertEquals("", retired.exportPersistedState().lastConfirmedPlaceName)
+            engineBeforeKill.invalidatePlace(home.id)
+            val repeat = engineBeforeKill.evaluate(
+                home.latitude, home.longitude, 0f, 10f, t0, emptyList(),
+            )
+            assertFalse(repeat.matchedPlace.matched)
+            assertNull(repeat.geofenceEvent)
+            for (system in listOf("gcj02", "bd09", "wgs84", "legacy_unknown")) {
+                val previous = home.copy(coordSystem = system, radiusMeters = 780f)
+                val renamed = previous.copy(name = "新名称").forStorage(previous)
+                assertEquals(previous.copy(name = "新名称"), renamed)
+            }
             engineAfterRestart.restorePersistedState(restored, listOf(home))
 
             // Fix at home after restart -> NO duplicate ENTER, continuous dwell -> emits DWELL at +4 min!
