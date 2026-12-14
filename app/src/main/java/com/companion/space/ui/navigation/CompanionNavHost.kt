@@ -224,6 +224,10 @@ fun CompanionNavHost(
     LaunchedEffect(incomingAction, effectiveMapEnabled) {
         val action = incomingAction ?: return@LaunchedEffect
         when (action) {
+            IncomingAppAction.OpenLocationPrivacy -> {
+                navigateToTab(MainTab.HOME)
+                openHomePrivacySheetSignal++
+            }
             is IncomingAppAction.OpenMomentSnap -> {
                 showMomentSnapSheet = true
             }

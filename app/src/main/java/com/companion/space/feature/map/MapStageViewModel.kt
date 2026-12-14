@@ -444,35 +444,17 @@ class MapStageViewModel @Inject constructor(
 
     fun refreshSystemPermissions() {
         viewModelScope.launch {
-            val perms = runCatching { systemPermissionChecker.checkAll() }.getOrNull()
-            if (perms != null) {
-                internal.update { it.copy(hasLocationPermission = perms.hasLocationPermission) }
-                val settings = privacySettingsRepository.currentSettings()
-                if (perms.hasLocationPermission &&
-                    settings.locationSharingEnabled &&
-                    !settings.isLocationStealthActive() &&
-                    locationRepository.latestSnapshot.value == null
-                ) {
-                    runCatching { locationRepository.requestImmediateLocationSync() }
-                }
-            }
+            val perms = runCatching { systemPermissionChecker.checkAll() }.getOrNull() ?: return@launch
+            internal.update { it.copy(hasLocationPermission = perms.hasLocationPermission) }
         }
     }
 
     fun onLocationPermissionResult(granted: Boolean) {
-        viewModelScope.launch {
-            internal.update { it.copy(hasLocationPermission = granted) }
-            if (granted) {
-                val settings = privacySettingsRepository.currentSettings()
-                if (!settings.locationSharingEnabled) {
-                    locationRepository.setLocationShareMode(LocationShareMode.CONTINUOUS_BACKGROUND)
-                } else {
-                    locationRepository.requestImmediateLocationSync()
-                }
-                internal.update { it.copy(actionFeedback = "已授予定位权限，正在获取当前位置…") }
-            } else {
-                internal.update { it.copy(actionFeedback = "尚未授予定位权限，请在系统设置中允许定位") }
-            }
+        internal.update {
+            it.copy(
+                hasLocationPermission = granted,
+                actionFeedback = if (granted) null else "尚未授予定位权限，已保留原共享设置",
+            )
         }
     }
 
@@ -845,14 +827,17 @@ class MapStageViewModel @Inject constructor(
 
     fun toggleLocationSharing(enable: Boolean) {
         setLocationShareMode(
-            if (enable) LocationShareMode.CONTINUOUS_BACKGROUND else LocationShareMode.OFF,
+            if (enable) LocationShareMode.FOREGROUND_ONLY else LocationShareMode.OFF,
         )
     }
 
     fun setLocationShareMode(mode: LocationShareMode) {
         viewModelScope.launch {
             internal.update { it.copy(isBusy = true, actionFeedback = null) }
-            locationRepository.setLocationShareMode(mode)
+            if (runCatching { locationRepository.setLocationShareMode(mode) }.isFailure) {
+                internal.update { it.copy(isBusy = false, actionFeedback = "未更改位置共享，请先确认权限和隐身状态") }
+                return@launch
+            }
             val feedback = when (mode) {
                 LocationShareMode.OFF -> {
                     hapticEngine.perform(HapticEmotion.TAB_TICK)
@@ -886,7 +871,10 @@ class MapStageViewModel @Inject constructor(
 
     fun pauseStealthOneHour() {
         viewModelScope.launch {
-            locationRepository.pauseStealthOneHour()
+            if (runCatching { locationRepository.pauseStealthOneHour() }.isFailure) {
+                internal.update { it.copy(actionFeedback = "隐身未确认，请核对位置共享状态") }
+                return@launch
+            }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             internal.update { it.copy(actionFeedback = "已进入隐身模式 1 小时，期间暂停位置更新") }
         }

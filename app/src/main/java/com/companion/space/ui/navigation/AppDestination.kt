@@ -45,6 +45,7 @@ object AppDestination {
 }
 
 sealed interface IncomingAppAction {
+    data object OpenLocationPrivacy : IncomingAppAction
     data object OpenMomentSnap : IncomingAppAction
     data object OpenMapTab : IncomingAppAction
     data object OpenNotebook : IncomingAppAction
@@ -89,6 +90,8 @@ fun parseIntentToAppAction(intent: Intent?): IncomingAppAction? {
         ?: action
 
     return when (quickAction.lowercase()) {
+        "open_location_privacy" -> IncomingAppAction.OpenLocationPrivacy
+
         "open_moment_snap", "action_open_moment", "com.companion.space.action_open_moment" ->
             IncomingAppAction.OpenMomentSnap
 

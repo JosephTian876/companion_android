@@ -210,13 +210,8 @@ class PrivacySettingsStore(
         prefs[KEY_WIFI_ANCHOR_SALT] = updated.wifiAnchorSalt
 
         prefs[KEY_LOCATION_GRANT_ID] = updated.locationGrantId
-        prefs[KEY_LOCATION_SHARING_ENABLED] = updated.locationSharingEnabled
-        val resolvedMode = when {
-            !updated.locationSharingEnabled -> LocationShareMode.OFF
-            updated.locationShareMode == LocationShareMode.OFF -> LocationShareMode.CONTINUOUS_BACKGROUND
-            else -> updated.locationShareMode
-        }
-        prefs[KEY_LOCATION_SHARE_MODE] = resolvedMode.name
+        prefs[KEY_LOCATION_SHARING_ENABLED] = updated.effectiveLocationShareMode != LocationShareMode.OFF
+        prefs[KEY_LOCATION_SHARE_MODE] = updated.effectiveLocationShareMode.name
         prefs[KEY_LOCATION_PAUSED_UNTIL] = updated.locationPausedUntilEpochMs
         prefs[KEY_LOCATION_ACTIVITY_NOTE] = updated.locationActivityNote
         prefs[KEY_FOREGROUND_ACTIVITY_ENABLED] = updated.foregroundActivityEnabled
@@ -267,18 +262,10 @@ class PrivacySettingsStore(
     }
 
     private fun mapPreferences(prefs: Preferences): PrivacySettings {
-        val locEnabled = prefs[KEY_LOCATION_SHARING_ENABLED] ?: false
-        val storedMode = parseEnum(
-            prefs[KEY_LOCATION_SHARE_MODE],
-            if (locEnabled) LocationShareMode.CONTINUOUS_BACKGROUND else LocationShareMode.OFF,
-        )
-        val effectiveMode = if (!locEnabled) {
-            LocationShareMode.OFF
-        } else if (storedMode == LocationShareMode.OFF) {
-            LocationShareMode.CONTINUOUS_BACKGROUND
-        } else {
-            storedMode
-        }
+        val effectiveMode = if (prefs[KEY_LOCATION_SHARING_ENABLED] == true) {
+            parseEnum(prefs[KEY_LOCATION_SHARE_MODE], LocationShareMode.OFF)
+        } else LocationShareMode.OFF
+        val locEnabled = effectiveMode != LocationShareMode.OFF
 
         val fallbackUrls = prefs[KEY_GATEWAY_FALLBACK_URLS]
             .orEmpty()

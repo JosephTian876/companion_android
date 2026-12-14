@@ -337,11 +337,14 @@ data class PrivacySettings(
         locationPausedUntilEpochMs > nowMs
 
     val effectiveLocationShareMode: LocationShareMode
-        get() = when {
-            !locationSharingEnabled -> LocationShareMode.OFF
-            locationShareMode == LocationShareMode.OFF -> LocationShareMode.CONTINUOUS_BACKGROUND
-            else -> locationShareMode
-        }
+        get() = if (locationSharingEnabled) locationShareMode else LocationShareMode.OFF
+
+    fun allowsLocationUpdate(visible: Boolean, manual: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean =
+        !isLocationStealthActive(nowMs) && (manual || when (effectiveLocationShareMode) {
+            LocationShareMode.OFF -> false
+            LocationShareMode.FOREGROUND_ONLY -> visible
+            LocationShareMode.CONTINUOUS_BACKGROUND -> true
+        })
 
     /**
      * Strict background location gate: ONLY true when the user explicitly chose

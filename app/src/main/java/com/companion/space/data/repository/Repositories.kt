@@ -204,6 +204,7 @@ interface LocationRepository {
     val lastSuccessfulUploadAtMs: StateFlow<Long>
         get() = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
+    fun setAppVisible(visible: Boolean) {}
     suspend fun startSharing()
     suspend fun stopSharing()
     suspend fun setLocationShareMode(mode: LocationShareMode) {

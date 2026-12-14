@@ -1,5 +1,7 @@
 package com.companion.space.feature.settings
 
+import com.companion.space.ui.components.LocationAction
+import com.companion.space.ui.components.rememberLocationRequest
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -159,7 +161,6 @@ fun SettingsScreen(
     var expandSensitivePackSignal by remember { mutableIntStateOf(0) }
     var openCustomAppPickerSignal by remember { mutableIntStateOf(0) }
     var expandKeepAliveGuideSignal by remember { mutableIntStateOf(0) }
-    var pendingLocationMode by remember { mutableStateOf<LocationShareMode?>(null) }
     var showBackgroundLocationDialog by remember { mutableStateOf(false) }
     val iconViewModel: AppIconViewModel = hiltViewModel()
     val iconState by iconViewModel.uiState.collectAsStateWithLifecycle()
@@ -312,45 +313,16 @@ fun SettingsScreen(
         }
     }
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grantMap ->
-        val granted = grantMap[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grantMap[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        val mode = pendingLocationMode
-        pendingLocationMode = null
+    val requestLocation = rememberLocationRequest(state.settings.pairingId) { action, granted ->
+        val mode = (action as? LocationAction.Select)?.mode
         viewModel.onLocationPermissionResult(granted = granted, pendingMode = mode)
-        // Android 10–16 strictly requires requesting ACCESS_BACKGROUND_LOCATION in a second step
-        // AFTER foreground location is granted!
-        if (granted &&
-            mode == LocationShareMode.CONTINUOUS_BACKGROUND &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            showBackgroundLocationDialog = true
-        }
-    }
-
-    fun requestLocationModeWithPermissionCheck(targetMode: LocationShareMode) {
-        viewModel.setLocationShareMode(targetMode)
-        if (targetMode != LocationShareMode.OFF && !state.permissions.hasLocationPermission) {
-            pendingLocationMode = targetMode
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                ),
-            )
-        } else if (targetMode == LocationShareMode.CONTINUOUS_BACKGROUND &&
+        if (granted && mode == LocationShareMode.CONTINUOUS_BACKGROUND &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             !state.permissions.hasBackgroundLocationPermission
-        ) {
-            showBackgroundLocationDialog = true
-        }
+        ) showBackgroundLocationDialog = true
     }
+
+    fun requestLocationModeWithPermissionCheck(mode: LocationShareMode) = requestLocation(LocationAction.Select(mode))
 
     LaunchedEffect(showDevicesSection) {
         if (showDevicesSection) {
@@ -625,13 +597,7 @@ fun SettingsScreen(
                 onSelectLocationMode = ::requestLocationModeWithPermissionCheck,
                 onRequestLocationPermission = {
                     if (!state.permissions.hasLocationPermission) {
-                        pendingLocationMode = state.settings.effectiveLocationShareMode
-                        locationPermissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                            ),
-                        )
+                        requestLocation(LocationAction.Check)
                     } else {
                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                             data = Uri.parse("package:${context.packageName}")
@@ -678,14 +644,7 @@ fun SettingsScreen(
             onBuildSanitizedReport = viewModel::formatSanitizedDiagnosticsReport,
             onRepairAction = { action ->
                 when (action) {
-                    DiagnosticActionType.REQUEST_LOCATION -> {
-                        locationPermissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                            ),
-                        )
-                    }
+                    DiagnosticActionType.REQUEST_LOCATION -> requestLocation(LocationAction.Check)
                     DiagnosticActionType.REQUEST_BATTERY_EXEMPTION -> {
                         runCatching {
                             context.startActivity(

@@ -1,6 +1,8 @@
 package com.companion.space.feature.home
 
-import android.Manifest
+import com.companion.space.ui.components.LocationAction
+import com.companion.space.ui.components.rememberLocationRequest
+import com.companion.space.core.model.LocationShareMode
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
@@ -156,12 +158,14 @@ fun HomeScreen(
 
     val effectiveMapEnabled = effectiveMapEnabledOverride ?: state.effectiveMapEnabled
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grantMap ->
-        val granted = grantMap[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grantMap[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        viewModel.onLocationPermissionForUploadResult(granted)
+    val requestLocation = rememberLocationRequest(state.settings.pairingId) { action, granted ->
+        viewModel.refreshSystemPermissions()
+        when {
+            !granted -> viewModel.onLocationPermissionForUploadResult(false)
+            action is LocationAction.Select -> viewModel.setLocationShareMode(action.mode)
+            action == LocationAction.UploadOnce -> viewModel.uploadLocationNow()
+            else -> Unit
+        }
     }
 
     LaunchedEffect(openPrivacySheetSignal) {
@@ -377,18 +381,7 @@ fun HomeScreen(
                             isUploadingLocation = state.isUploadingLocation,
                             hasLocationPermission = state.permissions.hasLocationPermission,
                             travelState = state.travelState,
-                            onUploadLocationNow = {
-                                if (!state.permissions.hasLocationPermission) {
-                                    locationPermissionLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.ACCESS_FINE_LOCATION,
-                                            Manifest.permission.ACCESS_COARSE_LOCATION,
-                                        ),
-                                    )
-                                } else {
-                                    viewModel.uploadLocationNow()
-                                }
-                            },
+                            onUploadLocationNow = { requestLocation(LocationAction.UploadOnce) },
                             onOpenTravelSheet = { showTravelPlanSheet = true },
                             onClick = onOpenMapTab,
                         )
@@ -509,37 +502,21 @@ fun HomeScreen(
             isSharingActive = state.isLocationSharingActive,
             savedPlaces = state.savedPlaces,
             isBusy = state.isPrivacyBusy,
-            onToggleSharing = viewModel::toggleLocationSharing,
-            onSelectLocationMode = viewModel::setLocationShareMode,
+            onToggleSharing = { enabled ->
+                requestLocation(LocationAction.Select(if (enabled) LocationShareMode.FOREGROUND_ONLY else LocationShareMode.OFF))
+            },
+            onSelectLocationMode = { requestLocation(LocationAction.Select(it)) },
             onUpdateActivityNote = viewModel::updateLocationActivityNote,
             onPauseStealthOneHour = viewModel::pauseLocationStealthOneHour,
             onResumeFromStealth = viewModel::resumeLocationFromStealth,
             onRevokeServerLocation = viewModel::revokeServerLocation,
-            onUploadNow = {
-                if (!state.permissions.hasLocationPermission) {
-                    locationPermissionLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION,
-                        ),
-                    )
-                } else {
-                    viewModel.uploadLocationNow()
-                }
-            },
+            onUploadNow = { requestLocation(LocationAction.UploadOnce) },
             onOpenPlacesSheet = { showPlacesSheet = true },
             travelState = state.travelState,
             onOpenTravelPlanSheet = { showTravelPlanSheet = true },
             latestTrailPoint = state.latestTrailPoint,
             hasLocationPermission = state.permissions.hasLocationPermission,
-            onRequestLocationPermission = {
-                locationPermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                    ),
-                )
-            },
+            onRequestLocationPermission = { requestLocation(LocationAction.Check) },
             telemetry = state.locationTelemetry,
             isUploadingLocation = state.isUploadingLocation,
             showMapCalibration = effectiveMapEnabled,

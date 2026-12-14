@@ -120,7 +120,7 @@ fun PrivacyPreviewPanel(
     }
     var liveNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    val effectiveSharingOn = settings.locationSharingEnabled || isSharingActive
+    val effectiveSharingOn = settings.locationSharingEnabled && !stealthActive
     LaunchedEffect(snapshot?.capturedAt, telemetry.lastSyncedAtMs, effectiveSharingOn) {
         liveNowMs = System.currentTimeMillis()
         if (!effectiveSharingOn && snapshot == null) return@LaunchedEffect
@@ -141,8 +141,8 @@ fun PrivacyPreviewPanel(
             locationSharingEnabled = effectiveSharingOn,
             isStealthActive = stealthActive,
             hasLocationPermission = hasLocationPermission,
-            snapshot = snapshot,
-            latestTrailPoint = latestTrailPoint,
+            snapshot = snapshot?.takeIf { effectiveSharingOn },
+            latestTrailPoint = latestTrailPoint?.takeIf { effectiveSharingOn },
             savedPlaces = savedPlaces,
         )
     }
@@ -179,12 +179,12 @@ fun PrivacyPreviewPanel(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     CompactCircleIconButton(
-                        onClick = onUploadNow,
+                        onClick = { liveNowMs = System.currentTimeMillis() },
                         enabled = !isBusy,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新定位",
+                            contentDescription = "刷新本机预览时间",
                             tint = colors.accentPrimary,
                             modifier = Modifier.size(CardHeaderRhythmSpec.CircleIconGlyphSize),
                         )
@@ -213,7 +213,7 @@ fun PrivacyPreviewPanel(
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textSecondary,
                     )
-                    val headline = if (!effectiveSharingOn && snapshot == null && latestTrailPoint == null) {
+                    val headline = if (!effectiveSharingOn) {
                         "当前未共享位置（默认关闭）"
                     } else if (effectiveSharingOn && hasLocationPermission && snapshot == null && latestTrailPoint == null) {
                         "正在获取精准定位…"
@@ -397,7 +397,7 @@ fun PrivacyPreviewPanel(
                     SegmentedTabItem(LocationShareMode.CONTINUOUS_BACKGROUND, "持续后台"),
                 ),
                 selectedValue = settings.effectiveLocationShareMode,
-                onSelect = onSelectLocationMode,
+                onSelect = { mode -> if (!stealthActive || mode == LocationShareMode.OFF) onSelectLocationMode(mode) },
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -493,11 +493,11 @@ fun PrivacyPreviewPanel(
             ) {
                 BentoPrivacyActionTile(
                     icon = if (isSharingActive) Icons.Rounded.PauseCircleOutline else Icons.Rounded.PlayCircleOutline,
-                    label = if (isSharingActive) "暂停共享" else "开启共享",
+                    label = if (isSharingActive) "停止共享" else "仅前台共享",
                     containerColor = if (isSharingActive) colors.surfaceElevated else colors.accentSoft,
                     borderColor = if (isSharingActive) colors.hairlineRim else colors.accentBorder,
                     contentColor = if (isSharingActive) colors.textPrimary else colors.accentPrimary,
-                    enabled = !isBusy,
+                    enabled = !isBusy && !stealthActive,
                     onClick = { onToggleSharing(!isSharingActive) },
                     modifier = Modifier.weight(1f),
                 )

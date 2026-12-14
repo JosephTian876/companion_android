@@ -509,9 +509,14 @@ class HomeViewModel private constructor(
     fun setLocationShareMode(mode: LocationShareMode) {
         viewModelScope.launch {
             statusBundle.update { it.copy(isPrivacyBusy = true) }
-            runCatching { locationRepository.setLocationShareMode(mode) }
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-            statusBundle.update { it.copy(isPrivacyBusy = false) }
+            val saved = runCatching { locationRepository.setLocationShareMode(mode) }
+            if (saved.isSuccess) hapticEngine.perform(HapticEmotion.TAB_TICK)
+            statusBundle.update {
+                it.copy(
+                    isPrivacyBusy = false,
+                    feedbackMessage = if (saved.isFailure) "未更改位置共享，请先确认权限和隐身状态" else null,
+                )
+            }
         }
     }
 
@@ -532,7 +537,10 @@ class HomeViewModel private constructor(
     fun pauseLocationStealthOneHour() {
         viewModelScope.launch {
             statusBundle.update { it.copy(isPrivacyBusy = true) }
-            runCatching { locationRepository.pauseStealthOneHour() }
+            if (runCatching { locationRepository.pauseStealthOneHour() }.isFailure) {
+                statusBundle.update { it.copy(isPrivacyBusy = false, feedbackMessage = "隐身未确认，请核对位置共享状态") }
+                return@launch
+            }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             val msg = "已开启 1 小时隐身模式，期间暂停位置更新"
             _toastEvents.tryEmit(msg)

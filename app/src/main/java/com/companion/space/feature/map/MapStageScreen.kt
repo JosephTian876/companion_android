@@ -1,5 +1,7 @@
 package com.companion.space.feature.map
 
+import com.companion.space.ui.components.LocationAction
+import com.companion.space.ui.components.rememberLocationRequest
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -186,22 +188,20 @@ fun MapStageScreen(
         }
     }
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grantMap ->
-        val granted = grantMap[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grantMap[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        viewModel.onLocationPermissionResult(granted)
+    val requestLocation = rememberLocationRequest(state.settings.pairingId) { action, granted ->
+        if (action !is LocationAction.Select || action.mode != LocationShareMode.OFF) {
+            viewModel.onLocationPermissionResult(granted)
+        }
+        if (granted) {
+            when (action) {
+                LocationAction.Check -> Unit
+                LocationAction.UploadOnce -> viewModel.uploadLocationNow()
+                is LocationAction.Select -> viewModel.setLocationShareMode(action.mode)
+            }
+        }
     }
 
-    fun requestLocationPermission() {
-        locationPermissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-            ),
-        )
-    }
+    fun requestLocationPermission() = requestLocation(LocationAction.UploadOnce)
 
     fun forceRefreshLiveEarth() {
         val url = state.authenticatedMapUrl
@@ -970,7 +970,7 @@ fun MapStageScreen(
                                     },
                                     onRefreshLiveMap = ::forceRefreshLiveEarth,
                                     onRefreshPresence = viewModel::refreshPresenceAndMap,
-                                    onRequestLocationPermission = ::requestLocationPermission,
+                                    onRequestLocationPermission = { requestLocation(LocationAction.Check) },
                                 )
                             }
                         }
@@ -1040,18 +1040,10 @@ fun MapStageScreen(
                     isSharingActive = state.isLocationSharingActive,
                     savedPlaces = state.savedPlaces,
                     isBusy = state.isBusy,
-                    onToggleSharing = { enable ->
-                        viewModel.toggleLocationSharing(enable)
-                        if (enable && !state.hasLocationPermission) {
-                            requestLocationPermission()
-                        }
+                    onToggleSharing = { enabled ->
+                        requestLocation(LocationAction.Select(if (enabled) LocationShareMode.FOREGROUND_ONLY else LocationShareMode.OFF))
                     },
-                    onSelectLocationMode = { mode ->
-                        viewModel.setLocationShareMode(mode)
-                        if (mode != LocationShareMode.OFF && !state.hasLocationPermission) {
-                            requestLocationPermission()
-                        }
-                    },
+                    onSelectLocationMode = { requestLocation(LocationAction.Select(it)) },
                     onUpdateActivityNote = viewModel::updateActivityNote,
                     onPauseStealthOneHour = viewModel::pauseStealthOneHour,
                     onResumeFromStealth = viewModel::resumeFromStealth,
@@ -1068,7 +1060,7 @@ fun MapStageScreen(
                     onOpenTravelPlanSheet = { showTravelPlanSheet = true },
                     latestTrailPoint = state.todayTrail.firstOrNull(),
                     hasLocationPermission = state.hasLocationPermission,
-                    onRequestLocationPermission = ::requestLocationPermission,
+                    onRequestLocationPermission = { requestLocation(LocationAction.Check) },
                     telemetry = state.locationTelemetry,
                     isUploadingLocation = state.isUploadingLocation || state.locationTelemetry.isUploading,
                 )

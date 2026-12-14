@@ -370,25 +370,12 @@ class SettingsViewModel private constructor(
         viewModelScope.launch {
             val perms = runCatching { systemPermissionChecker.checkAll() }
                 .getOrDefault(SystemPermissionSnapshot(hasLocationPermission = granted))
-            val effectiveGranted = granted || perms.hasLocationPermission
-            local.update { it.copy(permissions = perms.copy(hasLocationPermission = effectiveGranted)) }
-
-            if (effectiveGranted) {
-                val targetMode = pendingMode ?: privacySettingsRepository.currentSettings().effectiveLocationShareMode
-                    .takeIf { it != LocationShareMode.OFF }
-                if (targetMode != null) {
-                    locationRepository.setLocationShareMode(targetMode)
-                    privacySettingsRepository.update {
-                        it.copy(
-                            locationSharingEnabled = true,
-                            locationShareMode = targetMode,
-                        )
-                    }
-                    locationRepository.requestImmediateLocationSync()
-                }
-                local.update { it.copy(statusMessage = "已获得定位权限，正在同步当前位置…") }
-            } else {
-                local.update { it.copy(statusMessage = "尚未授予定位权限，允许定位后即可同步当前位置") }
+            local.update { it.copy(permissions = perms) }
+            when {
+                pendingMode == LocationShareMode.OFF -> setLocationShareMode(LocationShareMode.OFF)
+                !granted -> showStatusHint("尚未授予定位权限，已保留原共享设置")
+                pendingMode != null -> setLocationShareMode(pendingMode)
+                else -> showStatusHint("已授予定位权限，位置共享设置保持不变")
             }
         }
     }
@@ -795,56 +782,18 @@ class SettingsViewModel private constructor(
     }
 
     fun setLocationSharingEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            if (enabled) {
-                val currentMode = privacySettingsRepository.currentSettings().locationShareMode
-                val targetMode = if (currentMode == LocationShareMode.OFF) {
-                    LocationShareMode.CONTINUOUS_BACKGROUND
-                } else {
-                    currentMode
-                }
-                locationRepository.setLocationShareMode(targetMode)
-                privacySettingsRepository.update {
-                    it.copy(
-                        locationSharingEnabled = true,
-                        locationShareMode = targetMode,
-                    )
-                }
-                val perms = runCatching { systemPermissionChecker.checkAll() }
-                    .getOrDefault(local.value.permissions)
-                local.update { it.copy(permissions = perms) }
-                if (perms.hasLocationPermission) {
-                    locationRepository.requestImmediateLocationSync()
-                }
-            } else {
-                locationRepository.stopSharing()
-                privacySettingsRepository.update {
-                    it.copy(
-                        locationSharingEnabled = false,
-                        locationShareMode = LocationShareMode.OFF,
-                    )
-                }
-            }
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-        }
+        setLocationShareMode(if (enabled) LocationShareMode.FOREGROUND_ONLY else LocationShareMode.OFF)
     }
 
     fun setLocationShareMode(mode: LocationShareMode) {
         viewModelScope.launch {
-            locationRepository.setLocationShareMode(mode)
-            privacySettingsRepository.update {
-                it.copy(
-                    locationSharingEnabled = mode != LocationShareMode.OFF,
-                    locationShareMode = mode,
-                )
-            }
-            val perms = runCatching { systemPermissionChecker.checkAll() }
-                .getOrDefault(local.value.permissions)
-            local.update { it.copy(permissions = perms) }
-            if (mode != LocationShareMode.OFF && perms.hasLocationPermission) {
-                locationRepository.requestImmediateLocationSync()
+            val saved = runCatching { locationRepository.setLocationShareMode(mode) }
+            if (saved.isFailure) {
+                showStatusHint("暂时无法更改位置共享，请稍后重试")
+                return@launch
             }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
+            refreshSystemPermissions()
         }
     }
 

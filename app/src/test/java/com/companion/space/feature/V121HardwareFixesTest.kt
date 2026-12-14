@@ -193,8 +193,8 @@ class V121HardwareFixesTest {
     @Test
     fun settingsViewModel_refreshesOsPermissionsOnResumeAndTriggersImmediateLocationSync() = runTest(testDispatcher) {
         val permChecker = MutableFakePermissionChecker(SystemPermissionSnapshot())
-        val locationRepo = TrackingLocationRepository()
         val settingsRepo = InMemorySettingsRepository()
+        val locationRepo = TrackingLocationRepository(settingsRepo)
 
         val vm = SettingsViewModel(
             privacySettingsRepository = settingsRepo,
@@ -237,6 +237,16 @@ class V121HardwareFixesTest {
         assertTrue(vm.uiState.value.settings.locationSharingEnabled)
         assertEquals(LocationShareMode.CONTINUOUS_BACKGROUND, vm.uiState.value.settings.locationShareMode)
         assertEquals(1, locationRepo.immediateSyncCount)
+        settingsRepo.update { it.copy(locationPausedUntilEpochMs = Long.MAX_VALUE) }
+        vm.onLocationPermissionResult(granted = true, pendingMode = null)
+        vm.onLocationPermissionResult(granted = false, pendingMode = LocationShareMode.FOREGROUND_ONLY)
+        assertEquals(1, locationRepo.immediateSyncCount)
+        assertEquals(Long.MAX_VALUE, settingsRepo.currentSettings().locationPausedUntilEpochMs)
+        val ambiguous = PrivacySettings(locationSharingEnabled = true)
+        assertFalse(ambiguous.allowsBackgroundLocationWork())
+        assertFalse(ambiguous.allowsLocationUpdate(visible = true, manual = false))
+        assertTrue(ambiguous.allowsLocationUpdate(visible = true, manual = true))
+        assertFalse(settingsRepo.currentSettings().allowsLocationUpdate(visible = true, manual = true))
 
         job.cancel()
     }
@@ -543,7 +553,12 @@ private class InMemorySettingsRepository : PrivacySettingsRepository {
     }
 }
 
-private class TrackingLocationRepository : LocationRepository {
+private class TrackingLocationRepository(private val settings: PrivacySettingsRepository) : LocationRepository {
+    override suspend fun setLocationShareMode(mode: LocationShareMode) {
+        settings.update { it.copy(locationSharingEnabled = mode != LocationShareMode.OFF, locationShareMode = mode) }
+        if (mode != LocationShareMode.OFF) requestImmediateLocationSync()
+    }
+
     var immediateSyncCount = 0
     override val latestSnapshot: StateFlow<LocationSnapshot?> = MutableStateFlow(null)
     override val isSharingActive: StateFlow<Boolean> = MutableStateFlow(false)

@@ -225,6 +225,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        locationRepository.setAppVisible(true)
         if (::retainedMapWebViewHost.isInitialized) {
             retainedMapWebViewHost.resumeFromBackground()
         }
@@ -251,6 +252,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        locationRepository.setAppVisible(false)
         if (!isInPictureInPictureMode) {
             if (::retainedMapWebViewHost.isInitialized) {
                 retainedMapWebViewHost.pauseForBackground()
