@@ -373,7 +373,7 @@ internal fun SettingsConnectionSectionCard(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.pairedDevices.isEmpty()) {
                     Text(
-                        text = "暂无可列出的其他已配对设备。",
+                        text = state.deviceListMessage ?: "暂无可列出的其他已配对设备。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )

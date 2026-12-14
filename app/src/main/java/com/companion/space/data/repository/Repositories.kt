@@ -95,30 +95,35 @@ suspend fun <T> AuthRepository.executeWithAutoAuthRetry(
     allowEndpointFailover: Boolean = false,
     call: suspend (baseUrl: String, token: String) -> GatewayResult<T>,
 ): GatewayResult<T> {
-    var activeBaseUrl = initialBaseUrl?.trim().takeIf { !it.isNullOrBlank() } ?: getGatewayBaseUrl()
-    if (activeBaseUrl.isBlank()) {
-        return GatewayResult.Error("尚未连接陪伴小屋")
-    }
-    var token = getActiveSessionToken()
+    // Capture the recipient before any suspension. A refresh may rotate the token or switch
+    // routes, but an explicit replacement pairing must never receive this call or its retry.
+    val pairing = authState.value.pairingId
+    fun changed() = pairing != authState.value.pairingId
+    fun stale() = GatewayResult.Error("配对已变更，请重新确认", errorCode = "pairing_changed")
+    val token = getActiveSessionToken()
         ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-
+    val activeBaseUrl = getGatewayBaseUrl().ifBlank { initialBaseUrl.orEmpty().trim() }
+    if (activeBaseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
+    if (changed()) return stale()
     var result = call(activeBaseUrl, token)
+    if (changed()) return stale()
     if (allowEndpointFailover && result is GatewayResult.Error && result.httpCode == 0) {
         val switched = probeAndSwitchHealthyEndpoint()
+        if (changed()) return stale()
         if (!switched.isNullOrBlank() && !switched.equals(activeBaseUrl, ignoreCase = true)) {
-            activeBaseUrl = switched
-            result = call(activeBaseUrl, token)
+            result = call(switched, token)
         }
     }
+    if (changed()) return stale()
     if (result is GatewayResult.Error && result.httpCode == 401) {
         val refreshed = refreshOrRecoverSession(failedSessionToken = token)
         if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-            token = refreshed.data.sessionToken
-            val latestBaseUrl = getGatewayBaseUrl().ifBlank { activeBaseUrl }
-            return call(latestBaseUrl, token)
+            val latestBaseUrl = getGatewayBaseUrl()
+            if (changed() || latestBaseUrl.isBlank()) return stale()
+            result = call(latestBaseUrl, refreshed.data.sessionToken)
         }
     }
-    return result
+    return if (changed()) stale() else result
 }
 
 interface CompanionRepository {

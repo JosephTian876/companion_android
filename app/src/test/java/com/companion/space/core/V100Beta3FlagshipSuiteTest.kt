@@ -490,7 +490,7 @@ class V100Beta3FlagshipSuiteTest {
                 return MockResponse()
                     .setHeadersDelay(3_000L, TimeUnit.MILLISECONDS)
                     .setResponseCode(200)
-                    .setBody("""{"ok":true,"data":{"status":"ok","api_version":"2.0"}}""")
+                    .setBody("""{"ok":true,"data":{"status":"ok","api_version":"2.0","gateway_id":"home1","capabilities":{"refresh_retry_nonce":true}}}""")
             }
         }
         healthyWanServer.dispatcher = object : Dispatcher() {
@@ -500,13 +500,13 @@ class V100Beta3FlagshipSuiteTest {
                         wanHealthHits.incrementAndGet()
                         MockResponse()
                             .setResponseCode(200)
-                            .setBody("""{"ok":true,"data":{"status":"ok","api_version":"2.0"}}""")
+                            .setBody("""{"ok":true,"data":{"status":"ok","api_version":"2.0","gateway_id":"home1","capabilities":{"refresh_retry_nonce":true}}}""")
                     }
                     "/auth/refresh" -> {
                         wanRefreshHits.incrementAndGet()
                         MockResponse()
                             .setResponseCode(200)
-                            .setBody("""{"ok":true,"data":{"session_token":"sess_wan_ok","refresh_token":"ref_wan_ok","device_id":"dev_1","api_version":"2.0","expires_at":9999999999.0}}""")
+                            .setBody("""{"ok":true,"data":{"gateway_id":"home1","session_token":"sess_wan_ok","refresh_token":"ref_wan_ok","device_id":"dev_1","api_version":"2.0","expires_at":9999999999.0}}""")
                     }
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -554,6 +554,10 @@ class V100Beta3FlagshipSuiteTest {
                 ioDispatcher = Dispatchers.IO,
                 retryDelaysMs = listOf(0L),
             )
+            vault.saveTokens(VaultTokens(
+                sessionToken = "old_sess", refreshToken = "ref_1", deviceId = "dev_1",
+                gatewayId = "home1", refreshRetryNonce = true,
+            ))
             val capCache = ServerCapabilityCache()
             val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO, capCache)
             val authRepo = AuthRepositoryImpl(
@@ -597,10 +601,11 @@ class V100Beta3FlagshipSuiteTest {
                     sessionToken = "old_sess",
                     refreshToken = "ref_1",
                     pairingToken = null,
-                    deviceId = "dev_1",
+                    deviceId = "dev_1", gatewayId = "home1", refreshRetryNonce = true,
                 ),
             )
-            val refreshRes = authRepo.refreshOrRecoverSession()
+            val restarted = AuthRepositoryImpl(store, vault, apiClient, IoHostValidator(), mockk(relaxed = true), capCache)
+            val refreshRes = restarted.refreshOrRecoverSession()
             assertTrue("refreshOrRecoverSession MUST auto-switch to healthy WAN endpoint", refreshRes is GatewayResult.Success)
             assertEquals("sess_wan_ok", (refreshRes as GatewayResult.Success).data.sessionToken)
             assertEquals(wanUrl, store.currentSettings().gatewayBaseUrl)
@@ -1167,26 +1172,27 @@ class V100Beta3FlagshipSuiteTest {
                 ioDispatcher = Dispatchers.IO,
                 retryDelaysMs = listOf(0L),
             )
-            vault.saveTokens(
-                VaultTokens(
-                    sessionToken = "stale_qr_session",
-                    refreshToken = "qr_refresh_token_only",
-                    pairingToken = null,
-                    deviceId = "dev_qr_1",
-                ),
-            )
-            val capCache = ServerCapabilityCache()
-            val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO, capCache)
-            val authRepo = AuthRepositoryImpl(
-                privacySettingsStore = store,
-                tokenVault = vault,
-                apiClient = apiClient,
-                hostValidator = IoHostValidator(),
-                lanMdnsDiscovery = mockk<LanMdnsDiscovery>(relaxed = true),
-                serverCapabilityCache = capCache,
-            )
-
             for (code in statusCodes) {
+                store.update { it.copy(pairingId = "") }
+                vault.saveTokens(
+                    VaultTokens(
+                        sessionToken = "stale_qr_session",
+                        refreshToken = "qr_refresh_token_only",
+                        pairingToken = null,
+                        deviceId = "dev_qr_1",
+                    ),
+                )
+                val capCache = ServerCapabilityCache()
+                val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO, capCache)
+                val authRepo = AuthRepositoryImpl(
+                    privacySettingsStore = store,
+                    tokenVault = vault,
+                    apiClient = apiClient,
+                    hostValidator = IoHostValidator(),
+                    lanMdnsDiscovery = mockk<LanMdnsDiscovery>(relaxed = true),
+                    serverCapabilityCache = capCache,
+                )
+
                 currentCode = code
                 val res = authRepo.refreshOrRecoverSession()
                 assertTrue("Expected GatewayResult.Error for HTTP $code", res is GatewayResult.Error)

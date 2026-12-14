@@ -66,6 +66,7 @@ data class SettingsUiState(
     val isPromotedLiveUpdatesSupported: Boolean = false,
     val permissions: SystemPermissionSnapshot = SystemPermissionSnapshot(),
     val pairedDevices: List<PairedDeviceInfo> = emptyList(),
+    val deviceListMessage: String? = "展开后查询已配对设备",
     val diagnosticItems: List<DiagnosticCheckItem> = emptyList(),
     val isRunningDiagnostics: Boolean = false,
     val isSyncingHealth: Boolean = false,
@@ -98,10 +99,12 @@ data class SettingsUiState(
 }
 
 private data class SettingsLocalState(
+    val deviceListPairing: String = "",
     val isHealthConnectAvailable: Boolean = false,
     val isPromotedLiveUpdatesSupported: Boolean = false,
     val permissions: SystemPermissionSnapshot = SystemPermissionSnapshot(),
     val pairedDevices: List<PairedDeviceInfo> = emptyList(),
+    val deviceListMessage: String? = "展开后查询已配对设备",
     val diagnosticItems: List<DiagnosticCheckItem> = emptyList(),
     val isRunningDiagnostics: Boolean = false,
     val isSyncingHealth: Boolean = false,
@@ -246,7 +249,8 @@ class SettingsViewModel private constructor(
             isHealthConnectAvailable = extra.isHealthConnectAvailable,
             isPromotedLiveUpdatesSupported = extra.isPromotedLiveUpdatesSupported,
             permissions = extra.permissions,
-            pairedDevices = extra.pairedDevices,
+            pairedDevices = extra.pairedDevices.takeIf { extra.deviceListPairing == auth.pairingId }.orEmpty(),
+            deviceListMessage = if (extra.deviceListPairing == auth.pairingId) extra.deviceListMessage else "请重新查询设备",
             diagnosticItems = extra.diagnosticItems,
             isRunningDiagnostics = extra.isRunningDiagnostics,
             isSyncingHealth = extra.isSyncingHealth,
@@ -408,54 +412,62 @@ class SettingsViewModel private constructor(
         }
     }
 
-    fun loadPairedDevices() {
-        viewModelScope.launch {
-            when (val res = authRepository.listPairedDevices()) {
-                is GatewayResult.Success -> {
-                    local.update { it.copy(pairedDevices = res.data) }
-                }
+    private var deviceQuery = 0L
 
-                is GatewayResult.Error -> {
-                    local.update { it.copy(statusMessage = res.message.ifBlank { "获取已配对设备失败" }) }
+    fun loadPairedDevices() {
+        val query = ++deviceQuery
+        val pairing = authRepository.authState.value.pairingId
+        local.update { it.copy(pairedDevices = emptyList(), deviceListPairing = pairing, deviceListMessage = "正在查询设备…") }
+        viewModelScope.launch {
+            val result = authRepository.listPairedDevices()
+            if (deviceQuery != query || authRepository.authState.value.pairingId != pairing) return@launch
+            local.update {
+                when (result) {
+                    is GatewayResult.Success -> it.copy(pairedDevices = result.data, deviceListMessage = null)
+                    is GatewayResult.Error -> it.copy(deviceListMessage = result.message.ifBlank { "获取已配对设备失败" })
                 }
             }
         }
     }
 
     fun revokeDevice(deviceId: String) {
+        val pairing = authRepository.authState.value.pairingId
         viewModelScope.launch {
-            when (val res = authRepository.revokeDevice(deviceId)) {
+            val result = authRepository.revokeDevice(deviceId)
+            if (authRepository.authState.value.pairingId != pairing) return@launch
+            when (result) {
                 is GatewayResult.Success -> {
+                    deviceQuery++
                     hapticEngine.perform(HapticEmotion.TAB_TICK)
                     local.update { cur ->
                         cur.copy(
                             pairedDevices = cur.pairedDevices.filterNot { it.deviceId == deviceId },
+                            deviceListMessage = null,
                             statusMessage = "已撤销该设备授权",
                         )
                     }
                 }
-
-                is GatewayResult.Error -> {
-                    local.update { it.copy(statusMessage = res.message.ifBlank { "撤销设备失败" }) }
-                }
+                is GatewayResult.Error -> local.update { it.copy(statusMessage = result.message.ifBlank { "撤销设备失败" }) }
             }
         }
     }
 
     fun signOut() {
+        deviceQuery++
+        local.update { it.copy(pairedDevices = emptyList(), deviceListMessage = "正在断开连接…") }
         viewModelScope.launch {
             companionRepository.stopRealtimePush()
-            locationRepository.stopSharing()
-            when (val res = authRepository.signOut(revokeRefresh = true)) {
-                is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                    local.update { it.copy(pairedDevices = emptyList(), statusMessage = "已安全断开与电脑端小屋的连接") }
-                }
-
-                is GatewayResult.Error -> {
-                    local.update { it.copy(statusMessage = res.message.ifBlank { "退出完成，本地凭证已清理" }) }
-                }
+            val locationStopped = runCatching { locationRepository.stopSharing() }.isSuccess
+            val result = authRepository.signOut(revokeRefresh = true)
+            if (authRepository.authState.value.hasSession) return@launch
+            val message = when {
+                !locationStopped -> "本机已断开，请检查定位服务是否已停止"
+                result is GatewayResult.Success && result.data -> "本机已断开，电脑端已确认退出"
+                result is GatewayResult.Error && result.errorCode == "local_cleanup_failed" -> result.message
+                else -> "本机已断开，电脑端状态尚未确认"
             }
+            hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
+            local.update { it.copy(deviceListMessage = "请先配对", statusMessage = message) }
         }
     }
 

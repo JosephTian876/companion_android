@@ -233,4 +233,19 @@ data class AuthState(
     val deviceId: String = "",
     val apiVersion: String = "1.0",
     val statusMessage: String = "",
-)
+    /** Changes on explicit pairing, even when reconnecting to the same address. */
+    val pairingId: String = "",
+    val gatewayId: String = "",
+    val personaId: String = "",
+    val momentReceipts: Boolean = false,
+) {
+    val hasSession: Boolean
+        get() = connectionState == ConnectionState.CONNECTED_V1 ||
+            connectionState == ConnectionState.CONNECTED_V2 ||
+            connectionState == ConnectionState.RECONNECTING ||
+            (connectionState == ConnectionState.OFFLINE && pairingId.isNotBlank())
+
+    val hasVerifiedOwner: Boolean
+        get() = hasSession && pairingId.isNotBlank() && gatewayId.isNotBlank() &&
+            userId.isNotBlank() && personaId.isNotBlank()
+}

@@ -152,7 +152,7 @@ class GatewayApiClientTest {
     }
 
     @Test
-    fun authRefreshSucceedsOnV2AndFallsBackToPairOnV1404() = runTest {
+    fun authRefreshRequiresValidSessionAndNeverRePairsOnRejection() = runTest {
         val client = GatewayApiClient(okHttpClient, json, StandardTestDispatcher(testScheduler))
         val baseUrl = server.url("/").toString().trimEnd('/')
 
@@ -185,34 +185,21 @@ class GatewayApiClientTest {
         assertEquals("rotated_refresh_v2", v2Res.data.refreshToken)
         assertEquals("/auth/refresh", server.takeRequest().path)
 
-        // Case B: v1 404 on /auth/refresh -> automatically falls back to POST /pair
-        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"ok": false}"""))
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                """
-                {
-                  "ok": true,
-                  "data": {
-                    "session_token": "repaired_v1_sess",
-                    "session_expires_at": 1796754900.0,
-                    "api_version": "1.0"
-                  }
-                }
-                """.trimIndent()
-            )
-        )
+        for (status in listOf(401, 403, 404, 405)) {
+            server.enqueue(MockResponse().setResponseCode(status).setBody("""{"ok":false,"code":"rejected"}"""))
+            val rejected = client.refreshSession(baseUrl, RefreshTokenRequest("old_refresh", "android-dev-01"))
+            assertEquals(status, (rejected as GatewayResult.Error).httpCode)
+            assertEquals("/auth/refresh", server.takeRequest().path)
+        }
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{}}"""))
+        val empty = client.refreshSession(baseUrl, RefreshTokenRequest("old_refresh", "android-dev-01"))
+        assertEquals("missing_session", (empty as GatewayResult.Error).errorCode)
+        assertEquals(6, server.requestCount)
 
-        val v1Res = client.refreshSession(
-            baseUrl = baseUrl,
-            request = RefreshTokenRequest(refreshToken = "old_refresh", deviceId = "android-dev-01", deviceName = "Android Phone"),
-            fallbackPairingToken = "master_v1_pair_token",
-        )
-        assertTrue(v1Res is GatewayResult.Success)
-        assertEquals("repaired_v1_sess", (v1Res as GatewayResult.Success).data.sessionToken)
-        assertEquals("/auth/refresh", server.takeRequest().path)
-        val fallbackReq = server.takeRequest()
-        assertEquals("/pair", fallbackReq.path)
-        assertEquals("master_v1_pair_token", fallbackReq.getHeader("X-Companion-Mobile-Token"))
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{}}"""))
+        assertTrue(client.revokeDevice(baseUrl, "active", "other") is GatewayResult.Error)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"closed":true,"refresh_revoked":false}}"""))
+        assertTrue(client.closeSession(baseUrl, "active", true) is GatewayResult.Error)
     }
 
     @Test

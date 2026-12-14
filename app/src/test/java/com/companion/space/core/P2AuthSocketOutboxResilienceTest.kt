@@ -7,6 +7,10 @@ import com.companion.space.core.database.PendingTravelEventDao
 import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.discovery.LanMdnsDiscovery
 import com.companion.space.core.model.AuthSessionData
+import com.companion.space.core.model.AuthState
+import com.companion.space.core.model.ConnectionState
+import io.mockk.every
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.network.CompanionEventsSocket
@@ -156,6 +160,8 @@ class P2AuthSocketOutboxResilienceTest {
     fun executeWithAutoAuthRetry_reReadsUpdatedBaseUrlAfterFailoverOn401() = runBlocking {
         var currentBase = "http://192.168.1.99:6322"
         val authRepo = mockk<AuthRepository>(relaxed = true)
+        val owner = MutableStateFlow(AuthState(ConnectionState.CONNECTED_V2, pairingId = "a"))
+        every { authRepo.authState } returns owner
         coEvery { authRepo.getGatewayBaseUrl() } answers { currentBase }
         coEvery { authRepo.getActiveSessionToken() } returns "old_tok"
         coEvery { authRepo.refreshOrRecoverSession("old_tok") } coAnswers {
@@ -179,6 +185,14 @@ class P2AuthSocketOutboxResilienceTest {
             listOf("http://192.168.1.99:6322|old_tok", "http://100.64.10.2:6322|fresh_tok"),
             attemptedUrls,
         )
+        var attempts = 0
+        val stale = authRepo.executeWithAutoAuthRetry { _, _ ->
+            attempts++
+            owner.value = owner.value.copy(pairingId = "b")
+            GatewayResult.Error("expired", httpCode = 401)
+        }
+        assertEquals(1, attempts)
+        assertEquals("pairing_changed", (stale as GatewayResult.Error).errorCode)
     }
 
     @Test

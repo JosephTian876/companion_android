@@ -202,6 +202,7 @@ class GatewayApiClient(
     suspend fun fetchHealth(
         baseUrl: String,
         fastProbe: Boolean = false,
+        updateCache: Boolean = true,
     ): GatewayResult<GatewayHealthData> {
         val raw = executeJson(
             baseUrl = baseUrl,
@@ -212,7 +213,7 @@ class GatewayApiClient(
             clientOverride = if (fastProbe) fastProbeClient else safeHttpClient,
         )
         val decoded = raw.decodeEnvelopeData(GatewayHealthData.serializer())
-        if (decoded is GatewayResult.Success) {
+        if (updateCache && decoded is GatewayResult.Success) {
             capabilityCache?.updateFromHealth(baseUrl, decoded.data)
         }
         return decoded
@@ -234,7 +235,7 @@ class GatewayApiClient(
                 bodyJson = body,
             )
             if (v2Attempt is RawResponse.Http && v2Attempt.code !in setOf(404, 405)) {
-                return v2Attempt.decodeEnvelopeData(AuthSessionData.serializer())
+                return v2Attempt.decodeSession()
             }
             if (v2Attempt is RawResponse.Failure) {
                 return v2Attempt.toError()
@@ -247,7 +248,7 @@ class GatewayApiClient(
             authToken = pairingToken,
             bodyJson = body,
         )
-        return primary.decodeEnvelopeData(AuthSessionData.serializer())
+        return primary.decodeSession()
     }
 
     suspend fun redeemQr(
@@ -264,23 +265,16 @@ class GatewayApiClient(
         if (raw is RawResponse.Http && raw.code in setOf(404, 405)) {
             capabilityCache?.markQrPairingUnsupported(baseUrl)
         }
-        val decoded = raw.decodeEnvelopeData(AuthSessionData.serializer())
+        val decoded = raw.decodeSession()
         if (decoded is GatewayResult.Success) {
             capabilityCache?.markQrPairingSupported(baseUrl)
         }
         return decoded
     }
 
-    /**
-     * Calls v2 `POST /auth/refresh`.
-     * When connected to a v1 gateway returning 404/405 and [fallbackPairingToken] is available,
-     * automatically falls back to `POST /pair`.
-     */
     suspend fun refreshSession(
         baseUrl: String,
         request: RefreshTokenRequest,
-        fallbackPairingToken: String? = null,
-        fallbackUserId: String = "",
     ): GatewayResult<AuthSessionData> {
         val raw = executeJson(
             baseUrl = baseUrl,
@@ -289,19 +283,15 @@ class GatewayApiClient(
             authToken = null,
             bodyJson = json.encodeToString(request),
         )
-        if (raw is RawResponse.Http && raw.code in setOf(401, 404, 405) && !fallbackPairingToken.isNullOrBlank()) {
-            return pair(
-                baseUrl = baseUrl,
-                pairingToken = fallbackPairingToken,
-                request = PairRequest(
-                    deviceName = request.deviceName.ifBlank { "Android" },
-                    deviceId = request.deviceId,
-                    userId = fallbackUserId,
-                ),
-                preferAuthAlias = false,
-            )
+        return raw.decodeSession()
+    }
+
+    private fun RawResponse.decodeSession(): GatewayResult<AuthSessionData> {
+        val decoded = decodeEnvelopeData(AuthSessionData.serializer())
+        if (decoded is GatewayResult.Success && decoded.data.sessionToken.isBlank()) {
+            return GatewayResult.Error("小屋未返回有效会话，请重新确认连接", errorCode = "missing_session")
         }
-        return raw.decodeEnvelopeData(AuthSessionData.serializer())
+        return decoded
     }
 
     suspend fun listPairedDevices(
@@ -319,7 +309,7 @@ class GatewayApiClient(
             is RawResponse.Failure -> raw.toError()
             is RawResponse.Http -> {
                 if (raw.code in setOf(404, 405)) {
-                    return GatewayResult.Success(emptyList())
+                    return GatewayResult.Error("当前小屋不支持查看配对设备", httpCode = raw.code, errorCode = "unsupported")
                 }
                 val root = raw.parseJsonObjectOrError()
                     ?: return raw.toHttpError("设备列表响应格式异常")
@@ -332,9 +322,12 @@ class GatewayApiClient(
                     is JsonObject -> dataElem["devices"] as? JsonArray
                     else -> root["devices"] as? JsonArray
                 }
-                val devices = listElem?.mapNotNull { elem ->
-                    runCatching { json.decodeFromJsonElement(PairedDeviceInfo.serializer(), elem) }.getOrNull()
-                }.orEmpty()
+                if (listElem == null) return raw.toHttpError("小屋未返回设备列表")
+                val devices = listElem.map { elem ->
+                    runCatching { json.decodeFromJsonElement(PairedDeviceInfo.serializer(), elem) }
+                        .getOrNull()?.takeIf { it.deviceId.isNotBlank() }
+                        ?: return raw.toHttpError("设备列表不完整，请重新查询")
+                }
                 GatewayResult.Success(devices)
             }
         }
@@ -353,7 +346,7 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = payload,
         )
-        return raw.decodeOkBoolean()
+        return raw.decodeConfirmation { it.booleanField("revoked") == true }
     }
 
     suspend fun closeSession(
@@ -369,7 +362,18 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = payload,
         )
-        return raw.decodeOkBoolean()
+        return raw.decodeConfirmation {
+            it.booleanField("closed") == true && (!revokeRefresh || it.booleanField("refresh_revoked") == true)
+        }
+    }
+
+    private fun RawResponse.decodeConfirmation(confirmed: (JsonObject) -> Boolean): GatewayResult<Boolean> {
+        if (this is RawResponse.Failure) return toError()
+        this as RawResponse.Http
+        val root = parseJsonObjectOrError() ?: return toHttpError("小屋未确认，请核对设备状态")
+        if (!isEnvelopeOk(root)) return toEnvelopeError(root)
+        return if (confirmed(root["data"] as? JsonObject ?: root)) GatewayResult.Success(true)
+        else GatewayResult.Error("小屋未确认，请核对设备状态", errorCode = "unconfirmed", uncertain = true)
     }
 
     // endregion
@@ -1811,9 +1815,9 @@ class GatewayApiClient(
                     json.decodeFromJsonElement(deserializer, payloadElement)
                 }.fold(
                     onSuccess = { GatewayResult.Success(it) },
-                    onFailure = { err ->
+                    onFailure = {
                         GatewayResult.Error(
-                            message = "数据解析失败：${err.message.orEmpty()}",
+                            message = "小屋回复格式有误，请检查版本后重试",
                             httpCode = code,
                             errorCode = "json_decode_error",
                         )

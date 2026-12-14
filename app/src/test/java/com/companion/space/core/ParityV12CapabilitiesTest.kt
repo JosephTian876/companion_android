@@ -555,6 +555,11 @@ class ParityV12CapabilitiesTest {
                 gatewayBaseUrl = "http://100.64.5.10:6322",
                 gatewayFallbackUrls = listOf("http://192.168.1.10:6322"),
                 deviceName = "My Phone",
+                pairingId = "pair-1",
+                locationPausedUntilEpochMs = 987654321L,
+                healthConnectEnabled = true,
+                lifeSignalsEnabled = true,
+                deviceStatusSharingEnabled = false,
                 accentPalette = AccentPalettePreset.MIST_LILAC,
                 frostedDepth = 0.7f,
                 customAvatarPath = "/tmp/avatar.png",
@@ -568,6 +573,11 @@ class ParityV12CapabilitiesTest {
         assertEquals("http://100.64.5.10:6322", after.gatewayBaseUrl)
         assertEquals(listOf("http://192.168.1.10:6322"), after.gatewayFallbackUrls)
         assertEquals("My Phone", after.deviceName)
+        assertEquals("pair-1", after.pairingId)
+        assertEquals(987654321L, after.locationPausedUntilEpochMs)
+        assertTrue(after.healthConnectEnabled)
+        assertTrue(after.lifeSignalsEnabled)
+        assertFalse(after.deviceStatusSharingEnabled)
         assertEquals(AccentPalettePreset.BOTANICAL_JADE, after.accentPalette)
         assertEquals(0f, after.frostedDepth, 1e-4f)
         assertEquals("", after.customAvatarPath)

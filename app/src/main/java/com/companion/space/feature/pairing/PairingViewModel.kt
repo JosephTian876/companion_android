@@ -364,7 +364,7 @@ class PairingViewModel(
                 is GatewayResult.Success -> {
                     pendingRetryAction = null
                     hapticEngine.perform(HapticEmotion.CALL_CONNECT)
-                    companionRepository.refreshAll()
+                    val refreshed = companionRepository.refreshAll()
                     companionRepository.startRealtimePush()
                     form.update {
                         it.copy(
@@ -372,7 +372,7 @@ class PairingViewModel(
                             isPairedSuccess = true,
                             errorMessage = null,
                             untrustedCleartextHost = null,
-                            infoMessage = "配对成功，欢迎回家",
+                            infoMessage = if (refreshed is GatewayResult.Success) "配对成功，欢迎回家" else "已配对，近况暂未更新",
                         )
                     }
                 }
@@ -422,7 +422,7 @@ class PairingViewModel(
                 is GatewayResult.Success -> {
                     pendingRetryAction = null
                     hapticEngine.perform(HapticEmotion.CALL_CONNECT)
-                    companionRepository.refreshAll()
+                    val refreshed = companionRepository.refreshAll()
                     companionRepository.startRealtimePush()
                     form.update {
                         it.copy(
@@ -430,7 +430,7 @@ class PairingViewModel(
                             isPairedSuccess = true,
                             errorMessage = null,
                             untrustedCleartextHost = null,
-                            infoMessage = "配对成功，欢迎回家",
+                            infoMessage = if (refreshed is GatewayResult.Success) "配对成功，欢迎回家" else "已配对，近况暂未更新",
                         )
                     }
                 }

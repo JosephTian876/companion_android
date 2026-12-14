@@ -261,7 +261,7 @@ class Wave2AFlagshipHardeningTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun p0_repairSession_persistsManualPairingToken_fallsBackOn401_andSelfHealsWebSocket() = runBlocking {
+    fun manualPairing_stopsOnRevocationAndResumesOnlyAfterExplicitPairing() = runBlocking {
         val wsUpgradeCount = AtomicInteger(0)
         val wsOpenedLatch = CountDownLatch(1)
         val serverWebSocket = java.util.concurrent.atomic.AtomicReference<WebSocket?>(null)
@@ -339,22 +339,25 @@ class Wave2AFlagshipHardeningTest {
                 serverCapabilityCache = capCache,
             )
 
-            // Breakpoint A: Manual pairing on V2 gateway (with refreshToken) MUST retain pairingToken in Keystore!
             val pairRes = authRepo.pairWithToken(baseUrl, "secret_pair_token_xyz")
             assertTrue("Initial pairing must succeed", pairRes is GatewayResult.Success)
+            val firstPairing = authRepo.authState.value.pairingId
             val stored = (vault.readTokens(useCache = false) as VaultReadResult.Success<VaultTokens>).value
-            assertEquals("secret_pair_token_xyz", stored.pairingToken)
+            assertEquals(null, stored.pairingToken)
             assertEquals("ref_tok_1", stored.refreshToken)
+            assertTrue(authRepo.refreshOrRecoverSession() is GatewayResult.Error)
+            assertEquals(ConnectionState.AUTH_EXPIRED, authRepo.authState.value.connectionState)
+            assertEquals(null, authRepo.getActiveSessionToken())
+            assertEquals(null, authRepo.peekCachedSessionToken())
+            assertEquals(null, authRepo.probeAndSwitchHealthyEndpoint())
+            assertEquals(1, pairAttempts.get())
+            assertTrue(authRepo.pairWithToken(baseUrl, "confirmed_by_user") is GatewayResult.Success)
+            assertTrue(authRepo.authState.value.pairingId != firstPairing)
 
-            // Breakpoint B + C: WS gets HTTP 401 after AstrBot restart -> calls onUnauthorizedRecover ->
-            // refreshSession() gets 401 -> automatically degrades to POST /pair using stored pairingToken ->
-            // WS reconnects seamlessly with new session_token!
+            assertTrue(authRepo.refreshOrRecoverSession("sess_initial_1") is GatewayResult.Error)
             socket.start(
                 baseUrl = baseUrl,
-                onUnauthorizedRecover = {
-                    val repaired = authRepo.refreshOrRecoverSession()
-                    (repaired as? GatewayResult.Success)?.data?.sessionToken?.takeIf { it.isNotBlank() }
-                },
+                onUnauthorizedRecover = { authRepo.getActiveSessionToken() },
                 sessionTokenProvider = { authRepo.getActiveSessionToken() },
             )
 
@@ -363,8 +366,8 @@ class Wave2AFlagshipHardeningTest {
                 wsOpenedLatch.await(8, TimeUnit.SECONDS),
             )
             assertEquals("Bearer sess_repaired_2", capturedSecondWsAuth)
-            assertTrue("Expected /auth/refresh attempt before /pair fallback", refreshAttempts.get() >= 1)
-            assertEquals("Expected initial /pair + 1 silent repair /pair", 2, pairAttempts.get())
+            assertEquals("Old socket must reuse current credentials", 1, refreshAttempts.get())
+            assertEquals("Expected initial /pair and one user-confirmed pairing", 2, pairAttempts.get())
             assertEquals(ConnectionState.CONNECTED_V2, authRepo.authState.value.connectionState)
         } finally {
             socket.stop()

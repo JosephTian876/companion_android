@@ -79,6 +79,13 @@ class PrivacySettingsStore(
             val current = mapPreferences(prefs)
             val rawUpdated = transform(current)
             val updated = synchronizeUnifiedTravelMode(current, rawUpdated)
+            if (updated.pairingId != current.pairingId && current.activeTripPlanJson.isNotBlank() &&
+                updated.activeTripPlanJson.isBlank()
+            ) {
+                // Keep hand-entered plans in local storage without making them active for a new pairing.
+                val oldId = current.pairingId.ifBlank { "legacy" }
+                prefs[stringPreferencesKey("inactive_trip_plan_$oldId")] = current.activeTripPlanJson
+            }
             writeSettings(prefs, updated)
         }
     }
@@ -133,25 +140,27 @@ class PrivacySettingsStore(
     suspend fun resetUiPreferencesPreservingConnection() {
         dataStore.edit { prefs ->
             val current = mapPreferences(prefs)
-            val reset = PrivacySettings(
-                // Preserve connection endpoints & identity
-                gatewayBaseUrl = current.gatewayBaseUrl,
-                gatewayFallbackUrls = current.gatewayFallbackUrls,
-                trustedCleartextHosts = current.trustedCleartextHosts,
-                deviceName = current.deviceName,
-                customRoleAlias = current.customRoleAlias,
-                // Preserve user's explicit privacy consent state (do not silently enable anything)
-                locationSharingEnabled = current.locationSharingEnabled,
-                locationShareMode = current.locationShareMode,
-                coordSystemMode = current.coordSystemMode,
-                travelReactionMode = current.travelReactionMode,
-                proactiveTravelMode = current.proactiveTravelMode,
-                activeTripPlanJson = current.activeTripPlanJson,
-                homeWifiAnchorHash = current.homeWifiAnchorHash,
-                homeWifiAnchorLabel = current.homeWifiAnchorLabel,
-                workWifiAnchorHash = current.workWifiAnchorHash,
-                workWifiAnchorLabel = current.workWifiAnchorLabel,
-                wifiAnchorSalt = current.wifiAnchorSalt,
+            val defaults = PrivacySettings()
+            val reset = current.copy(
+                themeMode = defaults.themeMode,
+                accentPalette = defaults.accentPalette,
+                dynamicAvatarThemeEnabled = defaults.dynamicAvatarThemeEnabled,
+                frostedDepth = defaults.frostedDepth,
+                customAvatarPath = "",
+                dayWallpaperPath = "",
+                nightWallpaperPath = "",
+                atmosphereParticlesEnabled = defaults.atmosphereParticlesEnabled,
+                hapticIntensity = defaults.hapticIntensity,
+                callTalkMode = defaults.callTalkMode,
+                callTtsLanguage = defaults.callTtsLanguage,
+                watchTogetherAutoDuckAudio = defaults.watchTogetherAutoDuckAudio,
+                readerFontSizeSp = defaults.readerFontSizeSp,
+                readerLineSpacing = defaults.readerLineSpacing,
+                readerFontChoice = defaults.readerFontChoice,
+                readerPaperTheme = defaults.readerPaperTheme,
+                readerEyeCareFilter = defaults.readerEyeCareFilter,
+                readerAutoScroll = defaults.readerAutoScroll,
+                readerVolumeKeyPageTurn = defaults.readerVolumeKeyPageTurn,
             )
             writeSettings(prefs, reset)
         }
@@ -235,6 +244,7 @@ class PrivacySettingsStore(
         prefs[KEY_READER_AUTO_SCROLL] = updated.readerAutoScroll
         prefs[KEY_READER_VOLUME_KEY_PAGE_TURN] = updated.readerVolumeKeyPageTurn
 
+        prefs[KEY_PAIRING_ID] = updated.pairingId
         prefs[KEY_GATEWAY_BASE_URL] = updated.gatewayBaseUrl
         prefs[KEY_GATEWAY_FALLBACK_URLS] = updated.gatewayFallbackUrls
             .map { it.trim() }
@@ -386,6 +396,7 @@ class PrivacySettingsStore(
             readerVolumeKeyPageTurn = prefs[KEY_READER_VOLUME_KEY_PAGE_TURN] ?: false,
 
             // Connection metadata (secrets stay strictly in ResilientTokenVault)
+            pairingId = prefs[KEY_PAIRING_ID].orEmpty(),
             gatewayBaseUrl = prefs[KEY_GATEWAY_BASE_URL] ?: "",
             gatewayFallbackUrls = fallbackUrls,
             trustedCleartextHosts = trustedCleartextHosts,
@@ -463,6 +474,7 @@ class PrivacySettingsStore(
         private val KEY_READER_AUTO_SCROLL = booleanPreferencesKey("reader_auto_scroll")
         private val KEY_READER_VOLUME_KEY_PAGE_TURN = booleanPreferencesKey("reader_volume_key_page_turn")
 
+        private val KEY_PAIRING_ID = stringPreferencesKey("pairing_id")
         private val KEY_GATEWAY_BASE_URL = stringPreferencesKey("gateway_base_url")
         private val KEY_GATEWAY_FALLBACK_URLS = stringPreferencesKey("gateway_fallback_urls")
         private val KEY_TRUSTED_CLEARTEXT_HOSTS = stringPreferencesKey("trusted_cleartext_hosts")

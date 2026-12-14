@@ -31,6 +31,7 @@ data class GatewayHealthResponse(
 
 @Serializable
 data class GatewayHealthData(
+    @SerialName("gateway_id") val gatewayId: String = "",
     val service: String = "",
     @SerialName("api_version") val apiVersion: String = "1.0",
     @SerialName("min_supported_api_version") val minSupportedApiVersion: String = "1.0",
@@ -98,6 +99,9 @@ data class AuthSessionData(
     @SerialName("api_version") val apiVersion: String = "1.0",
     @SerialName("role_name") val roleName: String? = null,
     @SerialName("grace_retry") val graceRetry: Boolean = false,
+    @SerialName("gateway_id") val gatewayId: String = "",
+    @SerialName("persona_id") val personaId: String = "",
+    val capabilities: GatewayCapabilities = GatewayCapabilities(),
 )
 
 data class ParsedQrPairingUri(
@@ -110,6 +114,9 @@ data class ParsedQrPairingUri(
 
 @Serializable
 data class GatewayStatusData(
+    @SerialName("gateway_id") val gatewayId: String = "",
+    @SerialName("persona_id") val personaId: String = "",
+    @SerialName("device_id") val deviceId: String = "",
     @SerialName("api_version") val apiVersion: String = "1.0",
     val paired: Boolean = false,
     @SerialName("user_id") val userId: String = "",
@@ -150,6 +157,8 @@ object FlexibleCapabilityFlagSerializer : KSerializer<Boolean> {
 
 @Serializable
 data class GatewayCapabilities(
+    @SerialName("refresh_retry_nonce") val refreshRetryNonce: Boolean = false,
+    @SerialName("moment_receipts") val momentReceipts: Boolean = false,
     val room: Boolean = false,
     val call: Boolean = false,
     val watch: Boolean = false,

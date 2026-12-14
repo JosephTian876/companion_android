@@ -294,12 +294,44 @@ data class PrivacySettings(
     val readerVolumeKeyPageTurn: Boolean = false,
 
     // Saved connection metadata (tokens stay ONLY in ResilientTokenVault!)
+    val pairingId: String = "",
     val gatewayBaseUrl: String = "",
     val gatewayFallbackUrls: List<String> = emptyList(),
     val trustedCleartextHosts: List<String> = emptyList(),
     val deviceName: String = "",
     val customRoleAlias: String = "",
 ) {
+    /** An explicit pairing starts with its own grants. Personal files stay on this device. */
+    fun withoutPairingGrants() = copy(
+        gatewayFallbackUrls = emptyList(),
+        customRoleAlias = "",
+        healthConnectEnabled = false,
+        healthStepsEnabled = false,
+        healthSleepEnabled = false,
+        healthHeartRateEnabled = false,
+        healthBloodPressureEnabled = false,
+        healthExerciseEnabled = false,
+        nowPlayingEnabled = false,
+        gentleRoutineEnabled = false,
+        screenHeartbeatEnabled = false,
+        deviceStatusSharingEnabled = false,
+        lifeSignalsEnabled = false,
+        lifeSignalEnabledCategories = emptySet(),
+        lifeSignalCustomPackages = emptyList(),
+        lifeSignalPersistTransient = false,
+        systemContextSignalsEnabled = false,
+        locationSharingEnabled = false,
+        locationShareMode = LocationShareMode.OFF,
+        locationActivityNote = "",
+        foregroundActivityEnabled = false,
+        homeWifiAnchorHash = "",
+        workWifiAnchorHash = "",
+        homeWifiAnchorLabel = "",
+        workWifiAnchorLabel = "",
+        wifiAnchorSalt = "",
+        activeTripPlanJson = "",
+    )
+
     fun isLocationStealthActive(nowMs: Long = System.currentTimeMillis()): Boolean =
         locationPausedUntilEpochMs > nowMs
 

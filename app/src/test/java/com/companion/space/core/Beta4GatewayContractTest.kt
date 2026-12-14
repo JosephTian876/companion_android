@@ -114,14 +114,14 @@ class Beta4GatewayContractTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 return when (request.path) {
                     "/health" -> MockResponse().setResponseCode(200).setBody(
-                        """{"ok":true,"data":{"api_version":"2.0","capabilities":{"refresh_token":true,"presence":true}}}""",
+                        """{"ok":true,"data":{"api_version":"2.0","gateway_id":"home1","capabilities":{"refresh_retry_nonce":true,"refresh_token":true,"presence":true}}}""",
                     )
                     "/auth/refresh" -> {
                         capturedBodies += request.body.readUtf8()
                         val n = fallbackRefreshCount.incrementAndGet()
                         val grace = if (n == 1) "true" else "false"
                         MockResponse().setResponseCode(200).setBody(
-                            """{"ok":true,"data":{"api_version":"2.0","user_id":"u_owner","device_id":"dev_beta4_01","session_token":"sess_rot_$n","session_expires_at":9999999999.0,"refresh_token":"ref_rot_$n","refresh_expires_at":9999999999.0,"grace_retry":$grace}}""",
+                            """{"ok":true,"data":{"api_version":"2.0","gateway_id":"home1","user_id":"u_owner","device_id":"dev_beta4_01","session_token":"sess_rot_$n","session_expires_at":9999999999.0,"refresh_token":"ref_rot_$n","refresh_expires_at":9999999999.0,"grace_retry":$grace}}""",
                         )
                     }
                     else -> MockResponse().setResponseCode(404)
@@ -166,6 +166,8 @@ class Beta4GatewayContractTest {
                     refreshToken = "ref_initial_secret",
                     refreshExpiresAt = 9999999999.0,
                     deviceId = "dev_beta4_01",
+                    gatewayId = "home1",
+                    refreshRetryNonce = true,
                 ),
             )
             val capCache = ServerCapabilityCache()
