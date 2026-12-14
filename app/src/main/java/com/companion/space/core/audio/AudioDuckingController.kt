@@ -118,7 +118,6 @@ class AudioDuckingController @Inject constructor(
                 _isConnected.value = connected
                 if (connected) {
                     reconnectAttempt = 0
-                    reconnectJob?.cancel()
                     reconnectJob = null
                     _reconnectingInSeconds.value = null
                 }

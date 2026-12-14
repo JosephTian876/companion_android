@@ -108,6 +108,8 @@ data class CallTranscriptEntry(
     val fromCompanion: Boolean,
     val text: String,
     val timestampMs: Long = System.currentTimeMillis(),
+    val speakerLabel: String = "",
+    val utteranceId: String = "",
 )
 
 data class CallAudioState(
@@ -124,6 +126,8 @@ data class CallAudioState(
     val lastCompanionReply: String = "",
     val talkMode: CallTalkMode = CallTalkMode.CONTINUOUS_VAD,
     val isPttPressed: Boolean = false,
+    val isPttFull: Boolean = false,
+    val isRoomOwner: Boolean = false,
     val isCompanionTtsEnabled: Boolean = true,
     val callTtsLanguage: CallTtsLanguage = CallTtsLanguage.FOLLOW_PLUGIN,
     val effectiveTtsLanguage: String = "",
@@ -144,6 +148,8 @@ interface CallSessionController {
     fun setSpeaker(enabled: Boolean)
     fun setTalkMode(mode: CallTalkMode) {}
     fun setPttPressed(pressed: Boolean) {}
+    fun cancelPtt() {}
+    fun setCallVisible(visible: Boolean) {}
     suspend fun setCompanionTtsEnabled(enabled: Boolean) {}
     suspend fun setCallTtsLanguage(language: CallTtsLanguage) {}
     fun clearErrorNotice() {}

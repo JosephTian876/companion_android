@@ -2,6 +2,7 @@ package com.companion.space.feature
 
 import android.content.Context
 import com.companion.space.core.audio.FullDuplexAudioEngine
+import com.companion.space.core.audio.HoldToTalkBuffer
 import com.companion.space.core.audio.LocalTtsFallbackPlayer
 import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.model.CallAudioState
@@ -96,6 +97,25 @@ class VoiceCallBridgeFixesTest {
         okHttpClient.dispatcher.executorService.shutdownNow()
         runCatching { server.shutdown() }
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun onePressBuffersThroughTheLimitUntilReleaseAndCancelDiscardsIt() {
+        val held = HoldToTalkBuffer(maxBytes = 8)
+        assertTrue(held.begin())
+        assertFalse(held.append(ByteArray(5)))
+        assertTrue(held.append(ByteArray(6)))
+        assertTrue(held.append(ByteArray(3)))
+        held.cancel()
+        assertNull(held.release())
+        assertTrue(held.begin())
+        assertFalse(held.begin())
+        assertTrue(held.append(ByteArray(8)))
+        assertEquals(8, held.release()?.size)
+        assertNull(held.release())
+        assertTrue(held.begin())
+        assertFalse(held.append(ByteArray(3)))
+        assertEquals(3, held.release()?.size)
     }
 
     @Test

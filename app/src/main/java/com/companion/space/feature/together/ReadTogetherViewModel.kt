@@ -317,7 +317,6 @@ class ReadTogetherViewModel @Inject constructor(
                 }
                 if (connected) {
                     reconnectAttempt = 0
-                    wsReconnectJob?.cancel()
                     wsReconnectJob = null
                 }
             }

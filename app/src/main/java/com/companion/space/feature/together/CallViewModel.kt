@@ -51,6 +51,7 @@ data class CallUiState(
     val isFrontScreenFlashOn: Boolean = false,
     val zoomRatio: Float = 1.0f,
     val isConnecting: Boolean = false,
+    val entered: Boolean = false,
     val elapsedSeconds: Long = 0L,
     val statusNote: String? = null,
 )
@@ -62,6 +63,7 @@ private data class CallLocalMeta(
     val isFrontScreenFlashOn: Boolean = false,
     val zoomRatio: Float = 1.0f,
     val isConnecting: Boolean = false,
+    val entered: Boolean = false,
     val elapsedSeconds: Long = 0L,
     val statusNote: String? = null,
 )
@@ -78,6 +80,10 @@ class CallViewModel @Inject constructor(
 
     private val meta = MutableStateFlow(CallLocalMeta())
     private var started = false
+    private var connectJob: Job? = null
+    private var pendingWhisper: Job? = null
+    private var cameraEpoch = 0L
+    private var cameraReady = false
     private val hasHungUp = AtomicBoolean(false)
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var elapsedTimerJob: Job? = null
@@ -120,6 +126,7 @@ class CallViewModel @Inject constructor(
             isFrontScreenFlashOn = local.isFrontScreenFlashOn,
             zoomRatio = local.zoomRatio,
             isConnecting = local.isConnecting,
+            entered = local.entered,
             elapsedSeconds = local.elapsedSeconds,
             statusNote = local.statusNote,
         )
@@ -141,17 +148,18 @@ class CallViewModel @Inject constructor(
     }
 
     fun startCallIfNeeded(initialRoomUrl: String?) {
-        if (started) return
+        if (started || hasHungUp.get()) return
         started = true
-        viewModelScope.launch {
-            meta.update { it.copy(isConnecting = true, statusNote = "正在建立加密通话通道…") }
+        connectJob = viewModelScope.launch {
+            meta.update { it.copy(isConnecting = true, statusNote = "正在连接通话房间…") }
             val roleName = uiState.value.roleName
             val roomUrl = if (!initialRoomUrl.isNullOrBlank()) {
                 initialRoomUrl
             } else {
                 when (val res = togetherRepository.createTogetherRoom("call")) {
-                    is GatewayResult.Success -> res.data.url
+                    is GatewayResult.Success -> res.data.resolvedUrl
                     is GatewayResult.Error -> {
+                        started = false
                         meta.update {
                             it.copy(
                                 isConnecting = false,
@@ -162,12 +170,15 @@ class CallViewModel @Inject constructor(
                     }
                 }
             }
+            if (hasHungUp.get()) return@launch
             runCatching {
+                check(roomUrl.isNotBlank()) { "通话地址尚未就绪，请稍后重试" }
                 callSessionController.connect(roomUrl, roleName)
             }.onSuccess {
+                if (hasHungUp.get()) return@launch
                 hapticEngine.perform(HapticEmotion.CALL_CONNECT)
-                meta.update { it.copy(isConnecting = false, statusNote = null) }
-                if (privacySettingsRepository.currentSettings().liveUpdatesEnabled) {
+                meta.update { it.copy(isConnecting = false, entered = true, statusNote = null) }
+                if (privacySettingsRepository.currentSettings().liveUpdatesEnabled && !hasHungUp.get()) {
                     liveUpdatesController.showActiveLiveUpdate(
                         id = LIVE_UPDATE_CALL_ID,
                         title = "正在与${roleName}通话",
@@ -177,6 +188,8 @@ class CallViewModel @Inject constructor(
                     )
                 }
             }.onFailure { err ->
+                if (hasHungUp.get()) return@launch
+                started = false
                 meta.update {
                     it.copy(
                         isConnecting = false,
@@ -194,9 +207,11 @@ class CallViewModel @Inject constructor(
     }
 
     fun onMicPermissionGranted(roomUrl: String?) {
+        if (hasHungUp.get()) return
         if (!started) {
             startCallIfNeeded(roomUrl)
         } else {
+            callSessionController.setMuted(false)
             callSessionController.retryMicrophoneCapture()
         }
     }
@@ -220,6 +235,24 @@ class CallViewModel @Inject constructor(
     fun setTalkMode(mode: CallTalkMode) {
         callSessionController.setTalkMode(mode)
         hapticEngine.perform(HapticEmotion.TAB_TICK)
+    }
+
+    fun cancelPtt() = callSessionController.cancelPtt()
+
+    fun onVisibilityChanged(visible: Boolean, micAllowed: Boolean) {
+        if (hasHungUp.get()) return
+        if (!visible) {
+            if (meta.value.isCameraEnabled) setCameraEnabled(false)
+            if (meta.value.isConnecting) {
+                connectJob?.cancel()
+                started = false
+                meta.update { it.copy(isConnecting = false, statusNote = "已停止连接，可重新拨号") }
+                viewModelScope.launch { callSessionController.disconnect() }
+            }
+        } else if (!micAllowed && started) {
+            callSessionController.setMuted(true)
+        }
+        callSessionController.setCallVisible(visible)
     }
 
     fun setPttPressed(pressed: Boolean) {
@@ -261,6 +294,8 @@ class CallViewModel @Inject constructor(
     }
 
     fun setCameraEnabled(enabled: Boolean) {
+        if (hasHungUp.get() || (enabled && !callSessionController.state.value.isConnected)) return
+        resetCameraFrame()
         meta.update {
             it.copy(
                 isCameraEnabled = enabled,
@@ -270,12 +305,18 @@ class CallViewModel @Inject constructor(
             )
         }
         hapticEngine.perform(HapticEmotion.TAB_TICK)
-        viewModelScope.launch {
-            runCatching { callSessionController.setCameraActive(enabled) }
-        }
+
+    }
+
+    private fun resetCameraFrame() {
+        cameraEpoch++
+        cameraReady = false
+        callSessionController.updateLatestCameraFrame(null)
+        viewModelScope.launch { callSessionController.setCameraActive(false) }
     }
 
     fun flipCamera() {
+        resetCameraFrame()
         meta.update {
             it.copy(
                 useFrontCamera = !it.useFrontCamera,
@@ -303,33 +344,43 @@ class CallViewModel @Inject constructor(
         meta.update { it.copy(zoomRatio = ratio.coerceIn(1.0f, 8.0f)) }
     }
 
-    fun updateLatestCameraFrame(jpegBytes: ByteArray) {
-        if (!meta.value.isCameraEnabled) return
+    fun onCameraFrame(jpegBytes: ByteArray, periodic: Boolean) {
+        if (!meta.value.isCameraEnabled || !callSessionController.state.value.isConnected || hasHungUp.get()) return
+        val epoch = cameraEpoch
         callSessionController.updateLatestCameraFrame(jpegBytes)
-    }
-
-    fun sendVideoFrame(jpegBytes: ByteArray) {
-        if (!meta.value.isCameraEnabled || !callSessionController.state.value.isConnected) return
         viewModelScope.launch {
-            runCatching { callSessionController.sendVideoFrame(jpegBytes) }
+            if (!cameraReady) {
+                cameraReady = true
+                callSessionController.setCameraActive(true)
+            }
+            if (epoch == cameraEpoch && periodic) callSessionController.sendVideoFrame(jpegBytes)
         }
     }
 
-    fun sendWhisper(text: String) {
+    fun onCameraFailed() {
+        setCameraEnabled(false)
+        meta.update { it.copy(statusNote = "暂时无法使用摄像头，语音和文字仍可用") }
+    }
+
+    fun sendWhisper(text: String, onSent: () -> Unit = {}) {
         val clean = text.trim()
-        if (clean.isBlank()) return
-        viewModelScope.launch {
-            runCatching { callSessionController.sendTextPrompt(clean) }
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
+        if (clean.isBlank() || pendingWhisper?.isActive == true || hasHungUp.get()) return
+        pendingWhisper = viewModelScope.launch {
+            runCatching { callSessionController.sendTextPrompt(clean) }.onSuccess {
+                if (hasHungUp.get()) return@launch
+                hapticEngine.perform(HapticEmotion.TAB_TICK)
+                meta.update { it.copy(statusNote = null) }
+                onSent()
+            }.onFailure {
+                meta.update { it.copy(statusNote = "文字未发出，请检查连接后重试") }
+            }
         }
     }
 
-    /**
-     * Unconditionally exits the call immediately without EVER blocking UI navigation on socket teardown.
-     * Disconnects the audio/WS session on an independent non-cancellable 5s-bounded coroutine.
-     */
     fun hangUp(onFinished: () -> Unit) {
         if (!hasHungUp.compareAndSet(false, true)) return
+        connectJob?.cancel()
+        pendingWhisper?.cancel()
         elapsedTimerJob?.cancel()
         elapsedTimerJob = null
         liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_CALL_ID)

@@ -414,15 +414,17 @@ class TogetherSocketClient @Inject constructor(
         mediaState: WatchMediaStatePayload? = null,
         frameJpegBytes: ByteArray? = null,
         source: String? = "android_native",
-    ) = withContext(Dispatchers.IO) {
-        val socket = activeSocket() ?: return@withContext
+        utteranceId: String = UUID.randomUUID().toString(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        val socket = activeSocket() ?: return@withContext false
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return@withContext
+        if (trimmed.isEmpty()) return@withContext false
         socket.send(
             buildUserTextPayload(
                 text = trimmed,
                 selectedText = selectedText,
                 mediaState = mediaState.takeIf { isOwner },
+                utteranceId = utteranceId,
                 frameJpegBytes = frameJpegBytes,
                 source = source,
             )
@@ -1076,6 +1078,7 @@ class TogetherSocketClient @Inject constructor(
         mediaState: WatchMediaStatePayload? = null,
         frameJpegBytes: ByteArray? = null,
         source: String? = "android_native",
+        utteranceId: String = UUID.randomUUID().toString(),
         localTime: String = OffsetDateTime.now().toString(),
         timezone: String = ZoneId.systemDefault().id,
     ): String {
@@ -1084,6 +1087,7 @@ class TogetherSocketClient @Inject constructor(
         }
         return buildJsonObject {
             put("type", "user_text")
+            put("utterance_id", utteranceId)
             put("text", text)
             if (!source.isNullOrBlank()) {
                 put("source", source)
