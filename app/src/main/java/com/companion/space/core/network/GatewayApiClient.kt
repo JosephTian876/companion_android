@@ -1520,8 +1520,10 @@ class GatewayApiClient(
         sessionToken: String,
         message: String,
         scene: MapSceneState? = null,
+        requestId: String = java.util.UUID.randomUUID().toString(),
     ): GatewayResult<SceneReply> {
         val payload = buildJsonObject {
+            put("request_id", requestId)
             put("text", message)
             put("message", message)
             put("sync_to_qq", false)
@@ -1541,6 +1543,12 @@ class GatewayApiClient(
         val root = raw.parseJsonObjectOrError() ?: return raw.toHttpError("场景对话响应异常")
         if (!raw.isEnvelopeOk(root)) return raw.toEnvelopeError(root)
         val data = root["data"] as? JsonObject ?: root
+        val receiptId = data.stringField("request_id")
+        if ((!receiptId.isNullOrBlank() && receiptId != requestId) ||
+            data.stringField("status") == "unknown"
+        ) {
+            return GatewayResult.Error("小屋尚未确认，请先核对本次对话", errorCode = "chat_uncertain", uncertain = true)
+        }
         if (data.booleanField("ok") == false || data.stringField("status") in setOf("error", "unavailable")) {
             return GatewayResult.Error("地图轻聊暂不可用，请检查小屋的角色连接", errorCode = "chat_unavailable")
         }
@@ -1554,6 +1562,9 @@ class GatewayApiClient(
             SceneReply(
                 reply, data.booleanField("history_recorded"), data.booleanField("memory_synced"),
                 data.booleanField("delivered") ?: data.booleanField("synced_to_qq"),
+                memoryStatus = data.stringField("memory_status"),
+                deliveryStatus = data.stringField("delivery_status"),
+                deduplicated = data.booleanField("deduplicated"),
             ),
         )
     }

@@ -85,7 +85,16 @@ class MainActivity : ComponentActivity() {
             hapticEngine = hapticEngine,
             okHttpClient = okHttpClient,
             sessionTokenProvider = { authRepository.getActiveSessionToken() },
+            sessionOwner = {
+                val auth = authRepository.authState.value
+                auth.pairingId.takeIf { auth.hasSession } to auth.baseUrl
+            },
         )
+        lifecycleScope.launch {
+            authRepository.authState.collect { auth ->
+                retainedMapWebViewHost.bindPairing(auth.pairingId.takeIf { auth.hasSession })
+            }
+        }
         pendingAction = parseIntentToAppAction(intent).takeIf { savedInstanceState == null }
         if (pendingAction is IncomingAppAction.OpenPairingQr) intent.data = null
 

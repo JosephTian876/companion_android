@@ -614,6 +614,13 @@ class GatewayApiClientTest {
         assertTrue(client.sendMapSceneChat(baseUrl, "sess_map_token", "test") is GatewayResult.Error)
         assertEquals("POST", recorded.method)
         val sentJson = json.parseToJsonElement(recorded.body.readUtf8()).jsonObject
+        assertTrue(sentJson["request_id"]?.jsonPrimitive?.content?.isNotBlank() == true)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"status":"unknown","reply":"stale"}}"""))
+        val unknown = client.sendMapSceneChat(baseUrl, "sess_map_token", "test")
+        assertTrue(unknown is GatewayResult.Error && unknown.uncertain)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"request_id":"other","reply":"stale"}}"""))
+        val stale = client.sendMapSceneChat(baseUrl, "sess_map_token", "test", requestId = "current")
+        assertTrue(stale is GatewayResult.Error && stale.uncertain)
         assertEquals("在想什么呢？", sentJson["text"]?.jsonPrimitive?.content)
         assertEquals("在想什么呢？", sentJson["message"]?.jsonPrimitive?.content)
 

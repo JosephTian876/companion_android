@@ -277,7 +277,7 @@ class Beta4GatewayContractTest {
 
     // -------------------------------------------------------------------------
     // 3. Presence lat/lng, /health capabilities, WS push, Moment idempotency_key,
-    //    and mc_map_sid fallback cookie
+    //    and mc_map_sid cookie verification
     // -------------------------------------------------------------------------
 
     @Test
@@ -465,7 +465,7 @@ class Beta4GatewayContractTest {
             assertEquals("401 retry MUST send identical idempotency_key", idem1, idem2)
             assertEquals("false", req1["pin_to_map"]?.jsonPrimitive?.content)
 
-            // (e) Fallback WebView map cookie uses canonical `mc_map_sid` when map extension is available
+            // (e) A legacy 200 response cannot turn a bearer token into a map session
             capCache.markMapAvailability(baseUrl, true)
             val mockCtx = mockk<Context>(relaxed = true)
             every { mockCtx.filesDir } returns tempDir
@@ -488,11 +488,7 @@ class Beta4GatewayContractTest {
                 gameFeatureGate = GameFeatureGate.createForTest(store, capCache, dsScope),
             )
             val cookies = companionRepo.primeMapSessionCookies()
-            assertEquals(1, cookies.size)
-            assertTrue(
-                "Fallback cookie must use canonical mc_map_sid, got ${cookies.first().second}",
-                cookies.first().second.startsWith("mc_map_sid="),
-            )
+            assertTrue("A successful response without a map cookie must remain unconfirmed", cookies.isEmpty())
         } finally {
             server.shutdown()
             dsScope.cancel()

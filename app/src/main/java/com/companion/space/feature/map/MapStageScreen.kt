@@ -219,12 +219,16 @@ fun MapStageScreen(
         }
     }
 
+    fun openEarth() {
+        if (retainedWebState.isRendererLost) forceRefreshLiveEarth()
+        else viewModel.openLiveEarthWebMap()
+    }
+
     val showLiveGlobeLayer = retainedWebHost != null &&
-        state.isMapWebAvailable &&
+        state.shouldRenderLiveWebMap &&
         retainedWebState.isMapReady &&
         !retainedWebState.isWebGlUnsupported &&
         !retainedWebState.isRendererLost &&
-        !state.preferNativeDualCityCard &&
         retainedWebState.inlineError == null
 
     val gpsOverlayExpanded = MapGpsHudPolicy.shouldShowExpandedOverlay(
@@ -356,7 +360,7 @@ fun MapStageScreen(
     val latestWebFileChooserLauncher by rememberUpdatedState(webFileChooserLauncher)
     val latestOnNavigateToCottage by rememberUpdatedState(onNavigateToCottage)
     val latestOnCloseMapView by rememberUpdatedState(onCloseMapView)
-    DisposableEffect(retainedWebHost, viewModel) {
+    DisposableEffect(retainedWebHost, viewModel, retainedWebState.sessionEpoch) {
         retainedWebHost?.bindScreenCallbacks(
             onOpenNativeSubView = viewModel::handleBridgeSubViewRequest,
             onRequestLocationSync = {
@@ -412,8 +416,9 @@ fun MapStageScreen(
 
     // Track screen visibility so background LMKD WebGL2 renderer kills stay zero-RAM until return,
     // and ensure any expanded live-globe GPS overlay collapses cleanly when leaving the screen.
-    DisposableEffect(retainedWebHost) {
-        retainedWebHost?.setScreenVisible(true)
+    val wantsEarth = state.shouldRenderLiveWebMap && !retainedWebState.isWebGlUnsupported
+    DisposableEffect(retainedWebHost, retainedWebState.sessionEpoch, wantsEarth) {
+        retainedWebHost?.setScreenVisible(wantsEarth)
         onDispose {
             collapseGpsOverlay(GpsOverlayCollapseTrigger.LEAVE_SCREEN)
             retainedWebHost?.setScreenVisible(false)
@@ -431,13 +436,13 @@ fun MapStageScreen(
 
     // Warm the Activity-retained WebView in background while 0ms native Dual-City card renders immediately!
     val mapUrl = state.authenticatedMapUrl
-    LaunchedEffect(retainedWebHost, mapUrl, state.isMapWebAvailable, state.webMapRefreshKey) {
-        if (retainedWebHost != null && state.isMapWebAvailable && !mapUrl.isNullOrBlank()) {
+    LaunchedEffect(retainedWebHost, retainedWebState.sessionEpoch, mapUrl, wantsEarth, state.webMapRefreshKey) {
+        if (retainedWebHost != null && wantsEarth && !mapUrl.isNullOrBlank()) {
             retainedWebHost.ensureLoaded(
                 rawUrl = mapUrl,
                 validateUrlOnIo = viewModel::validateRoomUrlOnIo,
                 primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                forceReload = state.webMapRefreshKey > 0 && retainedWebState.inlineError != null,
+                forceReload = false,
             )
         }
     }
@@ -541,24 +546,7 @@ fun MapStageScreen(
                 if (showLiveGlobeLayer) {
                     viewModel.switchToNativeDualCityCard()
                 } else {
-                    viewModel.openLiveEarthWebMap()
-                    val url = state.authenticatedMapUrl
-                    if (retainedWebHost != null && !url.isNullOrBlank() && !retainedWebState.isMapReady) {
-                        if (retainedWebState.isRendererLost) {
-                            retainedWebHost.manualRecoverRenderer(
-                                rawUrl = url,
-                                validateUrlOnIo = viewModel::validateRoomUrlOnIo,
-                                primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                            )
-                        } else {
-                            retainedWebHost.ensureLoaded(
-                                rawUrl = url,
-                                validateUrlOnIo = viewModel::validateRoomUrlOnIo,
-                                primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                                forceReload = retainedWebState.inlineError != null,
-                            )
-                        }
-                    }
+                    openEarth()
                 }
             },
             showEarthMenu = showEarthMenu,
@@ -643,9 +631,9 @@ fun MapStageScreen(
 
         // Main Viewport: Layer A (Continuously Mounted Live WebGL2 Earth/Scene/Indoor) + Layer B (Native 0ms Fallback Cards)
         Box(modifier = Modifier.fillMaxSize()) {
-            if (retainedWebHost != null && state.isMapWebAvailable && !retainedWebState.isWebGlUnsupported) {
+            if (retainedWebHost != null && wantsEarth && retainedWebState.health != MapWebViewHealth.ERROR) {
                 var containerRef by remember { mutableStateOf<MapWebViewHostFrameLayout?>(null) }
-                DisposableEffect(retainedWebHost) {
+                DisposableEffect(retainedWebHost, retainedWebState.sessionEpoch) {
                     onDispose {
                         containerRef?.let { retainedWebHost.detachFrom(it) }
                     }
@@ -948,26 +936,7 @@ fun MapStageScreen(
                                     showRefreshLiveMapChip = state.isMapWebAvailable && retainedWebState.inlineError != null,
                                     requestedSubView = state.nativeCardSubViewRequest,
                                     onConsumeRequestedSubView = viewModel::consumeNativeCardSubViewRequest,
-                                    onOpenLiveEarth = {
-                                        viewModel.openLiveEarthWebMap()
-                                        val url = state.authenticatedMapUrl
-                                        if (retainedWebHost != null && !url.isNullOrBlank() && !retainedWebState.isMapReady) {
-                                            if (retainedWebState.isRendererLost) {
-                                                retainedWebHost.manualRecoverRenderer(
-                                                    rawUrl = url,
-                                                    validateUrlOnIo = viewModel::validateRoomUrlOnIo,
-                                                    primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                                                )
-                                            } else {
-                                                retainedWebHost.ensureLoaded(
-                                                    rawUrl = url,
-                                                    validateUrlOnIo = viewModel::validateRoomUrlOnIo,
-                                                    primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                                                    forceReload = retainedWebState.inlineError != null,
-                                                )
-                                            }
-                                        }
-                                    },
+                                    onOpenLiveEarth = ::openEarth,
                                     onOpenIndoorStage = {
                                         viewModel.selectTopSegment(MapTopSegment.INDOOR, isLiveWebViewActive = false)
                                     },

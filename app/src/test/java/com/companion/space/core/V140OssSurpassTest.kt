@@ -195,6 +195,10 @@ class V140OssSurpassTest {
             assertEquals(MapWebViewHealth.RECOVERING, afterManual.health)
 
             // Origin-scoped WebMessage channel dispatch
+            host.dispatchOriginScopedWebMessage("""{"action":"map_ready"}""")
+            assertFalse("A late ready message cannot restore a dead renderer", host.state.value.isMapReady)
+            host.releaseWebView()
+            host.attachTo(container)
             var receivedView: String? = null
             host.bindScreenCallbacks(
                 onOpenNativeSubView = {},

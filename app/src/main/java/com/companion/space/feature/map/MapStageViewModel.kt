@@ -649,6 +649,7 @@ class MapStageViewModel @Inject constructor(
             it.copy(
                 preferNativeDualCityCard = false,
                 webMapFallbackActive = false,
+                webMapRefreshKey = it.webMapRefreshKey + 1,
             )
         }
         if (internal.value.authenticatedMapUrl.isNullOrBlank()) {
@@ -755,10 +756,14 @@ class MapStageViewModel @Inject constructor(
                         it.copy(
                             isSendingSceneChat = false,
                             sceneChatMessages = (it.sceneChatMessages + replyEntry).takeLast(20),
-                            actionFeedback = when (result.data.memorySynced) {
-                                true -> "已保存到记忆"
-                                false -> "已收到回复，记忆尚未保存"
-                                null -> null
+                            actionFeedback = when {
+                                result.data.memoryStatus == "queued" -> "已收到回复，记忆等待写入"
+                                result.data.memoryStatus == "unknown" -> "已收到回复，记忆写入待确认"
+                                result.data.memoryStatus == "local" -> "已收到回复，记录保存在地图"
+                                result.data.memoryStatus == "not_requested" -> null
+                                result.data.memorySynced == true -> "已保存到记忆"
+                                result.data.memorySynced == false -> "已收到回复，记忆尚未保存"
+                                else -> null
                             },
                         )
                     }

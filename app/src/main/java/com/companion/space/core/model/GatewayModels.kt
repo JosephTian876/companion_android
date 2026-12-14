@@ -1874,6 +1874,9 @@ data class SceneReply(
     val historyRecorded: Boolean? = null,
     val memorySynced: Boolean? = null,
     val delivered: Boolean? = null,
+    val memoryStatus: String? = null,
+    val deliveryStatus: String? = null,
+    val deduplicated: Boolean? = null,
 )
 
 @Serializable

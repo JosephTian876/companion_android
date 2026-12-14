@@ -80,6 +80,7 @@ class P2HardeningAndColdStartTest {
         try {
             // Simulate cold-start initial effectiveMapEnabled = false before /status returns!
             host.releaseWebView()
+            host.bindPairing("home-a")
             assertTrue("releaseWebView() MUST NOT cancel Activity-scoped coroutine scope!", host.isScopeActiveForTest())
 
             // Now /status returns map.available = true -> ensureLoaded MUST succeed!
@@ -96,7 +97,15 @@ class P2HardeningAndColdStartTest {
             assertEquals("Bearer tok_header_only_123", lastLoadedHeaders["Authorization"])
             assertFalse(lastLoadedUrl.orEmpty().contains("token="))
 
-            // Toggle map OFF -> ON again in Settings -> must initialize cleanly a second time!
+            // A replacement at the same address must release the previous web session.
+            val stale = requireNotNull(host.getWebViewForTest())
+            host.markMapReadyFromJs()
+            val epoch = host.state.value.sessionEpoch
+            host.bindPairing("home-a")
+            assertTrue(host.state.value.isMapReady)
+            host.bindPairing("home-b")
+            assertTrue(host.state.value.sessionEpoch > epoch)
+            assertFalse(host.state.value.isMapReady)
             host.releaseWebView()
             assertTrue("Scope must remain active after toggling map OFF", host.isScopeActiveForTest())
             assertFalse(host.hasActiveWebViewForTest())
@@ -109,6 +118,26 @@ class P2HardeningAndColdStartTest {
             awaitCondition(3_000L) { loadCount.get() == 2 }
             assertEquals(2, loadCount.get())
             assertEquals("$baseUrl/map/?embed=android&theme=light", lastLoadedUrl)
+            val current = requireNotNull(host.getWebViewForTest())
+            assertTrue(host.handleRenderProcessGone(stale, didCrash = true))
+            assertTrue(host.getWebViewForTest() === current)
+            assertEquals(0, host.state.value.rendererLossCount)
+            host.ensureLoaded(
+                rawUrl = "$baseUrl/map/?embed=android&theme=light",
+                validateUrlOnIo = { Result.failure(IllegalArgumentException("test failure")) },
+                primeCookiesOnIo = { emptyList() },
+                forceReload = true,
+            )
+            awaitCondition(3_000L) { host.state.value.inlineError != null }
+            host.dismissError()
+            assertEquals(com.companion.space.feature.map.MapWebViewHealth.ERROR, host.state.value.health)
+            host.ensureLoaded(
+                rawUrl = "$baseUrl/map/?embed=android&theme=light",
+                validateUrlOnIo = { Result.success(it) },
+                primeCookiesOnIo = { listOf(baseUrl to "mc_map_sid=retry_cookie; Path=/map; HttpOnly") },
+            )
+            awaitCondition(3_000L) { loadCount.get() == 3 }
+            assertEquals(3, loadCount.get())
         } finally {
             host.destroy()
             assertFalse("destroy() on Activity finish MUST cancel scope", host.isScopeActiveForTest())

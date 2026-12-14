@@ -51,10 +51,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -553,8 +552,9 @@ class CompanionRepositoryImpl @Inject constructor(
             return GatewayResult.Error("地图轻聊尚未连接")
         }
         val scene = _mapSceneState.value
+        val requestId = java.util.UUID.randomUUID().toString()
         val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.sendMapSceneChat(activeBase, token, message, scene)
+            apiClient.sendMapSceneChat(activeBase, token, message, scene, requestId)
         }
         if (scene?.worldId != _mapSceneState.value?.worldId || scene?.roleId != _mapSceneState.value?.roleId) {
             return GatewayResult.Error("场景已切换，请返回原场景查看回复")
@@ -637,97 +637,56 @@ class CompanionRepositoryImpl @Inject constructor(
         buildAuthenticatedMapUrl(isDarkTheme = false)
 
     override suspend fun buildAuthenticatedMapUrl(isDarkTheme: Boolean): String? {
-        val baseUrl = authRepository.getGatewayBaseUrl().trimEnd('/')
-        if (baseUrl.isBlank()) return null
-        // Confirm an active session exists, but NEVER embed the raw session token in URL query strings!
+        val pairing = authRepository.authState.value.pairingId
         authRepository.getActiveSessionToken()?.takeIf { it.isNotBlank() } ?: return null
-        val candidate = SafeWebViewProxyHelper.buildEmbeddedMapUrl(
-            baseUrl = baseUrl,
-            isDarkTheme = isDarkTheme,
-        )
-        return hostValidator.validateUrl(candidate).getOrNull()
+        val baseUrl = authRepository.getGatewayBaseUrl().trimEnd('/')
+        if (baseUrl.isBlank() || pairingChanged(pairing)) return null
+        val candidate = SafeWebViewProxyHelper.buildEmbeddedMapUrl(baseUrl, isDarkTheme = isDarkTheme)
+        val approved = hostValidator.validateUrl(candidate).getOrNull()
+        return approved?.takeIf { !pairingChanged(pairing) }
     }
 
+    private val mapProbeClient by lazy { okHttpClient.newBuilder().followRedirects(false).build() }
+
     override suspend fun primeMapSessionCookies(): List<Pair<String, String>> = withContext(Dispatchers.IO) {
-        val baseUrl = authRepository.getGatewayBaseUrl().trimEnd('/')
-        if (baseUrl.isBlank()) return@withContext emptyList()
-        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) return@withContext emptyList()
-        var token = authRepository.getActiveSessionToken()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return@withContext emptyList()
-
-        suspend fun executeCookieProbe(activeToken: String): Pair<Int, List<String>> {
-            val probeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$baseUrl/map/")
-            if (hostValidator.validateUrl(probeUrl).isFailure) return 0 to emptyList()
-            val headReq = Request.Builder()
-                .url(probeUrl)
-                .header("Authorization", "Bearer $activeToken")
-                .header("X-Companion-Mobile-Token", activeToken)
-                .head()
-                .build()
-            return runCatching {
-                okHttpClient.newCall(headReq).execute().use { resp ->
-                    if (resp.code == 405) {
-                        val fallbackReq = Request.Builder()
-                            .url("$baseUrl/map/health")
-                            .header("Authorization", "Bearer $activeToken")
-                            .header("X-Companion-Mobile-Token", activeToken)
-                            .get()
-                            .build()
-                        okHttpClient.newCall(fallbackReq).execute().use { fb ->
-                            fb.code to fb.headers("Set-Cookie")
-                        }
-                    } else {
-                        resp.code to resp.headers("Set-Cookie")
+        val pairing = authRepository.authState.value.pairingId
+        val result = authRepository.executeWithAutoAuthRetry { endpoint, token ->
+            val base = endpoint.trimEnd('/')
+            val url = SafeWebViewProxyHelper.normalizeMapProxyUrl("$base/map/")
+            if (!mapFeatureGate.currentEffectiveMapEnabled(base) || hostValidator.validateUrl(url).isFailure ||
+                pairingChanged(pairing)
+            ) {
+                return@executeWithAutoAuthRetry GatewayResult.Error("地图服务不可用")
+            }
+            val request = Request.Builder().url(url)
+                .header("Authorization", "Bearer $token")
+                .header("X-Companion-Mobile-Token", token)
+                .head().build()
+            try {
+                val first = mapProbeClient.newCall(request).execute()
+                val response = if (first.code == 405) {
+                    first.close()
+                    if (pairingChanged(pairing)) return@executeWithAutoAuthRetry stalePairing()
+                    mapProbeClient.newCall(request.newBuilder().url("$base/map/health").get().build()).execute()
+                } else first
+                response.use {
+                    if (!it.isSuccessful) return@executeWithAutoAuthRetry GatewayResult.Error("地图登录失败", httpCode = it.code)
+                    val cookie = Cookie.parseAll(request.url, it.headers).firstOrNull { item ->
+                        item.name == "mc_map_sid" && item.matches(request.url) && item.value.isNotEmpty() &&
+                            item.expiresAt > System.currentTimeMillis()
                     }
-                }
-            }.getOrDefault(0 to emptyList())
-        }
-
-        var (httpCode, receivedCookies) = executeCookieProbe(token)
-        // F-08 self-heal: on HTTP 401 (e.g. server restarted / session rotated), repair session ONCE and retry!
-        if (httpCode == 401) {
-            val repaired = runCatching { authRepository.refreshOrRecoverSession(failedSessionToken = token) }.getOrNull()
-            val refreshedToken = (repaired as? GatewayResult.Success)?.data?.sessionToken?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: runCatching { authRepository.getActiveSessionToken() }.getOrNull()?.trim()
-            val latestBaseUrl = authRepository.getGatewayBaseUrl().trimEnd('/').ifBlank { baseUrl }
-            if (!refreshedToken.isNullOrBlank()) {
-                token = refreshedToken
-                val retry = if (latestBaseUrl != baseUrl) {
-                    val retryProbeUrl = SafeWebViewProxyHelper.normalizeMapProxyUrl("$latestBaseUrl/map/")
-                    if (hostValidator.validateUrl(retryProbeUrl).isFailure) {
-                        0 to emptyList()
-                    } else {
-                        val retryReq = Request.Builder()
-                            .url(retryProbeUrl)
-                            .header("Authorization", "Bearer $token")
-                            .header("X-Companion-Mobile-Token", token)
-                            .head()
-                            .build()
-                        runCatching {
-                            okHttpClient.newCall(retryReq).execute().use { it.code to it.headers("Set-Cookie") }
-                        }.getOrDefault(0 to emptyList())
+                    // Legacy gateways may still authenticate a first document via headers.
+                    // Only a server-issued map cookie can confirm a renewed web session.
+                    if (cookie == null || !cookie.hostOnly || cookie.path != "/map") {
+                        return@executeWithAutoAuthRetry GatewayResult.Error("小屋未确认地图登录")
                     }
-                } else {
-                    executeCookieProbe(token)
+                    GatewayResult.Success(url to cookie.toString())
                 }
-                httpCode = retry.first
-                receivedCookies = retry.second
+            } catch (_: java.io.IOException) {
+                GatewayResult.Error("无法连接地图服务")
             }
         }
-
-        val result = mutableListOf<Pair<String, String>>()
-        receivedCookies.forEach { cookieHeader ->
-            if (cookieHeader.isNotBlank()) {
-                result += baseUrl to cookieHeader
-            }
-        }
-        if (result.isEmpty() && httpCode != 401) {
-            val encodedTok = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
-            val secureFlag = if (baseUrl.startsWith("https://", ignoreCase = true)) "; Secure" else ""
-            result += "$baseUrl/map/" to "mc_map_sid=$encodedTok; Path=/map; SameSite=Lax$secureFlag"
-        }
-        result
+        listOfNotNull((result as? GatewayResult.Success)?.data).takeUnless { pairingChanged(pairing) }.orEmpty()
     }
 
     override suspend fun validateRoomUrlOnIo(url: String): Result<String> =
