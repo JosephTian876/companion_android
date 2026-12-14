@@ -455,6 +455,7 @@ class V140OssSurpassTest {
         val capturedPaths = CopyOnWriteArrayList<String>()
         val capturedBodies = CopyOnWriteArrayList<String>()
         var failMomentsWith503 = false
+        var onMoment: (() -> Unit)? = null
 
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -462,7 +463,15 @@ class V140OssSurpassTest {
                 val body = request.body.readUtf8()
                 capturedPaths += path
                 capturedBodies += body
+                if (path == "/moment") {
+                    onMoment?.invoke()
+                    onMoment = null
+                }
                 return when {
+                    path.startsWith("/moment/receipt?") -> {
+                        val key = request.requestUrl?.queryParameter("idempotency_key")
+                        MockResponse().setBody("""{"ok":true,"data":{"moment_id":"reconciled","idempotency_key":"$key","delivered_to_chat":true}}""")
+                    }
                     path.startsWith("/travel/event") -> MockResponse().setResponseCode(200)
                         .setBody("""{"status":"ok","data":{"accepted":true,"event_id":"utrv_outbox_1"}}""")
                     path.startsWith("/location") -> MockResponse().setResponseCode(200)
@@ -639,6 +648,33 @@ class V140OssSurpassTest {
             assertEquals(0, retryReport.diaryEntriesSynced)
             assertEquals(1, retryReport.transientFailures)
             assertEquals(DiaryEntry.PENDING_SYNC_MARKER, db.diaryEntryDao().getById(retryDiaryId)!!.syncMomentId)
+            val posts = capturedPaths.count { it == "/moment" }
+            failMomentsWith503 = false
+            val reconciled = drainer.drainAll(nowMs = nowMs + 3_000L)
+            assertEquals(1, reconciled.diaryEntriesSynced)
+            assertEquals(posts, capturedPaths.count { it == "/moment" })
+            assertEquals("reconciled", db.diaryEntryDao().getById(retryDiaryId)!!.syncMomentId)
+
+            // Force a second page. While the first send is in flight, remove one entry and
+            // cancel another. Neither queued payload may be reconstructed from a stale page.
+            val ids = (1..43).map { number ->
+                val id = db.diaryEntryDao().insert(
+                    DiaryEntryEntity(title = "模拟手记", content = "note-$number", createdAtMs = nowMs),
+                )
+                prepare(id)
+                id
+            }
+            onMoment = {
+                kotlinx.coroutines.runBlocking {
+                    db.diaryEntryDao().deleteById(ids[1])
+                    check(delivery.cancel(ids[2]))
+                }
+            }
+            val paged = drainer.drainAll(nowMs = nowMs + 4_000L)
+            assertEquals(41, paged.diaryEntriesSynced)
+            assertEquals(posts + 41, capturedPaths.count { it == "/moment" })
+            assertEquals("paused", db.diaryEntryDao().getById(ids[2])!!.delivery)
+            assertFalse(drainer.hasPendingWork())
         } finally {
             server.shutdown()
             db.close()

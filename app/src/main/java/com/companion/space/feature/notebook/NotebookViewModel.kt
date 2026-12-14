@@ -330,36 +330,17 @@ class NotebookViewModel private constructor(
             }
             var successCount = 0
             var failCount = 0
-            val loc = locationRepository.latestSnapshot.value
             for (entry in pending) {
-                val attachment = NotebookMediaStorage.encodeAttachmentForMoment(
-                    imagePath = entry.imageUri,
-                    audioPath = entry.audioUri,
-                )
-                val req = NotebookFormatter.buildMomentRequest(
-                    entry = entry,
-                    mediaBase64 = attachment?.first,
-                    mimeType = attachment?.second,
-                    locationSnapshot = loc,
-                )
-                when (val res = momentRepository.sendMoment(req)) {
-                    is GatewayResult.Success -> {
-                        val momentId = res.data.momentId.ifBlank { "mom_${System.currentTimeMillis()}" }
-                        localJournalRepository.markSynced(entry.id, momentId, System.currentTimeMillis())
-                        successCount++
-                    }
-                    is GatewayResult.Error -> {
-                        failCount++
-                    }
-                }
+                val result = momentRepository.retryDiary(entry.id)
+                if (result is GatewayResult.Success && result.data.confirmedChat) successCount++ else failCount++
             }
             hapticEngine.perform(
                 if (successCount > 0) HapticEmotion.MOMENT_SENT else HapticEmotion.GENTLE_ALERT,
             )
             val msg = when {
                 successCount > 0 && failCount == 0 -> "已将 $successCount 篇待发送手记分享给${uiState.value.roleName}"
-                successCount > 0 -> "已发送 $successCount 篇，$failCount 篇将在网络恢复后重试"
-                else -> "当前未能连接到伙伴空间，手记仍安全保存在本机待发送队列"
+                successCount > 0 -> "已发送 $successCount 篇，$failCount 篇尚未确认送达"
+                else -> "手记已保存在本机，请逐篇核对分享状态"
             }
             filterState.update { it.copy(isBatchSyncing = false, feedbackMessage = msg) }
         }

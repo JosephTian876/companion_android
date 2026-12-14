@@ -809,7 +809,29 @@ data class MomentLocationPayload(
     val longitude: Double,
     @SerialName("coord_system") val coordSystem: String = "wgs84",
     val label: String = "",
-)
+    @SerialName("captured_at") val capturedAt: Double = 0.0,
+) {
+    fun isRecent(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs - (capturedAt * 1000).toLong() in 0L..540_000L
+}
+
+fun LocationSnapshot.asSharePreview(nowMs: Long = System.currentTimeMillis()): MomentLocationPayload? {
+    val ageMs = nowMs - (capturedAt * 1000).toLong()
+    if (!available || ageMs !in 0L..540_000L || (latitude == 0.0 && longitude == 0.0)) return null
+    val precision = when (addressPrecision) {
+        "precise" -> 1_000_000.0
+        "street" -> 1_000.0
+        else -> 100.0
+    }
+    val lat = kotlin.math.round(latitude * precision) / precision
+    val lon = kotlin.math.round(longitude * precision) / precision
+    val label = when (addressPrecision) {
+        "precise" -> resolvedPreview
+        "street" -> resolvedAmap?.streetLabel.orEmpty()
+        else -> resolvedAmap?.areaLabel.orEmpty()
+    }.ifBlank { LocationSnapshot.formatHumanCoordinateLabel(lat, lon) }
+    return MomentLocationPayload(lat, lon, coordSystem, label, capturedAt)
+}
 
 @Serializable
 data class MomentUploadRequest(

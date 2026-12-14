@@ -76,6 +76,15 @@ data class DiaryEntry(
             else -> NoteSyncStatus.LOCAL_ONLY
         }
 
+    val deliveryLabel: String
+        get() = when (delivery) {
+            "checking" -> "送达待确认"
+            "paused" -> "仅本机 · 分享已暂停"
+            "received" -> "小屋已收 · 对话未确认"
+            "modified" -> "有本机修改"
+            else -> syncStatus.label
+        }
+
     val wordCount: Int
         get() = countNoteWords(title, content)
 

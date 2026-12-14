@@ -82,7 +82,7 @@ class DiaryDelivery @Inject constructor(
 
     suspend fun cancel(id: Long): Boolean {
         val row = diary.getById(id) ?: return false
-        if (row.shareId.isBlank() || row.delivery != "queued") return false
+        if (row.shareId.isBlank()) return false
         return diary.cancelShare(id, row.shareId) == 1
     }
 
@@ -126,8 +126,8 @@ class DiaryDelivery @Inject constructor(
                 !current.isLocationStealthActive() && current.locationGrantId == plan.locationGrantId &&
                 initialKey != null
             submitted = submitted.copy(
-                location = submitted.location?.takeIf { allowLocation },
-                weatherHint = if (allowLocation) submitted.weatherHint else "",
+                location = submitted.location?.takeIf { allowLocation && it.isRecent() },
+                weatherHint = if (allowLocation && submitted.location?.isRecent() == true) submitted.weatherHint else "",
                 pinToMap = submitted.pinToMap && map.currentEffectiveMapEnabled(url),
             )
             if (diary.getById(id)?.shareId != key || auth.authState.value.pairingId != owner.pairingId) {

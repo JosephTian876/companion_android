@@ -409,6 +409,7 @@ class V180Golden4TabHomeAndNotebookTest {
 
     @Test
     fun momentViewModel_hidesAndForcesPinToMapFalseInPureMode_andFallsBackLocallyOn404() = runTest(testDispatcher) {
+        val journalRepo = V180FakeJournalRepository()
         val sentRequests = mutableListOf<MomentUploadRequest>()
         var nextResult: GatewayResult<MomentUploadResult> = GatewayResult.Error(
             message = "当前网关版本不支持 /moment，请升级 v2",
@@ -420,8 +421,14 @@ class V180Golden4TabHomeAndNotebookTest {
                 sentRequests += request
                 return nextResult
             }
+            override suspend fun sendDiary(entry: DiaryEntry, request: MomentUploadRequest): GatewayResult<MomentUploadResult> {
+                val result = sendMoment(request)
+                if (result is GatewayResult.Success && result.data.confirmedChat) {
+                    journalRepo.upsert(entry.copy(syncMomentId = result.data.momentId, syncedAtMs = 1L))
+                }
+                return result
+            }
         }
-        val journalRepo = V180FakeJournalRepository()
         val vm = MomentViewModel.createForTest(
             momentRepository = momentRepo,
             localJournalRepository = journalRepo,
@@ -453,7 +460,7 @@ class V180Golden4TabHomeAndNotebookTest {
 
         // When server succeeds with saveToNotebook = true -> persists SYNCED DiaryEntry too!
         vm.resetSentFlag()
-        nextResult = GatewayResult.Success(MomentUploadResult(momentId = "mom_v180_ok", kind = "text"))
+        nextResult = GatewayResult.Success(MomentUploadResult(momentId = "mom_v180_ok", kind = "text", deliveredToChat = true))
         vm.updateCaption("今晚月亮很亮")
         vm.sendMoment(effectiveMapEnabledOverride = false)
         advanceUntilIdle()
@@ -463,6 +470,15 @@ class V180Golden4TabHomeAndNotebookTest {
         assertEquals(2, journalRepo.savedEntries.size)
         assertEquals(NoteSyncStatus.SYNCED, journalRepo.savedEntries.last().syncStatus)
 
+        assertTrue(sentRequests.all { it.location == null && it.weatherHint.isBlank() })
+        vm.resetSentFlag()
+        nextResult = GatewayResult.Success(MomentUploadResult(momentId = "received", deliveredToChat = false))
+        vm.updateCaption("未入对话")
+        vm.sendMoment()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.sentSuccess)
+        assertTrue(vm.uiState.value.statusMessage.orEmpty().contains("待确认"))
+        assertFalse(vm.uiState.value.attachLocation)
         assertTrue(MomentFallbackPolicy.isServerMomentUnsupported(GatewayResult.Error("Not Found", httpCode = 404)))
         assertFalse(MomentFallbackPolicy.isServerMomentUnsupported(GatewayResult.Error("网络连接超时", httpCode = 503)))
 
@@ -683,6 +699,7 @@ private class V180FakeJournalRepository : LocalJournalRepository {
     override suspend fun upsert(entry: DiaryEntry): Long {
         val assigned = if (entry.id > 0L) entry.id else nextId++
         val stored = entry.copy(id = assigned)
+        savedEntries.removeAll { it.id == assigned }
         savedEntries += stored
         entriesFlow.value = savedEntries.toList()
         return assigned

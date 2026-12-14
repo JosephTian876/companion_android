@@ -1,6 +1,7 @@
 package com.companion.space.core
 
 import com.companion.space.core.model.DiaryEntry
+import com.companion.space.core.model.asSharePreview
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.LifeSignalBatchRequest
 import com.companion.space.core.model.LifeSignalCategory
@@ -227,7 +228,8 @@ class P2EcosystemAndUiPolicyTest {
         assertEquals("audio", voiceReq.mediaType)
         assertEquals("UklGRg==", voiceReq.audioBase64)
         assertEquals(12.5, voiceReq.audioDurationSec ?: 0.0, 1e-3)
-        assertEquals("今天散步很舒服", voiceReq.transcript)
+        assertTrue(voiceReq.caption.contains(voiceEntry.content))
+        assertNull("A typed caption is not a speech transcript", voiceReq.transcript)
         assertEquals("UklGRg==", voiceReq.mediaBase64)
 
         val serializedVoice = json.parseToJsonElement(json.encodeToString(MomentUploadRequest.serializer(), voiceReq)).jsonObject
@@ -245,6 +247,16 @@ class P2EcosystemAndUiPolicyTest {
         assertEquals("image", imageReq.mediaType)
         assertEquals("/9j/4AAQ", imageReq.mediaBase64)
         assertNull(imageReq.audioBase64)
+        val snapshot = com.companion.space.core.model.LocationSnapshot(
+            available = true, latitude = 31.23456, longitude = 121.45678,
+            exactLatitude = 31.2345678, exactLongitude = 121.4567890,
+            addressPrecision = "district", capturedAt = 1000.0,
+        )
+        val preview = snapshot.asSharePreview(nowMs = 1_000_001L)!!
+        assertEquals(31.23, preview.latitude, 1e-6)
+        assertEquals(121.46, preview.longitude, 1e-6)
+        assertNull(snapshot.asSharePreview(nowMs = 2_000_000L))
+        assertNull(NotebookFormatter.buildMomentRequest(voiceEntry, locationSnapshot = snapshot).location)
     }
 
     @Test

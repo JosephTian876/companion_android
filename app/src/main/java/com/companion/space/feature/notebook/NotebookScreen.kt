@@ -974,7 +974,7 @@ private fun NotebookEntryCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    SyncStatusBadge(status = entry.syncStatus, isDraft = entry.isDraft)
+                    SyncStatusBadge(status = entry.syncStatus, isDraft = entry.isDraft, detail = entry.deliveryLabel)
                     if (entry.audioUri.isNotBlank()) {
                         Surface(
                             shape = CircleShape,
@@ -1097,17 +1097,18 @@ private fun NotebookEntryCard(
 fun SyncStatusBadge(
     status: NoteSyncStatus,
     isDraft: Boolean = false,
+    detail: String = status.label,
 ) {
     val colors = BotanicalTheme.colors
     val (bg, tint, icon, label) = when {
         status == NoteSyncStatus.SYNCED ->
-            Quad(colors.accentSoft, colors.accentPrimary, Icons.Rounded.CloudDone, status.label)
+            Quad(colors.accentSoft, colors.accentPrimary, Icons.Rounded.CloudDone, detail)
         status == NoteSyncStatus.PENDING_SYNC ->
-            Quad(colors.warmLampSoft, colors.warmLamp, Icons.Rounded.CloudQueue, status.label)
+            Quad(colors.warmLampSoft, colors.warmLamp, Icons.Rounded.CloudQueue, detail)
         isDraft ->
             Quad(colors.surfaceElevated, colors.textSecondary, Icons.Rounded.Smartphone, "本机草稿")
         else ->
-            Quad(colors.surfaceElevated, colors.textSecondary, Icons.Rounded.Smartphone, status.label)
+            Quad(colors.surfaceElevated, colors.textSecondary, Icons.Rounded.Smartphone, detail)
     }
     Surface(
         shape = CircleShape,

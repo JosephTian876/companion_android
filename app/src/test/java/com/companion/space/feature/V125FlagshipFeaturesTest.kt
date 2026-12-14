@@ -135,8 +135,20 @@ class V125FlagshipFeaturesTest {
                 return if (shouldFailMoment) {
                     GatewayResult.Error("离线不可达")
                 } else {
-                    GatewayResult.Success(MomentUploadResult(momentId = "mom_v125_1", kind = request.kind))
+                    GatewayResult.Success(MomentUploadResult(momentId = "mom_v125_1", kind = request.kind, deliveredToChat = true))
                 }
+            }
+            override suspend fun sendDiary(entry: DiaryEntry, request: MomentUploadRequest): GatewayResult<MomentUploadResult> {
+                val result = sendMoment(request)
+                if (result is GatewayResult.Error) journalRepo.markPendingSync(entry.id)
+                return result
+            }
+            override suspend fun retryDiary(id: Long): GatewayResult<MomentUploadResult> {
+                val result = sendMoment(sentRequests.first())
+                if (result is GatewayResult.Success && result.data.confirmedChat) {
+                    journalRepo.markSynced(id, result.data.momentId)
+                }
+                return result
             }
         }
         val editorVm = NoteEditorViewModel(
@@ -212,6 +224,10 @@ class V125FlagshipFeaturesTest {
         assertEquals("mom_v125_1", journalRepo.getById(savedId)?.syncMomentId)
         assertEquals(2, sentRequests.size)
         assertTrue(sentRequests.last().caption.contains("#散步"))
+        assertTrue(sentRequests.all { it.location == null })
+        editorVm.flushDraftNow()
+        advanceUntilIdle()
+        assertEquals(NoteSyncStatus.SYNCED, journalRepo.getById(savedId)?.syncStatus)
 
         // Navigation route hides FloatingNavIsland
         assertFalse(AppDestination.isMainTabRoute(AppDestination.NOTEBOOK))

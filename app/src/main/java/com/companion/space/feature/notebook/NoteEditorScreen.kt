@@ -1,6 +1,7 @@
 package com.companion.space.feature.notebook
 
 import android.Manifest
+import com.companion.space.core.model.NoteSyncStatus
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -293,7 +295,7 @@ fun NoteEditorScreen(
                     contentColor = colors.accentOnPrimary,
                 ),
                 contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
-                modifier = Modifier.height(36.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 if (state.isSharing) {
                     CircularProgressIndicator(
@@ -309,7 +311,7 @@ fun NoteEditorScreen(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "分享给伙伴",
+                        text = if (state.syncStatus == NoteSyncStatus.PENDING_SYNC) "核对送达" else "分享给伙伴",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                         softWrap = false,
@@ -318,6 +320,11 @@ fun NoteEditorScreen(
             }
         }
 
+        if (state.syncStatus == NoteSyncStatus.PENDING_SYNC) {
+            TextButton(onClick = viewModel::stopRetrying, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text("停止重试，保留本机手记")
+            }
+        }
         state.feedbackMessage?.let { msg ->
             Surface(
                 modifier = Modifier
@@ -398,6 +405,25 @@ fun NoteEditorScreen(
                         icon = Icons.Rounded.Tag,
                         label = tag,
                         onRemove = { viewModel.removeTag(tag) },
+                    )
+                }
+            }
+
+            if (state.locationLabel.isNotBlank() && state.preview != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "本次分享附带当前位置 · " + state.preview?.label.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    com.companion.space.ui.components.CompanionSwitch(
+                        checked = state.shareLocation,
+                        onCheckedChange = viewModel::selectLocation,
                     )
                 }
             }

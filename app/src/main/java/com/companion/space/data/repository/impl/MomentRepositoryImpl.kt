@@ -67,8 +67,8 @@ class MomentRepositoryImpl @Inject constructor(
             val allowed = current.effectiveLocationShareMode != LocationShareMode.OFF &&
                 !current.isLocationStealthActive() && request.locationGrantId == current.locationGrantId
             effective = effective.copy(
-                location = effective.location?.takeIf { allowed },
-                weatherHint = if (allowed) effective.weatherHint else "",
+                location = effective.location?.takeIf { allowed && it.isRecent() },
+                weatherHint = if (allowed && effective.location?.isRecent() == true) effective.weatherHint else "",
                 pinToMap = effective.pinToMap && mapFeatureGate.currentEffectiveMapEnabled(url),
             )
             if (authRepository.authState.value.pairingId != request.pairingId) {

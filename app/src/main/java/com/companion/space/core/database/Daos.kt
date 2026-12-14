@@ -154,7 +154,7 @@ interface DiaryEntryDao {
 
     @Query(
         "UPDATE diary_entries SET delivery = 'paused', sync_moment_id = '', share_id = '', " +
-            "share_payload = '', share_pairing = '' WHERE id = :id AND share_id = :key AND delivery = 'queued'"
+            "share_payload = '', share_pairing = '' WHERE id = :id AND share_id = :key AND delivery IN ('queued', 'checking')"
     )
     suspend fun cancelShare(id: Long, key: String): Int
 
