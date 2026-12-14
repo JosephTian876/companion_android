@@ -364,7 +364,7 @@ class V125RobolectricMigrationAndBridgeTest {
         assertEquals(AppIconPreset.BLOSSOM.smallNotificationIconRes, built.smallIcon.resId)
         assertNotNull("Large icon must be attached to live update notification", built.getLargeIcon())
 
-        // AppIconViewModel.selectPreset immediately dispatches liveUpdatesController.refreshActiveNotifications()
+        // AppIconViewModel.selectPreset dispatches liveUpdatesController.refreshActiveNotifications()
         var refreshCount = 0
         val recordingLiveUpdates = object : LiveUpdatesController {
             override fun ensureChannels() = Unit
@@ -412,7 +412,7 @@ class V125RobolectricMigrationAndBridgeTest {
             liveUpdatesController = recordingLiveUpdates,
         )
 
-        vm.selectPreset(AppIconPreset.STARLIGHT)
+        runBlocking { vm.selectPreset(AppIconPreset.STARLIGHT)?.join() }
         assertEquals(1, refreshCount)
         assertEquals(AppIconPreset.STARLIGHT, iconManager.getCurrentPreset())
 

@@ -2,6 +2,7 @@ package com.companion.space.core
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
@@ -17,11 +18,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
 
@@ -197,6 +200,7 @@ class AppIconManagerTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun pinCustomDesktopIcon_returnsUnsupportedGracefully_andRequestsWithDefaultLabelWhenSupported() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val aliasBridge = object : LauncherAliasBridge {
@@ -218,6 +222,9 @@ class AppIconManagerTest {
                 override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean = false
             },
         )
+        val original = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val originalFile = File(checkNotNull(unsupportedManager.saveCustomBrandIcon(original)))
+        val originalBytes = originalFile.readBytes()
         val unsupported = unsupportedManager.pinCustomDesktopIcon("我的伙伴", sample)
         assertTrue(unsupported is PinIconResult.Unsupported)
         assertTrue((unsupported as PinIconResult.Unsupported).message.contains("桌面快捷方式"))
@@ -242,14 +249,35 @@ class AppIconManagerTest {
         assertTrue(requested is PinIconResult.Requested)
         assertEquals(AppIconManager.DEFAULT_APP_LABEL, pinnedLabel)
         assertEquals(256, pinnedSize)
-        assertNotNull(supportedManager.getCustomBrandIconFile())
-        assertFalse(supportedManager.getCustomBrandIconFile()!!.length() == 0L)
+        assertNull((requested as PinIconResult.Requested).savedPath)
+        assertEquals(originalFile, supportedManager.getCustomBrandIconFile())
+        assertTrue(originalBytes.contentEquals(originalFile.readBytes()))
+        assertEquals(Color.RED, supportedManager.loadActiveNotificationBitmap().getPixel(64, 64))
+
+        val rejected = AppIconManager(context, OkHttpClient(), aliasBridge, object : PinnedShortcutBridge {
+            override fun isPinSupported() = true
+            override fun requestPin(label: String, adaptiveBitmap: Bitmap) = false
+        })
+        assertTrue(rejected.pinCompanionAvatarDesktopIcon("测试", sample) is PinIconResult.Failed)
+        assertTrue(originalBytes.contentEquals(originalFile.readBytes()))
+        val unavailable = object : ContextWrapper(context) {
+            override fun getFilesDir() = originalFile
+        }
+        val failed = AppIconManager(unavailable, OkHttpClient())
+        assertNull(failed.saveCustomBrandIcon(sample))
+        assertEquals(originalFile, rejected.getCustomBrandIconFile())
+        assertTrue(originalBytes.contentEquals(originalFile.readBytes()))
+        assertEquals(Color.RED, rejected.loadActiveNotificationBitmap().getPixel(64, 64))
+        original.recycle()
 
         sample.recycle()
     }
 
     @Test
     fun pinCompanionAvatarDesktopIcon_labelsWithCompanionNameOrFallback_andFormatsButtonCopy() {
+        val family = "家人".repeat(8) + "e\u0301" + "👨‍👩‍👧"
+        assertEquals(family, AppIconManager.limitLabel(family + "尾"))
+        assertEquals(family, AppIconManager.shortcutLabel(" " + family + "尾 "))
         assertEquals("林晚", AppIconManager.resolveCompanionShortcutLabel("  林晚  "))
         assertEquals(AppIconManager.DEFAULT_APP_LABEL, AppIconManager.resolveCompanionShortcutLabel(""))
         assertEquals(AppIconManager.DEFAULT_APP_LABEL, AppIconManager.resolveCompanionShortcutLabel("伙伴"))
@@ -337,6 +365,7 @@ class AppIconManagerTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun notificationIconResAndBitmap_syncAcrossPresetsAndCustomPinnedAvatar() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val enabledMap = mutableMapOf<ComponentName, Boolean>()
@@ -369,26 +398,43 @@ class AppIconManagerTest {
         assertEquals(com.companion.space.R.drawable.ic_notif_music_note, manager.activeSmallNotificationIconRes())
         val presetBmp = manager.loadActiveNotificationBitmap(128)
         assertNotNull(presetBmp)
-        assertEquals(128, presetBmp!!.width)
+        assertEquals(128, presetBmp.width)
         presetBmp.recycle()
 
-        // Pinning custom companion avatar updates loadActiveNotificationBitmap to the custom icon
+        // A shortcut request does not grant permission to change the notification artwork.
         val customAvatar = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.rgb(210, 90, 120))
         }
         val pinRes = manager.pinCompanionAvatarDesktopIcon("林晚", customAvatar)
         assertTrue(pinRes is PinIconResult.Requested)
+        assertFalse(manager.usingCustomNotification())
+        val first = File(checkNotNull(manager.saveCustomBrandIcon(customAvatar)))
+        assertTrue(manager.usingCustomNotification())
+        val before = manager.loadActiveNotificationBitmap(128)
+        assertEquals(Color.rgb(210, 90, 120), before.getPixel(64, 64))
+        before.recycle()
+        assertEquals(Color.rgb(210, 90, 120), manager.loadActiveNotificationBitmap().getPixel(64, 64))
+        val second = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+        val path = manager.saveCustomBrandIcon(second)
+        assertNotNull(path)
+        assertNotEquals(first.absolutePath, path)
+        assertFalse(first.exists())
+        second.recycle()
         val customNotifBmp = manager.loadActiveNotificationBitmap(128)
+        assertEquals(Color.GREEN, customNotifBmp.getPixel(64, 64))
         assertNotNull(customNotifBmp)
-        assertEquals(128, customNotifBmp!!.width)
+        assertEquals(128, customNotifBmp.width)
         customNotifBmp.recycle()
         customAvatar.recycle()
 
         // Switching back to a built-in preset switches notification bitmap cleanly back to that preset
+        manager.switchPreset(manager.getCurrentPreset())
+        assertFalse(manager.usingCustomNotification())
+        assertNotEquals(Color.GREEN, manager.loadActiveNotificationBitmap().getPixel(64, 64))
         manager.switchPreset(AppIconPreset.WARM_PAPER)
         val warmPaperBmp = manager.loadActiveNotificationBitmap(128)
         assertNotNull(warmPaperBmp)
-        assertEquals(128, warmPaperBmp!!.width)
+        assertEquals(128, warmPaperBmp.width)
         warmPaperBmp.recycle()
     }
 }

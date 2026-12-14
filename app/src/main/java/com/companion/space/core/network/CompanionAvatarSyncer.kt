@@ -221,7 +221,7 @@ class CompanionAvatarSyncer @Inject constructor(
     }
 
     companion object {
-        private const val MAX_BYTES = 5 * 1024 * 1024
+        private const val MAX_BYTES = com.companion.space.core.media.AppearanceImage.MAX_AVATAR_BYTES
         const val SYNCED_AVATAR_FILENAME = "synced_companion_avatar.png"
 
         /**
@@ -252,14 +252,14 @@ class CompanionAvatarSyncer @Inject constructor(
          */
         fun decodeDataUrlBytes(dataUrl: String): ByteArray? {
             val trimmed = dataUrl.trim()
-            if (!trimmed.startsWith("data:image", ignoreCase = true)) return null
+            if (trimmed.length > MAX_BYTES * 2 || !trimmed.startsWith("data:image", ignoreCase = true)) return null
             val commaIdx = trimmed.indexOf(',')
             if (commaIdx <= 0 || commaIdx >= trimmed.lastIndex) return null
             val payload = trimmed.substring(commaIdx + 1).replace("\\s+".toRegex(), "")
-            if (payload.isEmpty()) return null
+            if (payload.isEmpty() || payload.length > (MAX_BYTES + 2) / 3 * 4) return null
             return runCatching { Base64.getDecoder().decode(payload) }
                 .getOrNull()
-                ?.takeIf { it.isNotEmpty() }
+                ?.takeIf { it.size in 1..MAX_BYTES }
         }
 
         fun extractPersonaAvatarField(json: Json, body: String): String? {

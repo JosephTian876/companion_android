@@ -397,7 +397,7 @@ internal fun SettingsAppearanceSectionCard(
 
         Surface(
             onClick = { onPinCompanionAvatar(state.displayRoleName, effectiveAvatarUrl) },
-            enabled = !iconState.isPinningCompanionAvatar,
+            enabled = iconState.isPinSupported && hasCompanionAvatar && !iconState.isPinningCompanionAvatar,
             modifier = Modifier
                 .fillMaxWidth()
                 .settingAnchor(SettingAnchorKey.APP_ICON_PIN_AVATAR, focusCoordinator, cornerRadius = BotanicalRadius.Panel),
@@ -430,19 +430,17 @@ internal fun SettingsAppearanceSectionCard(
                         text = AppIconManager.formatCompanionAvatarShortcutButtonLabel(state.displayRoleName),
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (hasCompanionAvatar) {
+                        text = if (!iconState.isPinSupported) {
+                            "当前桌面暂不支持添加快捷方式"
+                        } else if (hasCompanionAvatar) {
                             "自动裁切当前同步头像并润色边框，一键添加到手机桌面"
                         } else {
-                            "配对并同步伙伴头像后即可一键启用，点击查看提示"
+                            "配对并同步伙伴头像后即可使用"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Box(
@@ -461,7 +459,7 @@ internal fun SettingsAppearanceSectionCard(
                     } else {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
-                            contentDescription = "用伙伴头像设为桌面图标",
+                            contentDescription = null,
                             tint = colors.accentOnPrimary,
                             modifier = Modifier.size(18.dp),
                         )
