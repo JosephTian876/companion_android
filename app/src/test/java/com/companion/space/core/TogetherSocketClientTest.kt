@@ -168,6 +168,11 @@ class TogetherSocketClientTest {
             )
         ).jsonObject
         assertEquals("user_text", userTextObj["type"]?.jsonPrimitive?.content)
+        assertFalse(userTextObj.containsKey("text_only"))
+        val reading = json.parseToJsonElement(client.buildUserTextPayload(
+            text = "合成提问", source = "reader_input",
+        )).jsonObject
+        assertTrue(reading.getValue("text_only").jsonPrimitive.boolean)
         assertEquals("这段旋律真好听", userTextObj["text"]?.jsonPrimitive?.content)
         assertEquals("窗外飘起细雪", userTextObj["selected_text"]?.jsonPrimitive?.content)
         assertFalse(userTextObj["state"]!!.jsonObject["paused"]!!.jsonPrimitive.boolean)
@@ -276,6 +281,12 @@ class TogetherSocketClientTest {
         )
 
         // 3. bot_text & bot_delta
+        val fallback = async(start = CoroutineStart.UNDISPATCHED) { client.frames.take(2).toList() }
+        client.decodeTextFrameOnIo("""{"type":"audio","data":"!","display_text":"保留完整字幕"}""")
+        val fallbackFrames = withTimeout(2_000L) { fallback.await() }
+        assertEquals(TogetherSocketFrame.Transcript("保留完整字幕", fromCompanion = true), fallbackFrames.first())
+        assertTrue(fallbackFrames.none { it is TogetherSocketFrame.AudioChunk })
+
         val botTextDeferred = async(start = CoroutineStart.UNDISPATCHED) { client.frames.take(2).toList() }
         client.decodeTextFrameOnIo("""{"type":"bot_text","text":"我在听呢","source":"call"}""")
         val botTextFrames = withTimeout(2_000L) { botTextDeferred.await() }

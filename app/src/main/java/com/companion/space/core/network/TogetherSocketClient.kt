@@ -36,6 +36,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import okio.utf8Size
 import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URLEncoder
@@ -772,8 +773,11 @@ class TogetherSocketClient @Inject constructor(
                     ?: dataObj.stringField("audio_base64")
                     ?: dataObj.stringField("audio")
                     ?: dataObj.stringField("data_base64")
-                    ?: return
-                val decoded = runCatching { Base64.getDecoder().decode(b64) }.getOrNull() ?: return
+                val captionsOnly = currentMember?.mode == "novel" ||
+                    (dataObj["replayed"] ?: root["replayed"])?.jsonPrimitive?.booleanOrNull == true
+                val decoded = if (!captionsOnly && !b64.isNullOrBlank() && rawText.utf8Size() < PROXY_FRAME_BYTES) {
+                    runCatching { Base64.getDecoder().decode(b64) }.getOrNull()
+                } else null
                 val mime = root.stringField("mime")
                     ?: dataObj.stringField("mime")
                     ?: dataObj.stringField("mime_type")
@@ -790,7 +794,7 @@ class TogetherSocketClient @Inject constructor(
                 val cleanDisplay = TogetherTextSanitizer.cleanForDisplay(rawDisplay).takeIf { it.isNotBlank() }
                 val afterAction = root.stringField("after_playback_action")
                     ?: dataObj.stringField("after_playback_action")
-                _frames.emit(
+                if (decoded != null && decoded.isNotEmpty()) _frames.emit(
                     TogetherSocketFrame.AudioChunk(
                         bytes = decoded,
                         mimeType = mime,
@@ -1109,6 +1113,7 @@ class TogetherSocketClient @Inject constructor(
             put("text", text)
             if (!source.isNullOrBlank()) {
                 put("source", source)
+                if (source == "reader_input") put("text_only", true)
             }
             put("client_local_time", localTime)
             put("client_timezone", timezone)
@@ -1205,6 +1210,7 @@ class TogetherSocketClient @Inject constructor(
 
     companion object {
         const val HEADER_NATIVE_CLIENT = "X-Together-Native-Client"
+        private const val PROXY_FRAME_BYTES = 16L * 1024 * 1024
         const val CLIENT_HEADER_CALL = "android-v1"
         const val CLIENT_HEADER_WATCH = "android-watch-v1"
 
