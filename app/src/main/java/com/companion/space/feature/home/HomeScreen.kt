@@ -1,5 +1,9 @@
 package com.companion.space.feature.home
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.ui.platform.LocalDensity
 import com.companion.space.ui.components.LocationAction
 import com.companion.space.ui.components.rememberLocationRequest
 import com.companion.space.core.model.LocationShareMode
@@ -123,7 +127,7 @@ import java.util.Locale
 
 internal const val HERO_AVATAR_SHARED_KEY = "companion_hero_avatar"
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     onOpenMomentSnap: () -> Unit,
@@ -391,31 +395,37 @@ fun HomeScreen(
                 }
 
                 item(key = "live_status_row") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        NowPlayingStatusCard(
-                            enabled = state.settings.nowPlayingEnabled,
-                            hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
-                            nowPlaying = state.nowPlaying,
-                            onClick = {
-                                if (state.settings.nowPlayingEnabled && !state.permissions.hasNotificationListenerPermission) {
-                                    runCatching {
-                                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                    }.onFailure { onOpenSettingsTab() }
-                                } else {
-                                    onOpenSettingsTab()
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        HealthSummaryStatusCard(
-                            enabled = state.settings.healthConnectEnabled,
-                            summary = state.healthSummary,
-                            onClick = { showHealthQuickSheet = true },
-                            modifier = Modifier.weight(1f),
-                        )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stack = maxWidth.value / LocalDensity.current.fontScale < 320f
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            maxItemsInEachRow = if (stack) 1 else 2,
+                        ) {
+                            val cell = if (stack) Modifier.fillMaxWidth() else Modifier.weight(1f)
+                            NowPlayingStatusCard(
+                                enabled = state.settings.nowPlayingEnabled,
+                                hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
+                                nowPlaying = state.nowPlaying,
+                                onClick = {
+                                    if (state.settings.nowPlayingEnabled && !state.permissions.hasNotificationListenerPermission) {
+                                        runCatching {
+                                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                        }.onFailure { onOpenSettingsTab() }
+                                    } else {
+                                        onOpenSettingsTab()
+                                    }
+                                },
+                                modifier = cell,
+                            )
+                            HealthSummaryStatusCard(
+                                enabled = state.settings.healthConnectEnabled,
+                                summary = state.healthSummary,
+                                onClick = { showHealthQuickSheet = true },
+                                modifier = cell,
+                            )
+                        }
                     }
                 }
 
@@ -854,6 +864,7 @@ private fun LivingCharacterHeroCard(
                         companionCity = presence.localCity,
                         distanceKm = presence.distanceKm,
                         isPaired = isPaired,
+                        isOnline = isOnline,
                         onClick = onDistanceClick,
                     )
                 }

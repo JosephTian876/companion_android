@@ -1,5 +1,18 @@
 package com.companion.space.feature.home
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -352,6 +365,7 @@ internal fun MomentSnapCtaCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LocationStatusCard(
     roleName: String,
@@ -367,14 +381,14 @@ internal fun LocationStatusCard(
     onClick: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
-    val stealth = settings.isLocationStealthActive()
     val precision = snapshot?.addressPrecision ?: "district"
     var liveNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val stealth = settings.isLocationStealthActive(liveNowMs)
 
     // Isolated 15s relative-time ticker strictly scoped to LocationStatusCard (zero HomeScreen recomposition!)
     LaunchedEffect(snapshot?.capturedAt, telemetry.lastSyncedAtMs, isSharingActive) {
         liveNowMs = System.currentTimeMillis()
-        if (!isSharingActive && snapshot == null) return@LaunchedEffect
+        if (!isSharingActive && snapshot == null && !stealth) return@LaunchedEffect
         while (true) {
             delay(15_000L)
             liveNowMs = System.currentTimeMillis()
@@ -383,16 +397,16 @@ internal fun LocationStatusCard(
 
     val preview = when {
         stealth -> "隐身模式中（暂停位置更新）"
-        isSharingActive && !hasLocationPermission && snapshot == null -> "需要定位权限 · 点此前往开启"
-        snapshot != null && snapshot.resolvedPreview.isNotBlank() -> snapshot.resolvedPreview
+        isSharingActive && !hasLocationPermission -> "未授予定位权限，可在位置隐私中管理"
+        isSharingActive && snapshot != null && snapshot.resolvedPreview.isNotBlank() -> "分享给$roleName · ${snapshot.resolvedPreview}"
         isSharingActive -> "位置共享已开启，正在获取定位…"
-        else -> "位置共享默认关闭，随时可一键上报或开启共享"
+        else -> "位置共享已关闭，可单次上报位置。"
     }
 
     GlassCard(onClick = onClick) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
@@ -419,11 +433,9 @@ internal fun LocationStatusCard(
         }
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "发给${roleName}的描述：$preview",
+            text = preview,
             style = MaterialTheme.typography.bodyMedium,
             color = colors.textPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(8.dp))
         LiveGpsStatusChip(
@@ -433,9 +445,9 @@ internal fun LocationStatusCard(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(modifier = Modifier.height(10.dp))
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             QuickLocationUploadButton(
@@ -487,8 +499,6 @@ internal fun HealthSummaryStatusCard(
                 text = "健康作息",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -496,16 +506,12 @@ internal fun HealthSummaryStatusCard(
             text = HealthCardCopy.formatPrimaryLine(enabled, summary),
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
             color = if (enabled) colors.textPrimary else colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = HealthCardCopy.formatSecondaryLine(enabled, summary),
             style = MaterialTheme.typography.bodySmall,
             color = if (enabled) colors.textSecondary else colors.textTertiary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -531,74 +537,75 @@ fun AvatarZoomOverlay(
         onBack = onDismiss,
     )
 
-    Box(
+    val closeButton = remember { FocusRequester() }
+    LaunchedEffect(Unit) { closeButton.requestFocus() }
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = if (colors.isDark) 0.68f else 0.45f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            )
-            .padding(horizontal = 28.dp),
+            .safeDrawingPadding()
+            .padding(horizontal = 22.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
+        val avatarSize = minOf(220.dp, maxHeight * 0.52f, maxWidth - 40.dp).coerceAtLeast(64.dp)
+        Box(Modifier.matchParentSize().pointerInput(onDismiss) {
+            detectTapGestures { onDismiss() }
+        })
         GlassCard(
             containerColor = colors.frostedCardStrong,
             cornerRadius = BotanicalRadius.Stage,
             modifier = Modifier
+                .widthIn(max = 420.dp)
                 .fillMaxWidth()
                 .predictiveBackGraphics(backTransform)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
+                .semantics { paneTitle = "头像预览" }
+                .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                val avatarModifier = if (sharedTransitionScope != null) {
-                    with(sharedTransitionScope) {
-                        Modifier
-                            .size(220.dp)
-                            .sharedBounds(
-                                sharedContentState = rememberSharedContentState(HERO_AVATAR_SHARED_KEY),
-                                animatedVisibilityScope = animatedVisibilityScope,
-                            )
-                    }
-                } else {
-                    Modifier.size(220.dp)
-                }
-                CompanionAvatar(
-                    avatarUrl = avatarUrl,
-                    roleName = roleName,
-                    isPaired = isPaired,
-                    shape = MaterialTheme.shapes.large,
-                    fallbackIconSize = 56.dp,
-                    initialStyle = MaterialTheme.typography.displaySmall,
-                    modifier = avatarModifier,
-                )
-                Text(
-                    text = "$roleName · ${moodEmoji.ifBlank { "🌿" }} ${moodLabel.ifBlank { "安静陪伴中" }}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                )
-                if (quote.isNotBlank()) {
-                    Text(
-                        text = quote,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                    )
-                }
+            Column(modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = onDismiss,
                     shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.align(Alignment.End).focusRequester(closeButton),
+                ) { Text("收起") }
+                Column(
+                    modifier = Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("收起", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                    val avatarModifier = if (sharedTransitionScope != null) {
+                            with(sharedTransitionScope) {
+                                Modifier
+                                    .size(avatarSize)
+                                    .sharedBounds(
+                                        sharedContentState = rememberSharedContentState(HERO_AVATAR_SHARED_KEY),
+                                        animatedVisibilityScope = animatedVisibilityScope,
+                                    )
+                            }
+                        } else {
+                            Modifier.size(avatarSize)
+                        }
+                        CompanionAvatar(
+                            avatarUrl = avatarUrl,
+                            roleName = roleName,
+                            isPaired = isPaired,
+                            shape = MaterialTheme.shapes.large,
+                            fallbackIconSize = 56.dp,
+                            initialStyle = MaterialTheme.typography.displaySmall,
+                            modifier = avatarModifier,
+                        )
+                        Text(
+                            text = "$roleName · ${moodEmoji.ifBlank { "🌿" }} ${moodLabel.ifBlank { "安静陪伴中" }}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                        )
+                        if (quote.isNotBlank()) {
+                            Text(
+                                text = quote,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
             }
         }
     }

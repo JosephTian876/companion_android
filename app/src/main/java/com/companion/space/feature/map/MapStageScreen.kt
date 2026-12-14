@@ -214,7 +214,6 @@ fun MapStageScreen(
                 validateUrlOnIo = viewModel::validateRoomUrlOnIo,
                 primeCookiesOnIo = viewModel::primeMapSessionCookies,
             )
-            viewModel.showActionFeedback("正在重新加载 3D 地图…")
         } else {
             viewModel.retryLiveWebMap()
         }

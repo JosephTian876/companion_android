@@ -72,7 +72,7 @@ internal fun SettingsPrivacyAboutSectionCard(
         icon = Icons.Rounded.Security,
         iconTint = colors.accentPrimary,
         title = SettingsHubCategory.PRIVACY_ABOUT.title,
-        summary = "隐私透明说明 · 后台常驻引导 · 版本 v${BuildConfig.VERSION_NAME}",
+        summary = "隐私说明、后台运行与更新",
         badgeText = "v${BuildConfig.VERSION_NAME}",
         expanded = expanded,
         onToggle = onToggleExpanded,

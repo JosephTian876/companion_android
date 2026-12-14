@@ -39,6 +39,7 @@ fun DistancePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isPaired: Boolean = true,
+    isOnline: Boolean = isPaired,
 ) {
     val colors = BotanicalTheme.colors
     val shape = CircleShape
@@ -80,7 +81,7 @@ fun DistancePill(
             modifier = Modifier.size(14.dp),
             contentAlignment = Alignment.Center,
         ) {
-            if (isPaired) {
+            if (isPaired && isOnline) {
                 BreathingDotHalo(
                     color = colors.accentPrimary,
                     size = 10.dp,
@@ -96,7 +97,7 @@ fun DistancePill(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (isPaired) colors.accentPrimary else colors.textTertiary),
+                    .background(if (isPaired && isOnline) colors.accentPrimary else colors.textTertiary),
             )
         }
 
@@ -104,9 +105,6 @@ fun DistancePill(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
             color = colors.textPrimary,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
 

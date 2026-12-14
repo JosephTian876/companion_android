@@ -110,7 +110,7 @@ fun SettingsSearchPillBar(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onHaptic: ((HapticEmotion) -> Unit)? = null,
-    placeholder: String = "搜设置、省电、换头像、生活卡片或小游戏…",
+    placeholder: String = "搜设置或功能",
 ) {
     val colors = BotanicalTheme.colors
     val frostedDepth = BotanicalTheme.frostedDepth
@@ -329,7 +329,7 @@ fun SettingsSearchOverlay(
                             ) {
                                 if (state.query.isEmpty()) {
                                     Text(
-                                        text = "搜设置、拼音首字母、小游戏或手记…",
+                                        text = "搜设置或手记",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.textTertiary,
                                         maxLines = 1,

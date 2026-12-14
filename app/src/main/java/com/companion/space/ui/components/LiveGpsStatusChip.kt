@@ -1,5 +1,6 @@
 package com.companion.space.ui.components
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -184,8 +185,6 @@ private fun LiveGpsTokenBadge(
                 fontWeight = if (token.highlighted) FontWeight.SemiBold else FontWeight.Medium,
             ),
             color = textColor,
-            maxLines = 1,
-            softWrap = false,
         )
     }
 }
@@ -227,6 +226,7 @@ fun QuickLocationUploadButton(
             .background(bgColor)
             .border(BorderStroke(1.dp, borderColor), shape)
             .clickable(enabled = enabled && !isUploading, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -255,8 +255,6 @@ fun QuickLocationUploadButton(
             text = if (isUploading) uploadingLabel else label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = contentColor,
-            maxLines = 1,
-            softWrap = false,
         )
     }
 }

@@ -1,5 +1,6 @@
 package com.companion.space.ui.components
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -197,6 +198,7 @@ fun FloatingNavIsland(
     val islandShape = BotanicalRadius.NavIslandOuterShape
     val outerHorizontalPadding = if (activeTabs.size <= 4) 14.dp else 12.dp
     val innerHorizontalPadding = 5.dp
+    val islandHeight = if (LocalDensity.current.fontScale > 1.45f) 76.dp else 64.dp
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     // Read animated index exclusively inside graphicsLayer { ... } for zero layout invalidations.
@@ -228,7 +230,7 @@ fun FloatingNavIsland(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 480.dp)
-                .height(64.dp)
+                .height(islandHeight)
                 .botanicalFrostedGlassBackdrop(
                     cornerRadius = islandCornerRadius,
                     frostedDepth = frostedDepth,
