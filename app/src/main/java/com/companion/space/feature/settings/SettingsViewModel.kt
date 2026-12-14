@@ -797,6 +797,18 @@ class SettingsViewModel private constructor(
         }
     }
 
+    fun setDeviceStatusSharing(enabled: Boolean) {
+        viewModelScope.launch { privacySettingsRepository.update { it.copy(deviceStatusSharingEnabled = enabled) } }
+    }
+
+    fun setExternalAddressLookup(enabled: Boolean) {
+        viewModelScope.launch { privacySettingsRepository.update { it.copy(externalAddressLookup = enabled) } }
+    }
+
+    fun setExternalMapTiles(enabled: Boolean) {
+        viewModelScope.launch { privacySettingsRepository.update { it.copy(externalMapTiles = enabled) } }
+    }
+
     fun setScreenHeartbeatEnabled(enabled: Boolean) {
         viewModelScope.launch {
             privacySettingsRepository.update { it.copy(screenHeartbeatEnabled = enabled) }

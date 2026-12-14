@@ -178,7 +178,7 @@ object LocationHudFormatter {
         telemetry: LocationLiveTelemetry,
         snapshot: LocationSnapshot?,
     ): Long {
-        val snapMs = snapshot?.takeIf { it.available }?.effectiveSyncedAtMs ?: 0L
+        val snapMs = snapshot?.takeIf { it.available }?.let { (it.capturedAt * 1000).toLong() } ?: 0L
         return maxOf(telemetry.lastSyncedAtMs, snapMs)
     }
 }

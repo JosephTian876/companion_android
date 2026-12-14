@@ -91,6 +91,9 @@ internal fun SettingsLifeHealthSectionCard(
     onSetForegroundActivityEnabled: (Boolean) -> Unit,
     onSetActivityPrivacyMode: (Boolean) -> Unit,
     onSetScreenHeartbeatEnabled: (Boolean) -> Unit,
+    onSetDeviceStatus: (Boolean) -> Unit,
+    onSetExternalAddress: (Boolean) -> Unit,
+    onSetExternalTiles: (Boolean) -> Unit,
     onToggleLocationSharing: (Boolean) -> Unit,
     onSelectLocationMode: (LocationShareMode) -> Unit,
     onRequestLocationPermission: () -> Unit,
@@ -456,11 +459,18 @@ internal fun SettingsLifeHealthSectionCard(
 
         // 3g. Online Status Sync
         PrivacyToggleRow(
-            title = "在线状态同步",
+            title = "打开应用时通知伙伴",
             subtitle = "打开 App 时让 ${state.displayRoleName} 知道你来了，绝不录屏或截屏",
             checked = state.settings.screenHeartbeatEnabled,
             onCheckedChange = onSetScreenHeartbeatEnabled,
             modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_SCREEN_HEARTBEAT, focusCoordinator),
+        )
+        PrivacyToggleRow(
+            title = "共享设备状态",
+            subtitle = "向小屋同步电量、充电和亮屏状态",
+            checked = state.settings.deviceStatusSharingEnabled,
+            onCheckedChange = onSetDeviceStatus,
+            modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_DEVICE_STATUS, focusCoordinator),
         )
 
         HorizontalDivider(
@@ -493,6 +503,22 @@ internal fun SettingsLifeHealthSectionCard(
                 ),
                 selectedValue = state.settings.effectiveLocationShareMode,
                 onSelect = onSelectLocationMode,
+            )
+        }
+        PrivacyToggleRow(
+            title = "允许外部地名查询",
+            subtitle = "小屋没有返回地名时，向系统地理服务或 OpenStreetMap Nominatim 发送这次共享的坐标",
+            checked = state.settings.externalAddressLookup,
+            onCheckedChange = onSetExternalAddress,
+            modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_EXTERNAL_ADDRESS, focusCoordinator),
+        )
+        if (state.effectiveMapEnabled) {
+            PrivacyToggleRow(
+                title = "允许外部底图",
+                subtitle = "小屋底图不可用时，可向 Esri 或 OpenStreetMap 请求当前可见区域。对方能看到浏览范围和网络地址",
+                checked = state.settings.externalMapTiles,
+                onCheckedChange = onSetExternalTiles,
+                modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_EXTERNAL_TILES, focusCoordinator),
             )
         }
         if (state.settings.locationSharingEnabled) {

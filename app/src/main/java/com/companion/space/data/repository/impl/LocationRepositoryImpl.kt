@@ -37,6 +37,10 @@ import com.companion.space.core.model.LocationUploadRequest
 import com.companion.space.core.model.SavedPlace
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.companion.space.data.repository.BackgroundLocationResult
 import com.companion.space.data.repository.LocationRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -164,6 +168,8 @@ class LocationRepositoryImpl private constructor(
     private val dayBoundaryStartMs = MutableStateFlow(startOfTodayEpochMs())
 
     private val _latestSnapshot = MutableStateFlow<LocationSnapshot?>(null)
+    private val commitFix = Mutex()
+    private var labelJob: Job? = null
     override val latestSnapshot: StateFlow<LocationSnapshot?> = _latestSnapshot.asStateFlow()
 
     private val _isSharingActive = MutableStateFlow(false)
@@ -184,7 +190,7 @@ class LocationRepositoryImpl private constructor(
         _latestSnapshot,
         combine(_lastSuccessfulUploadAtMs, _isUploadingNow) { syncedAt, uploading -> syncedAt to uploading },
     ) { gnss, vpnUp, online, snap, (syncedAt, uploading) ->
-        val snapSyncedAt = snap?.takeIf { it.available }?.effectiveSyncedAtMs ?: 0L
+        val snapSyncedAt = snap?.takeIf { it.available }?.let { (it.capturedAt * 1000).toLong() } ?: 0L
         val fallbackSyncedAt = maxOf(syncedAt, snapSyncedAt)
         LocationLiveTelemetry(
             accuracyMeters = snap?.accuracyM?.toFloat()?.takeIf { it > 0f },
@@ -316,6 +322,8 @@ class LocationRepositoryImpl private constructor(
     }
 
     private suspend fun clearLocalLocation() {
+        labelJob?.cancel()
+        reverseGeocoder.clearCache()
         _latestSnapshot.value = null
         _lastSuccessfulUploadAtMs.value = 0L
         uploadCoalescer.invalidateCache()
@@ -706,35 +714,18 @@ class LocationRepositoryImpl private constructor(
             dualFreqL5 = if (effectiveDualFreqL5) true else null,
         )
 
-        val uploadResult = if (forceUpload) {
-            executeLocationUpload(
-                original = settings,
-                manual = isManualUserAction,
-                baseUrl = baseUrl,
-                request = request,
-                fix = fix,
-                lat6 = lat6,
-                lon6 = lon6,
-                coordSystem = canonicalCoordSystem,
-                places = places,
-                decision = decision,
-            )
-        } else {
-            uploadCoalescer.execute(bypassCoalesceWindow = decision.geofenceEvent != null) {
-                executeLocationUpload(
-                    original = settings,
-                    manual = isManualUserAction,
-                    baseUrl = baseUrl,
-                    request = request,
-                    fix = fix,
-                    lat6 = lat6,
-                    lon6 = lon6,
-                    coordSystem = canonicalCoordSystem,
-                    places = places,
-                    decision = decision,
-                )
-            }
-        }
+        val uploadResult = executeLocationUpload(
+            original = settings,
+            manual = isManualUserAction,
+            baseUrl = baseUrl,
+            request = request,
+            fix = fix,
+            lat6 = lat6,
+            lon6 = lon6,
+            coordSystem = canonicalCoordSystem,
+            places = places,
+            decision = decision,
+        )
         return BackgroundLocationResult(
             decision = decision,
             uploaded = uploadResult is GatewayResult.Success,
@@ -768,10 +759,11 @@ class LocationRepositoryImpl private constructor(
         if (!manual && result is GatewayResult.Error && (result.httpCode == 0 || result.httpCode >= 500)) {
             travelCompanionCoordinator.enqueueFailedLocationUpload(request, original)
         }
-        if (result is GatewayResult.Success) {
+        if (result is GatewayResult.Success) return commitFix.withLock {
             val serverSnap = result.data
-            var snapshot = serverSnap.copy(
+            val snapshot = serverSnap.copy(
                 available = true,
+                capturedAt = fix.timestampMs / 1000.0,
                 latitude = if (serverSnap.latitude != 0.0) serverSnap.latitude else lat6,
                 longitude = if (serverSnap.longitude != 0.0) serverSnap.longitude else lon6,
                 exactLatitude = serverSnap.exactLatitude ?: lat6,
@@ -781,36 +773,14 @@ class LocationRepositoryImpl private constructor(
                 accuracyM = if (serverSnap.accuracyM > 0.0) serverSnap.accuracyM else fix.accuracyMeters.toDouble(),
             )
 
-            // If server response didn't carry a resolved human address, resolve via 3-tier geocoder!
-            val serverPreview = snapshot.resolvedPreview
-            if (ThreeTierReverseGeocoder.isUnresolvedPlaceholder(serverPreview)) {
-                val activeToken = authRepository.getActiveSessionToken()
-                val geo = reverseGeocoder.resolve(
-                    latitude = lat6,
-                    longitude = lon6,
-                    gatewayBaseUrl = baseUrl,
-                    bearerToken = activeToken,
-                    savedPlaces = places,
-                )
-                snapshot = snapshot.copy(
-                    effectivePromptPreview = geo.displayLabel,
-                    amap = snapshot.amap ?: if (geo.city.isNotBlank() || geo.district.isNotBlank()) {
-                        AmapGeoInfo(
-                            city = geo.city,
-                            district = geo.district,
-                            street = geo.street,
-                            poi = geo.poi,
-                            areaLabel = listOf(geo.city, geo.district).filter { it.isNotBlank() }.joinToString(" "),
-                            streetLabel = listOf(geo.district, geo.street).filter { it.isNotBlank() }.joinToString(" "),
-                            preciseLabel = geo.displayLabel,
-                            formattedAddress = geo.displayLabel,
-                        )
-                    } else {
-                        null
-                    },
-                )
+            val current = privacySettingsStore.currentSettings()
+            if (current.pairingId != original.pairingId || current.locationGrantId != original.locationGrantId ||
+                !current.allowsLocationUpdate(appVisible, manual)
+            ) return@withLock GatewayResult.Error("位置授权已变更")
+            val previous = _latestSnapshot.value
+            if (previous != null && previous.capturedAt >= snapshot.capturedAt) {
+                return@withLock GatewayResult.Success(previous)
             }
-
             val finalLabel = ThreeTierReverseGeocoder.sanitizeDisplayLabel(
                 rawLabel = snapshot.resolvedPreview,
                 latitude = lat6,
@@ -819,7 +789,7 @@ class LocationRepositoryImpl private constructor(
             )
 
             _latestSnapshot.value = snapshot
-            _lastSuccessfulUploadAtMs.value = System.currentTimeMillis()
+            _lastSuccessfulUploadAtMs.value = fix.timestampMs
             val latestTrail = locationTrailDao.getLatest()?.toDomain()
             if (latestTrail != null && LocationTrailDeduplicator.shouldMergeIntoLatest(
                     latest = latestTrail,
@@ -853,13 +823,40 @@ class LocationRepositoryImpl private constructor(
                     ),
                 )
             }
-            // Backfill any unresolved recent Room trail points (e.g. from offline fixes or legacy rows)
-            scope.launch {
-                runCatching { backfillUnresolvedTrailLabels(places, baseUrl) }
+            // Publish the acknowledged fix before optional name resolution. Superseded
+            // responses cannot overwrite the next sample or revive a revoked grant.
+            labelJob?.cancel()
+            labelJob = scope.launch {
+                val latest = privacySettingsStore.currentSettings()
+                if (latest.locationGrantId != original.locationGrantId || latest.pairingId != original.pairingId) return@launch
+                val unresolved = ThreeTierReverseGeocoder.isUnresolvedPlaceholder(snapshot.resolvedPreview)
+                if (unresolved && latest.allowsLocationUpdate(appVisible, manual)) {
+                    val geo = reverseGeocoder.resolve(
+                        latitude = lat6,
+                        longitude = lon6,
+                        gatewayBaseUrl = baseUrl,
+                        savedPlaces = places,
+                        allowExternal = latest.externalAddressLookup,
+                        pairingId = latest.pairingId,
+                    )
+                    val settings = privacySettingsStore.currentSettings()
+                    if (!isActive || settings.pairingId != original.pairingId ||
+                        settings.locationGrantId != original.locationGrantId || settings.isLocationStealthActive() ||
+                        (geo.tier > 1 && !settings.externalAddressLookup)
+                    ) return@launch
+                    if (geo.displayLabel.isNotBlank()) {
+                        _latestSnapshot.compareAndSet(
+                            snapshot, snapshot.copy(effectivePromptPreview = geo.displayLabel, amap = snapshot.amap ?:
+                                AmapGeoInfo(city = geo.city, district = geo.district, street = geo.street,
+                                    poi = geo.poi, formattedAddress = geo.displayLabel)),
+                        )
+                    }
+                }
+                backfillUnresolvedTrailLabels(places, baseUrl)
             }
             // Keep local trail rolling over 7 days
             locationTrailDao.pruneOlderThan(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L)
-            return GatewayResult.Success(snapshot)
+            GatewayResult.Success(snapshot)
         }
         return result
     }
@@ -871,35 +868,36 @@ class LocationRepositoryImpl private constructor(
         val recent = locationTrailDao.getRecent(startOfTodayEpochMs(), limit = 40)
         val unresolved = recent.filter { ThreeTierReverseGeocoder.isUnresolvedPlaceholder(it.addressLabel) }
         if (unresolved.isEmpty()) return 0
-        val token = authRepository.getActiveSessionToken()
+        val owner = privacySettingsStore.currentSettings()
         var updatedCount = 0
         for (row in unresolved) {
             val geo = reverseGeocoder.resolve(
                 latitude = row.latitude,
                 longitude = row.longitude,
                 gatewayBaseUrl = gatewayBaseUrl,
-                bearerToken = token,
+                pairingId = owner.pairingId,
                 savedPlaces = places,
             )
             if (geo.displayLabel.isNotBlank() && geo.displayLabel != row.addressLabel) {
-                locationTrailDao.updateAddressLabel(row.id, geo.displayLabel)
-                updatedCount++
+                val current = privacySettingsStore.currentSettings()
+                if (current.locationGrantId != owner.locationGrantId || current.pairingId != owner.pairingId) break
+                updatedCount += locationTrailDao.updateAddressLabel(
+                    row.id, row.recordedAtMs, row.addressLabel, geo.displayLabel,
+                )
             }
         }
         return updatedCount
     }
 
     override suspend fun sendHeartbeat(): GatewayResult<LocationSnapshot> {
-        val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.sendLocationHeartbeat(activeBase, token)
+        val current = privacySettingsStore.currentSettings()
+        if (!current.allowsBackgroundLocationWork()) return GatewayResult.Error("位置共享已暂停")
+        return authRepository.executeWithAutoAuthRetry { url, token ->
+            val latest = privacySettingsStore.currentSettings()
+            if (!latest.allowsBackgroundLocationWork() || latest.locationGrantId != current.locationGrantId) {
+                GatewayResult.Error("位置共享已暂停")
+            } else apiClient.sendLocationHeartbeat(url, token)
         }
-        if (result is GatewayResult.Success) {
-            _latestSnapshot.value = result.data
-            _lastSuccessfulUploadAtMs.value = System.currentTimeMillis()
-        }
-        return result
     }
 
     override suspend fun savePlace(place: SavedPlace) {
@@ -958,20 +956,7 @@ class LocationRepositoryImpl private constructor(
     private suspend fun <T> withAutoAuthRetry(
         initialBaseUrl: String,
         call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val currentBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
-        val token = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(currentBase, token)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { currentBase }
-                return call(latestBase, refreshed.data.sessionToken)
-            }
-        }
-        return first
-    }
+    ): GatewayResult<T> = authRepository.executeWithAutoAuthRetry(initialBaseUrl, call = call)
 
     companion object {
         const val CANONICAL_COORD_SYSTEM = "wgs84"

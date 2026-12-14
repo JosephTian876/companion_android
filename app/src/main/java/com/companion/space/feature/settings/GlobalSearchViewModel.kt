@@ -301,6 +301,7 @@ class GlobalSearchViewModel private constructor(
         InlineToggleBinding.GENTLE_ROUTINE -> settings.gentleRoutineEnabled
         InlineToggleBinding.ACTIVITY_PRIVACY -> settings.activityPrivacyMode
         InlineToggleBinding.SCREEN_HEARTBEAT -> settings.screenHeartbeatEnabled
+        InlineToggleBinding.DEVICE_STATUS -> settings.deviceStatusSharingEnabled
         InlineToggleBinding.WATCH_AUTO_DUCK -> settings.watchTogetherAutoDuckAudio
         InlineToggleBinding.READ_EYE_CARE -> settings.readerEyeCareFilter
         InlineToggleBinding.READ_AUTO_SCROLL -> settings.readerAutoScroll
@@ -353,6 +354,11 @@ class GlobalSearchViewModel private constructor(
                 InlineToggleBinding.ACTIVITY_PRIVACY -> {
                     privacySettingsRepository.update { it.copy(activityPrivacyMode = enabled) }
                     showInlineFeedback(if (enabled) "已开启活动隐私保护模式" else "已关闭活动隐私保护模式")
+                }
+
+                InlineToggleBinding.DEVICE_STATUS -> {
+                    privacySettingsRepository.update { it.copy(deviceStatusSharingEnabled = enabled) }
+                    showInlineFeedback(if (enabled) "已开启设备状态共享" else "已关闭设备状态共享")
                 }
 
                 InlineToggleBinding.SCREEN_HEARTBEAT -> {

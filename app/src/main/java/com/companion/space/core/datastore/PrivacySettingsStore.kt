@@ -210,6 +210,8 @@ class PrivacySettingsStore(
         prefs[KEY_WIFI_ANCHOR_SALT] = updated.wifiAnchorSalt
 
         prefs[KEY_LOCATION_GRANT_ID] = updated.locationGrantId
+        prefs[KEY_EXTERNAL_ADDRESS] = updated.externalAddressLookup
+        prefs[KEY_EXTERNAL_TILES] = updated.externalMapTiles
         prefs[KEY_LOCATION_SHARING_ENABLED] = updated.effectiveLocationShareMode != LocationShareMode.OFF
         prefs[KEY_LOCATION_SHARE_MODE] = updated.effectiveLocationShareMode.name
         prefs[KEY_LOCATION_PAUSED_UNTIL] = updated.locationPausedUntilEpochMs
@@ -354,6 +356,8 @@ class PrivacySettingsStore(
             // Explicit consent location & foreground activity — default false!
             locationSharingEnabled = locEnabled,
             locationGrantId = prefs[KEY_LOCATION_GRANT_ID].orEmpty(),
+            externalAddressLookup = prefs[KEY_EXTERNAL_ADDRESS] ?: false,
+            externalMapTiles = prefs[KEY_EXTERNAL_TILES] ?: false,
             locationShareMode = effectiveMode,
             locationPausedUntilEpochMs = prefs[KEY_LOCATION_PAUSED_UNTIL] ?: 0L,
             locationActivityNote = prefs[KEY_LOCATION_ACTIVITY_NOTE] ?: "",
@@ -430,6 +434,8 @@ class PrivacySettingsStore(
         private val KEY_WORK_WIFI_ANCHOR_LABEL = stringPreferencesKey("work_wifi_anchor_label")
         private val KEY_WIFI_ANCHOR_SALT = stringPreferencesKey("wifi_anchor_salt")
 
+        private val KEY_EXTERNAL_ADDRESS = booleanPreferencesKey("external_address_lookup")
+        private val KEY_EXTERNAL_TILES = booleanPreferencesKey("external_map_tiles")
         private val KEY_LOCATION_GRANT_ID = stringPreferencesKey("location_grant_id")
         private val KEY_LOCATION_SHARING_ENABLED = booleanPreferencesKey("location_sharing_enabled")
         private val KEY_LOCATION_SHARE_MODE = stringPreferencesKey("location_share_mode")

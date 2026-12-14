@@ -585,6 +585,9 @@ fun SettingsScreen(
                 onSetForegroundActivityEnabled = viewModel::setForegroundActivityEnabled,
                 onSetActivityPrivacyMode = viewModel::setActivityPrivacyMode,
                 onSetScreenHeartbeatEnabled = viewModel::setScreenHeartbeatEnabled,
+                onSetDeviceStatus = viewModel::setDeviceStatusSharing,
+                onSetExternalAddress = viewModel::setExternalAddressLookup,
+                onSetExternalTiles = viewModel::setExternalMapTiles,
                 onToggleLocationSharing = { enabled ->
                     if (enabled) {
                         val nextMode = state.settings.locationShareMode.takeIf { it != LocationShareMode.OFF }

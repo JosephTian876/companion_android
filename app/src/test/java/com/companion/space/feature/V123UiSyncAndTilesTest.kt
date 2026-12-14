@@ -295,11 +295,17 @@ class V123UiSyncAndTilesTest {
     // ZERO Carto CDN URLs anywhere in tile candidates (light/dark, paired/unpaired)
     @Test
     fun tileCandidateUrls_completelyEliminateCartoAndUseZeroKeyTileSources() {
+        for (dark in listOf(false, true)) {
+            assertTrue(DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, dark).isEmpty())
+            val local = DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "https://home.invalid", dark)
+            assertTrue(local.isNotEmpty())
+            assertTrue(local.all { it.startsWith("https://home.invalid/map/api/tiles/") })
+        }
         val cases = listOf(
-            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "http://192.168.1.8:6322", isDarkTheme = false),
-            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "http://192.168.1.8:6322", isDarkTheme = true),
-            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, isDarkTheme = false),
-            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, isDarkTheme = true),
+            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "http://192.168.1.8:6322", isDarkTheme = false, allowExternal = true),
+            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "http://192.168.1.8:6322", isDarkTheme = true, allowExternal = true),
+            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, isDarkTheme = false, allowExternal = true),
+            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, isDarkTheme = true, allowExternal = true),
         )
         cases.forEach { urls ->
             assertTrue("Must always provide at least 2 tile candidates", urls.size >= 2)

@@ -334,7 +334,11 @@ class V121HardwareFixesTest {
             ioDispatcher = testDispatcher,
         )
 
-        val first = geocoder.resolve(31.2010, 121.4450, gatewayBaseUrl = "http://192.168.1.10:6322")
+        val local = geocoder.resolve(31.2010, 121.4450)
+        assertEquals(0, local.tier)
+        assertEquals(0, t2Calls)
+        assertEquals(0, t3Calls)
+        val first = geocoder.resolve(31.2010, 121.4450, gatewayBaseUrl = "http://192.168.1.10:6322", allowExternal = true)
         assertEquals("上海市 · 徐汇区衡山路", first.displayLabel)
         assertEquals(3, first.tier)
         assertEquals(1, t1Calls)
@@ -342,7 +346,7 @@ class V121HardwareFixesTest {
         assertEquals(1, t3Calls)
 
         // Nearby point within same ~100m grid cell hits memory cache (ZERO extra lookups!)
-        val cached = geocoder.resolve(31.2011, 121.4451, gatewayBaseUrl = "http://192.168.1.10:6322")
+        val cached = geocoder.resolve(31.2011, 121.4451, gatewayBaseUrl = "http://192.168.1.10:6322", allowExternal = true)
         assertEquals(first.displayLabel, cached.displayLabel)
         assertEquals(1, t3Calls)
 
@@ -403,7 +407,7 @@ class V121HardwareFixesTest {
         assertEquals(zurich.latitude, arc.last().latitude, 1e-3)
 
         // Zero-API-key, non-Carto proxy-first tile candidate list when paired
-        val urls = DualCityTileMapMath.buildCandidateTileUrls(3, 4, 2, "http://192.168.1.10:6322", isDarkTheme = false)
+        val urls = DualCityTileMapMath.buildCandidateTileUrls(3, 4, 2, "http://192.168.1.10:6322", isDarkTheme = false, allowExternal = true)
         assertEquals("http://192.168.1.10:6322/map/api/tiles/osm/3/4/2", urls.first())
         assertTrue(urls.any { it.contains("server.arcgisonline.com") })
         assertTrue(urls.none { it.contains("carto", ignoreCase = true) })

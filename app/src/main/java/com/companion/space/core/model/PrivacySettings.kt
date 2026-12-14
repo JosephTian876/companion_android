@@ -259,6 +259,8 @@ data class PrivacySettings(
     // Location & Activity explicit consent switches (DEFAULT OFF)
     val locationSharingEnabled: Boolean = false,
     val locationGrantId: String = "",
+    val externalAddressLookup: Boolean = false,
+    val externalMapTiles: Boolean = false,
     val locationShareMode: LocationShareMode = LocationShareMode.OFF,
     val locationPausedUntilEpochMs: Long = 0L,
     val locationActivityNote: String = "",
@@ -323,6 +325,8 @@ data class PrivacySettings(
         systemContextSignalsEnabled = false,
         locationSharingEnabled = false,
         locationShareMode = LocationShareMode.OFF,
+        externalAddressLookup = false,
+        externalMapTiles = false,
         locationActivityNote = "",
         foregroundActivityEnabled = false,
         homeWifiAnchorHash = "",

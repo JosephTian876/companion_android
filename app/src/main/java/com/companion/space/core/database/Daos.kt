@@ -50,8 +50,11 @@ interface LocationTrailDao {
         recordedAtMs: Long,
     )
 
-    @Query("UPDATE location_trail SET address_label = :addressLabel WHERE id = :id")
-    suspend fun updateAddressLabel(id: Long, addressLabel: String)
+    @Query(
+        "UPDATE location_trail SET address_label = :label WHERE id = :id " +
+            "AND recorded_at_ms = :captured AND address_label = :previous"
+    )
+    suspend fun updateAddressLabel(id: Long, captured: Long, previous: String, label: String): Int
 
     @Query("DELETE FROM location_trail WHERE recorded_at_ms < :beforeMs")
     suspend fun pruneOlderThan(beforeMs: Long)

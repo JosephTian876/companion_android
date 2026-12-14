@@ -334,6 +334,8 @@ fun DualCityFallbackCanvas(
     hasLocationPermission: Boolean = true,
     customAvatarPath: String = "",
     gatewayBaseUrl: String? = null,
+    pairingId: String = "",
+    allowExternalTiles: Boolean = false,
     tileLoader: DualCityTileLoader? = null,
     showOpenEarthPill: Boolean = false,
     showRefreshLiveMapChip: Boolean = false,
@@ -364,23 +366,19 @@ fun DualCityFallbackCanvas(
     }
 
     val latestTrailPoint = todayTrail.firstOrNull()
-    val userPoint = remember(locationSnapshot, latestTrailPoint) {
-        val snap = locationSnapshot
-        val snapLat = snap?.exactLatitude ?: snap?.latitude
-        val snapLon = snap?.exactLongitude ?: snap?.longitude
-        when {
-            snapLat != null && snapLon != null && (snapLat != 0.0 || snapLon != 0.0) ->
-                LatLngPoint(snapLat, snapLon)
-            latestTrailPoint != null && (latestTrailPoint.latitude != 0.0 || latestTrailPoint.longitude != 0.0) ->
-                LatLngPoint(latestTrailPoint.latitude, latestTrailPoint.longitude)
-            else -> null
+    val userPoint = remember(locationSnapshot, locationSharingEnabled, isStealthActive, hasLocationPermission) {
+        val snap = locationSnapshot?.takeIf {
+            locationSharingEnabled && !isStealthActive && hasLocationPermission && it.available
         }
+        if (snap != null && (snap.latitude != 0.0 || snap.longitude != 0.0)) {
+            LatLngPoint(snap.latitude, snap.longitude)
+        } else null
     }
     val companionPoint = remember(presence.companionCoords, sceneState?.companionCoords) {
         (presence.companionCoords ?: sceneState?.companionCoords)?.let { LatLngPoint(it.latitude, it.longitude) }
     }
 
-    val userCity = presence.userCity.ifBlank {
+    val userCity = if (userPoint == null) "" else presence.userCity.ifBlank {
         locationSnapshot?.resolvedAmap?.city?.ifBlank { null } ?: ""
     }
     val companionCity = presence.localCity.trim().ifBlank { sceneState?.city?.trim().orEmpty() }
@@ -657,6 +655,8 @@ fun DualCityFallbackCanvas(
                         userPoint = userPoint,
                         companionPoint = companionPoint,
                         gatewayBaseUrl = gatewayBaseUrl,
+                        pairingId = pairingId,
+                        allowExternalTiles = allowExternalTiles,
                         tileLoader = tileLoader,
                         showOpenEarthPill = showOpenEarthPill,
                         onOpenLiveEarth = onOpenLiveEarth,
