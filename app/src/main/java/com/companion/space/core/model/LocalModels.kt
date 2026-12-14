@@ -225,7 +225,7 @@ data class DiscoveredGateway(
     val host: String,
     val port: Int,
 ) {
-    val baseUrl: String get() = "http://$host:$port"
+    val baseUrl: String get() = java.net.URI("http", null, host, port, null, null, null).toASCIIString()
 }
 
 enum class ConnectionState {

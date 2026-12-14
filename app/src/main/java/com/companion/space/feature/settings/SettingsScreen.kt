@@ -439,6 +439,7 @@ fun SettingsScreen(
                 onSaveRoleAlias = viewModel::saveRoleAlias,
                 onSignOut = viewModel::signOut,
                 onRevokeDevice = viewModel::revokeDevice,
+                onRevokeTrustedHost = viewModel::revokeTrustedHost,
                 focusCoordinator = focusCoordinator,
             )
         }

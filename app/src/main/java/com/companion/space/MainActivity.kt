@@ -86,7 +86,8 @@ class MainActivity : ComponentActivity() {
             okHttpClient = okHttpClient,
             sessionTokenProvider = { authRepository.getActiveSessionToken() },
         )
-        pendingAction = parseIntentToAppAction(intent)
+        pendingAction = parseIntentToAppAction(intent).takeIf { savedInstanceState == null }
+        if (pendingAction is IncomingAppAction.OpenPairingQr) intent.data = null
 
         setContent {
             val settings by privacySettingsRepository.settings.collectAsStateWithLifecycle(
@@ -281,6 +282,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         parseIntentToAppAction(intent)?.let { action ->
             pendingAction = action
+            if (action is IncomingAppAction.OpenPairingQr) intent.data = null
         }
     }
 

@@ -41,6 +41,7 @@ data class PairingUiState(
     val errorMessage: String? = null,
     val infoMessage: String? = null,
     val untrustedCleartextHost: String? = null,
+    val confirmationTarget: String? = null,
 )
 
 private data class PairingFormState(
@@ -55,6 +56,7 @@ private data class PairingFormState(
     val errorMessage: String? = null,
     val infoMessage: String? = null,
     val untrustedCleartextHost: String? = null,
+    val confirmationTarget: String? = null,
 )
 
 private sealed interface PendingPairingRetry {
@@ -86,11 +88,16 @@ class PairingViewModel(
     private val discoveryRefreshTick = MutableStateFlow(0)
     private val qrDebounceGate = QrScanDebounceGate()
     private var pendingRetryAction: PendingPairingRetry? = null
+    private var pendingConfirmation: PendingPairingRetry? = null
     private var discoveryTimeoutJob: Job? = null
 
     private val lanGateways = discoveryRefreshTick.flatMapLatest {
-        authRepository.discoverLanGateways()
-            .catch { emit(emptyList()) }
+        kotlinx.coroutines.flow.channelFlow {
+            send(emptyList<DiscoveredGateway>())
+            kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                authRepository.discoverLanGateways().catch { emit(emptyList()) }.collect { send(it) }
+            }
+        }
     }
 
     val uiState: StateFlow<PairingUiState> = combine(
@@ -110,6 +117,7 @@ class PairingViewModel(
             errorMessage = state.errorMessage,
             infoMessage = state.infoMessage,
             untrustedCleartextHost = state.untrustedCleartextHost,
+            confirmationTarget = state.confirmationTarget,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -121,7 +129,7 @@ class PairingViewModel(
         viewModelScope.launch {
             val savedUrl = authRepository.getGatewayBaseUrl()
             if (savedUrl.isNotBlank()) {
-                form.update { it.copy(gatewayUrl = savedUrl) }
+                form.update { if (it.gatewayUrl.isBlank()) it.copy(gatewayUrl = savedUrl) else it }
             }
         }
         startDiscoveryTimeoutWindow()
@@ -143,6 +151,8 @@ class PairingViewModel(
     }
 
     fun selectTab(tab: PairingTab) {
+        if (form.value.isSubmitting) return
+        rejectPairing()
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         pendingRetryAction = null
         form.update {
@@ -155,7 +165,9 @@ class PairingViewModel(
     }
 
     fun updateGatewayUrl(value: String) {
+        if (form.value.isSubmitting) return
         pendingRetryAction = null
+        rejectPairing()
         form.update {
             it.copy(
                 gatewayUrl = value,
@@ -166,6 +178,9 @@ class PairingViewModel(
     }
 
     fun updatePairingToken(value: String) {
+        if (form.value.isSubmitting) return
+        pendingRetryAction = null
+        rejectPairing()
         form.update {
             it.copy(
                 pairingToken = value,
@@ -176,6 +191,9 @@ class PairingViewModel(
     }
 
     fun updateUserId(value: String) {
+        if (form.value.isSubmitting) return
+        pendingRetryAction = null
+        rejectPairing()
         form.update {
             it.copy(
                 userId = value,
@@ -246,12 +264,14 @@ class PairingViewModel(
         }
     }
 
-    fun handleQrPayload(raw: String, fromGallery: Boolean = false) {
+    fun handleQrPayload(
+        raw: String, fromGallery: Boolean = false, external: Boolean = false, frameAccepted: Boolean = false,
+    ) {
         val trimmed = raw.trim()
         val now = clockMs()
-        if (trimmed.isBlank() || form.value.isSubmitting || form.value.isPairedSuccess) return
+        if (trimmed.isBlank() || form.value.isSubmitting || form.value.isPairedSuccess || pendingConfirmation != null) return
 
-        if (!fromGallery) {
+        if (!fromGallery && !frameAccepted) {
             val accepted = qrDebounceGate.shouldAcceptFrame(
                 decodedRaw = trimmed,
                 isBusy = form.value.isSubmitting || form.value.isPairedSuccess,
@@ -283,6 +303,10 @@ class PairingViewModel(
             }
 
             is QrScanClassification.ValidPairingQr -> {
+                if (external || authRepository.authState.value.hasSession) {
+                    requestConfirmation(PendingPairingRetry.Qr(outcome.parsed, trimmed), outcome.parsed.baseUrl, external)
+                    return
+                }
                 executeQrPairing(
                     parsed = outcome.parsed,
                     rawPayload = trimmed,
@@ -306,43 +330,60 @@ class PairingViewModel(
             }
             return
         }
-        executeManualPairing(url = url, token = token, userId = current.userId.trim())
+        val action = PendingPairingRetry.Manual(url, token, current.userId.trim())
+        if (authRepository.authState.value.hasSession) requestConfirmation(action, url, false)
+        else executeManualPairing(action.url, action.token, action.userId)
     }
 
-    /**
-     * Explicit user opt-in for a self-hosted HTTP public host ("这是我信任的自建服务，仍用 HTTP 连接"):
-     * registers the host as trusted and immediately retries the pending manual or QR pairing flow.
-     */
-    fun trustCleartextHostAndRetry() {
-        val host = form.value.untrustedCleartextHost?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        val retry = pendingRetryAction
-        if (form.value.isSubmitting) return
+    private fun requestConfirmation(action: PendingPairingRetry, address: String, external: Boolean) {
+        val target = runCatching {
+            val uri = java.net.URI(address)
+            val host = requireNotNull(uri.host)
+            require(uri.userInfo == null && uri.scheme in setOf("http", "https"))
+            uri.scheme + "://" + host + if (uri.port > 0) ":" + uri.port else ""
+        }.getOrNull() ?: return reportGalleryDecodeFailure("小屋地址无效，请核对后重试")
+        pendingConfirmation = action
+        val origin = if (external) "外部链接请求配对" else "更换当前小屋"
+        form.update { it.copy(confirmationTarget = "$origin\n$target") }
+    }
 
+    fun rejectPairing() {
+        pendingConfirmation = null
+        form.update { it.copy(confirmationTarget = null) }
+    }
+
+    fun confirmPairing() {
+        val action = pendingConfirmation ?: return
+        rejectPairing()
+        executeConfirmed(action)
+    }
+
+    private fun executeConfirmed(action: PendingPairingRetry) {
+        when (action) {
+            is PendingPairingRetry.Manual -> executeManualPairing(action.url, action.token, action.userId)
+            is PendingPairingRetry.Qr -> executeQrPairing(action.parsed, action.raw, fromGallery = true)
+        }
+    }
+
+    fun trustCleartextHostAndRetry() = confirmTrust(rememberHost = true)
+
+    fun confirmTrust(rememberHost: Boolean) {
+        val host = form.value.untrustedCleartextHost?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val retry = pendingRetryAction ?: return
+        if (form.value.isSubmitting) return
+        form.update { it.copy(isSubmitting = true) }
         viewModelScope.launch {
-            authRepository.trustCleartextHost(host)
+            val saved = runCatching {
+                if (rememberHost) authRepository.trustCleartextHost(host)
+                else authRepository.trustUntilDisconnect(host)
+            }
+            if (saved.isFailure || pendingRetryAction !== retry) {
+                form.update { it.copy(isSubmitting = false, errorMessage = "未能保存本次选择，请重新确认地址") }
+                return@launch
+            }
             qrDebounceGate.onRetryRequested()
-            form.update {
-                it.copy(
-                    errorMessage = null,
-                    untrustedCleartextHost = null,
-                )
-            }
-            when (retry) {
-                is PendingPairingRetry.Manual -> {
-                    executeManualPairing(retry.url, retry.token, retry.userId)
-                }
-                is PendingPairingRetry.Qr -> {
-                    executeQrPairing(retry.parsed, retry.raw, fromGallery = true)
-                }
-                null -> {
-                    if (form.value.selectedTab == PairingTab.MANUAL &&
-                        form.value.gatewayUrl.isNotBlank() &&
-                        form.value.pairingToken.isNotBlank()
-                    ) {
-                        pairManually()
-                    }
-                }
-            }
+            form.update { it.copy(errorMessage = null, untrustedCleartextHost = null) }
+            executeConfirmed(retry)
         }
     }
 

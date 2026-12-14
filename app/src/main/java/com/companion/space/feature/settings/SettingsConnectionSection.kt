@@ -62,6 +62,7 @@ internal fun SettingsConnectionSectionCard(
     onSaveRoleAlias: (String) -> Unit,
     onSignOut: () -> Unit,
     onRevokeDevice: (String) -> Unit,
+    onRevokeTrustedHost: (String) -> Unit,
     focusCoordinator: SettingsFocusCoordinator?,
 ) {
     val colors = BotanicalTheme.colors
@@ -368,6 +369,17 @@ internal fun SettingsConnectionSectionCard(
             }
         }
 
+        state.settings.trustedCleartextHosts.forEach { host ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("允许 HTTP · $host", Modifier.weight(1f), color = colors.textSecondary)
+                androidx.compose.material3.TextButton(onClick = { onRevokeTrustedHost(host) }) {
+                    Text("撤销")
+                }
+            }
+        }
         if (showDevicesSection) {
             Spacer(modifier = Modifier.height(6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

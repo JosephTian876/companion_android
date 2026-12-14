@@ -86,6 +86,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PairingScreen(
     initialQrUri: String? = null,
+    onConsumeExternalQr: () -> Unit = {},
     onPairedSuccess: () -> Unit,
     onNavigateBack: () -> Unit,
     viewModel: PairingViewModel = hiltViewModel(),
@@ -97,6 +98,7 @@ fun PairingScreen(
 
     var showFullScreenScanner by remember { mutableStateOf(false) }
     var isDecodingGallery by remember { mutableStateOf(false) }
+    var showTrustChoice by remember { mutableStateOf(false) }
     var showTokenPlain by remember { mutableStateOf(false) }
     var showTroubleshootingSheet by remember { mutableStateOf(false) }
     var showDeviceKeepAliveTips by remember { mutableStateOf(false) }
@@ -120,8 +122,43 @@ fun PairingScreen(
 
     LaunchedEffect(initialQrUri) {
         if (!initialQrUri.isNullOrBlank()) {
-            viewModel.handleQrPayload(initialQrUri, fromGallery = true)
+            viewModel.handleQrPayload(initialQrUri, fromGallery = true, external = true)
+            onConsumeExternalQr()
         }
+    }
+
+    state.confirmationTarget?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = viewModel::rejectPairing,
+            title = { Text("确认连接这间小屋？") },
+            text = { Text("$target\n\n已有配对会在新连接成功后断开，原手记保留在本机。") },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmPairing) { Text("确认配对") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::rejectPairing) { Text("取消") }
+            },
+        )
+    }
+    if (showTrustChoice && state.untrustedCleartextHost != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showTrustChoice = false },
+            title = { Text("确认未加密连接") },
+            text = { Text(state.untrustedCleartextHost.orEmpty() + " 使用 HTTP，传输中的内容可能被其他人读取。请核对地址，优先使用 HTTPS。") },
+            confirmButton = {
+                Column {
+                    TextButton(onClick = {
+                        showTrustChoice = false
+                        viewModel.confirmTrust(rememberHost = false)
+                    }) { Text("仅本次连接") }
+                    TextButton(onClick = {
+                        showTrustChoice = false
+                        viewModel.confirmTrust(rememberHost = true)
+                    }) { Text("记住此主机") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showTrustChoice = false }) { Text("取消") } },
+        )
     }
 
     LaunchedEffect(state.isPairedSuccess) {
@@ -252,7 +289,7 @@ fun PairingScreen(
 
                                 if (isErr && !state.untrustedCleartextHost.isNullOrBlank()) {
                                     OutlinedButton(
-                                        onClick = viewModel::trustCleartextHostAndRetry,
+                                        onClick = { showTrustChoice = true },
                                         enabled = !state.isSubmitting,
                                         shape = MaterialTheme.shapes.small,
                                         border = BorderStroke(1.dp, colors.coralAlertBorder),
@@ -758,14 +795,14 @@ fun PairingScreen(
         // Full-Screen Immersive Edge-to-Edge QR Scanner Overlay
         if (showFullScreenScanner) {
             FullScreenQrScannerOverlay(
-                isSubmitting = state.isSubmitting,
+                isSubmitting = state.isSubmitting || state.confirmationTarget != null || showTrustChoice,
                 isPairedSuccess = state.isPairedSuccess,
                 errorMessage = state.errorMessage,
                 infoMessage = state.infoMessage,
                 untrustedCleartextHost = state.untrustedCleartextHost,
-                onTrustCleartextHost = viewModel::trustCleartextHostAndRetry,
+                onTrustCleartextHost = { showTrustChoice = true },
                 onQrScanned = { raw, fromGallery ->
-                    viewModel.handleQrPayload(raw, fromGallery = fromGallery)
+                    viewModel.handleQrPayload(raw, fromGallery = fromGallery, frameAccepted = !fromGallery)
                 },
                 onGalleryDecodeFailed = { viewModel.reportGalleryDecodeFailure() },
                 onDismissError = viewModel::dismissError,

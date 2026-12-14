@@ -122,7 +122,7 @@ object QrImageDecoder {
      * Downsamples oversized images cleanly and retries centered/subregion crops for full phone screenshots.
      */
     suspend fun decodeFromUri(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
-        val bitmap = decodeDownsampledBitmap(context, uri) ?: return@withContext null
+        val bitmap = runCatching { decodeDownsampledBitmap(context, uri) }.getOrNull() ?: return@withContext null
         try {
             decodeFromBitmap(bitmap)
         } finally {
@@ -197,9 +197,8 @@ object QrImageDecoder {
 
     private fun decodeDownsampledBitmap(context: Context, uri: Uri): Bitmap? {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        } ?: return null
+        val firstPass = context.contentResolver.openInputStream(uri) ?: return null
+        firstPass.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
 
         val rawW = boundsOpts.outWidth
         val rawH = boundsOpts.outHeight

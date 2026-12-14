@@ -268,6 +268,16 @@ class PairingAndQrDecoderTest {
         assertEquals(PairingTab.MANUAL, vm.uiState.value.selectedTab)
         assertEquals("http://192.168.1.20:6322", vm.uiState.value.gatewayUrl)
 
+        val ipv6 = DiscoveredGateway("IPv6", "fd00::c0de", 6322)
+        assertEquals("http://[fd00::c0de]:6322", ipv6.baseUrl)
+        val external = "companion://pair?url=http%3A%2F%2F192.168.1.20%3A6322&code=ok_code&v=2"
+        vm.handleQrPayload(external, fromGallery = true, external = true)
+        assertFalse(vm.uiState.value.isPairedSuccess)
+        assertTrue(vm.uiState.value.confirmationTarget.orEmpty().contains("192.168.1.20"))
+        assertFalse(vm.uiState.value.confirmationTarget.orEmpty().contains("ok_code"))
+        vm.rejectPairing()
+        assertEquals(0, companionRepo.refreshCount)
+
         // 4. Valid pairing QR redeems and completes pairing
         vm.handleQrPayload("companion://pair?url=http%3A%2F%2F192.168.1.20%3A6322&code=ok_code&v=2", fromGallery = true)
         assertTrue(vm.uiState.value.isPairedSuccess)

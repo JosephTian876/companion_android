@@ -188,11 +188,28 @@ class AuthRepositoryImpl internal constructor(
     }
 
     override suspend fun trustCleartextHost(host: String) {
-        val normalized = PrivateNetworkPolicy.trustCleartextHost(host) ?: return
+        val normalized = PrivateNetworkPolicy.normalizeHost(host)
+        require(normalized.isNotBlank())
         privacySettingsStore.update { current ->
-            current.copy(
-                trustedCleartextHosts = (current.trustedCleartextHosts + normalized).distinct(),
-            )
+            current.copy(trustedCleartextHosts = (current.trustedCleartextHosts + normalized).distinct())
+        }
+        PrivateNetworkPolicy.trustCleartextHost(normalized)
+    }
+
+    override suspend fun trustUntilDisconnect(host: String) {
+        initialStateReady.await()
+        requireNotNull(PrivateNetworkPolicy.trustCleartextHost(host))
+    }
+
+    override suspend fun revokeTrustedHost(host: String) {
+        val normalized = PrivateNetworkPolicy.normalizeHost(host)
+        PrivateNetworkPolicy.revokeTrustedCleartextHost(normalized)
+        privacySettingsStore.update { current ->
+            current.copy(trustedCleartextHosts = current.trustedCleartextHosts - normalized)
+        }
+        val active = runCatching { URI(cachedGatewayBaseUrl) }.getOrNull()
+        if (active?.scheme == "http" && active.host.equals(normalized, ignoreCase = true)) {
+            commitMutex.withLock { disconnectLocked(ConnectionState.UNPAIRED, "已停止未加密连接") }
         }
     }
 
@@ -619,6 +636,7 @@ class AuthRepositoryImpl internal constructor(
                 it.withoutPairingGrants().copy(pairingId = UUID.randomUUID().toString())
             }
         }
+        PrivateNetworkPolicy.setTrustedCleartextHosts(privacySettingsStore.currentSettings().trustedCleartextHosts)
         val cleared = runCatching { tokenVault.clearAll() }
         reset.isSuccess && cleared.isSuccess
     }

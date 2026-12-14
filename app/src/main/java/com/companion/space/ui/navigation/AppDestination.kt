@@ -8,7 +8,7 @@ import com.companion.space.ui.components.MainTab
  * Navigation route constants & URL-safe route builders for Companion Space.
  */
 object AppDestination {
-    const val PAIRING_PATTERN = "pairing?qr={qr}"
+    const val PAIRING_PATTERN = "pairing?request={request}"
     const val CALL_PATTERN = "call?roomUrl={roomUrl}"
     const val WATCH_PATTERN = "watch?roomUrl={roomUrl}&mediaUrl={mediaUrl}"
     const val READ_PATTERN = "read?bookId={bookId}&roomUrl={roomUrl}"
@@ -19,8 +19,7 @@ object AppDestination {
     const val NOTEBOOK = "notebook"
     const val NOTE_EDITOR_PATTERN = "note_editor?noteId={noteId}"
 
-    fun pairing(qrUri: String? = null): String =
-        "pairing?qr=${Uri.encode(qrUri.orEmpty())}"
+    fun pairing(requestId: Long = 0): String = "pairing?request=$requestId"
 
     fun call(roomUrl: String? = null): String =
         "call?roomUrl=${Uri.encode(roomUrl.orEmpty())}"

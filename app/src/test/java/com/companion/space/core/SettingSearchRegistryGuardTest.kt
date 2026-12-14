@@ -168,7 +168,7 @@ class SettingSearchRegistryGuardTest {
             AppDestination.NOTEBOOK,
         )
         val validRoutePrefixes = listOf(
-            "pairing?qr=",
+            "pairing?request=",
             "call?roomUrl=",
             "watch?roomUrl=",
             "read?bookId=",

@@ -66,6 +66,8 @@ interface AuthRepository {
     suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String = ""): GatewayResult<AuthSessionData>
     suspend fun pairWithQr(uri: ParsedQrPairingUri): GatewayResult<AuthSessionData>
     suspend fun trustCleartextHost(host: String) {}
+    suspend fun trustUntilDisconnect(host: String) {}
+    suspend fun revokeTrustedHost(host: String) {}
     suspend fun refreshOrRecoverSession(): GatewayResult<AuthSessionData>
     suspend fun refreshOrRecoverSession(failedSessionToken: String?): GatewayResult<AuthSessionData> =
         refreshOrRecoverSession()

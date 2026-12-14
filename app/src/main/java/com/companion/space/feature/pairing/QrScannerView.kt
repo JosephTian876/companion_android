@@ -211,6 +211,8 @@ fun FullScreenQrScannerOverlay(
 
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var boundPreview by remember { mutableStateOf<Preview?>(null) }
+    var boundAnalysis by remember { mutableStateOf<ImageAnalysis?>(null) }
     var isCameraDisposed by remember { mutableStateOf(false) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var torchEnabled by remember { mutableStateOf(false) }
@@ -230,7 +232,7 @@ fun FullScreenQrScannerOverlay(
 
     // Pause re-scanning the SAME QR payload immediately whenever an error surfaces,
     // preventing 30fps CameraX frames from re-firing error banners or haptic vibrations.
-    SideEffect {
+    LaunchedEffect(errorMessage) {
         if (!errorMessage.isNullOrBlank()) {
             scanGate.pauseForError(nowMs = SystemClock.elapsedRealtime())
         }
@@ -243,7 +245,11 @@ fun FullScreenQrScannerOverlay(
         onDispose {
             isCameraDisposed = true
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
-            runCatching { cameraProviderRef?.unbindAll() }
+            boundAnalysis?.clearAnalyzer()
+            val cases = listOfNotNull(boundPreview, boundAnalysis).toTypedArray()
+            if (cases.isNotEmpty()) runCatching { cameraProviderRef?.unbind(*cases) }
+            boundPreview = null
+            boundAnalysis = null
             cameraProviderRef = null
             cameraRef = null
             analysisExecutor.shutdown()
@@ -293,10 +299,7 @@ fun FullScreenQrScannerOverlay(
                         {
                             runCatching {
                                 val cameraProvider = providerFuture.get()
-                                if (isCameraDisposed) {
-                                    cameraProvider.unbindAll()
-                                    return@runCatching
-                                }
+                                if (isCameraDisposed) return@runCatching
                                 cameraProviderRef = cameraProvider
                                 val resolutionSelector = ResolutionSelector.Builder()
                                     .setResolutionStrategy(
@@ -319,7 +322,7 @@ fun FullScreenQrScannerOverlay(
 
                                 analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                                     try {
-                                        val isBusy = latestSubmitting || latestPaired || latestDecodingGallery
+                                        val isBusy = isCameraDisposed || showGuideSheet || latestSubmitting || latestPaired || latestDecodingGallery
                                         if (!isBusy) {
                                             val decoded = QrImageDecoder.decodeFromImageProxy(qrReader, imageProxy)
                                             val accepted = scanGate.shouldAcceptFrame(
@@ -331,7 +334,11 @@ fun FullScreenQrScannerOverlay(
                                             if (accepted && !decoded.isNullOrBlank()) {
                                                 val payload = decoded.trim()
                                                 ContextCompat.getMainExecutor(ctx).execute {
-                                                    // Single crisp haptic feedback per distinct newly accepted QR detection.
+                                                    if (isCameraDisposed || showGuideSheet || latestSubmitting || latestPaired ||
+                                                        latestDecodingGallery || !lifecycleOwner.lifecycle.currentState.isAtLeast(
+                                                            androidx.lifecycle.Lifecycle.State.RESUMED,
+                                                        )
+                                                    ) return@execute
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     latestOnQrScanned(payload, false)
                                                 }
@@ -342,7 +349,8 @@ fun FullScreenQrScannerOverlay(
                                     }
                                 }
 
-                                cameraProvider.unbindAll()
+                                boundPreview = preview
+                                boundAnalysis = analysis
                                 val boundCamera = cameraProvider.bindToLifecycle(
                                     lifecycleOwner,
                                     CameraSelector.DEFAULT_BACK_CAMERA,
@@ -812,7 +820,7 @@ private fun ScannerCinemaOverlay(
     )
 
     Canvas(modifier = modifier) {
-        val boxSide = minOf(260.dp.toPx(), size.width * 0.72f)
+        val boxSide = minOf(260.dp.toPx(), size.width * 0.72f, size.height * 0.48f)
         val left = (size.width - boxSide) / 2f
         val top = (size.height - boxSide) / 2f - 36.dp.toPx()
         val cornerPx = 24.dp.toPx()

@@ -118,6 +118,7 @@ fun CompanionNavHost(
     val effectiveGamesEnabled = effectiveGamesEnabledOverride ?: gateGamesEnabled
 
     var historyItem by remember { mutableStateOf<com.companion.space.core.model.MomentHistoryRecord?>(null) }
+    var pendingPairing by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var showMomentSnapSheet by remember { mutableStateOf(false) }
     var showGlobalSearchOverlay by remember { mutableStateOf(false) }
     var avatarZoomPayload by remember { mutableStateOf<AvatarZoomPayload?>(null) }
@@ -260,7 +261,9 @@ fun CompanionNavHost(
             }
 
             is IncomingAppAction.OpenPairingQr -> {
-                navController.navigate(AppDestination.pairing(action.rawUri))
+                val request = ++signalSeq
+                pendingPairing = request.toLong() to action.rawUri
+                navController.navigate(AppDestination.pairing(request.toLong()))
             }
         }
         onConsumeIncomingAction()
@@ -554,11 +557,12 @@ fun CompanionNavHost(
 
                 composable(
                     route = AppDestination.PAIRING_PATTERN,
-                    arguments = listOf(navArgument("qr") { type = NavType.StringType; defaultValue = "" }),
+                    arguments = listOf(navArgument("request") { type = NavType.LongType; defaultValue = 0L }),
                 ) { entry ->
-                    val qr = Uri.decode(entry.arguments?.getString("qr").orEmpty()).ifBlank { null }
+                    val request = entry.arguments?.getLong("request") ?: 0L
                     PairingScreen(
-                        initialQrUri = qr,
+                        initialQrUri = pendingPairing?.takeIf { it.first == request }?.second,
+                        onConsumeExternalQr = { if (pendingPairing?.first == request) pendingPairing = null },
                         onPairedSuccess = {
                             navController.popBackStack()
                             navigateToTab(MainTab.HOME)

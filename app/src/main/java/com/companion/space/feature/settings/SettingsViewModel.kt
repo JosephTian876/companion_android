@@ -428,6 +428,13 @@ class SettingsViewModel private constructor(
         }
     }
 
+    fun revokeTrustedHost(host: String) {
+        viewModelScope.launch {
+            val removed = runCatching { authRepository.revokeTrustedHost(host) }
+            showStatusHint(if (removed.isSuccess) "已撤销该主机的 HTTP 例外" else "未能保存撤销结果，请重试")
+        }
+    }
+
     fun revokeDevice(deviceId: String) {
         val pairing = authRepository.authState.value.pairingId
         viewModelScope.launch {
