@@ -777,7 +777,6 @@ class ReadTogetherViewModel @Inject constructor(
                 quotedParagraphIndex = index,
             )
         }
-        onVisibleParagraphChanged(index)
     }
 
     fun clearQuote() {
@@ -809,6 +808,23 @@ class ReadTogetherViewModel @Inject constructor(
         streamingBuffer.clear()
         internal.update { it.copy(isSendingChat = true, streamingReply = "") }
         questionTimeout = viewModelScope.launch {
+            // An earlier quote is context for the question, never a reading-progress change.
+            val book = state.activeServerBook
+            if (book != null && togetherSocketClient.isOwner && progressDebounceJob?.isActive == true) {
+                progressDebounceJob?.cancel()
+                togetherSocketClient.sendNovelProgress(
+                    bookId = book.id,
+                    chapterIndex = state.chapterIndex,
+                    paragraphIndex = state.paragraphIndex,
+                    progressSequence = progressSeq.incrementAndGet(),
+                )
+            }
+            if (pendingQuestion != id) return@launch
+            if (internal.value.activeServerBook?.id != book?.id || internal.value.chapterIndex != state.chapterIndex) {
+                pendingQuestion = null
+                internal.update { it.copy(isSendingChat = false, statusMessage = "阅读位置已变化，请确认后再提问") }
+                return@launch
+            }
             val sent = togetherSocketClient.sendTextPrompt(
                 text = effectiveText, selectedText = quoted, source = "reader_input", utteranceId = id,
                 readerPosition = state.activeServerBook?.let {
