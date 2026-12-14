@@ -694,7 +694,7 @@ class TravelCompanionCoordinator private constructor(
                         append(String.format(java.util.Locale.US, "已行进 %.1f km", snapshot.distanceKm))
                         if (snapshot.durationMin > 0) append(" · ${snapshot.durationMin} 分钟")
                     } else {
-                        append("行程已出发，实时同步轨迹")
+                        append("已出发，按位置共享设置更新近况")
                     }
                 }
                 else -> {

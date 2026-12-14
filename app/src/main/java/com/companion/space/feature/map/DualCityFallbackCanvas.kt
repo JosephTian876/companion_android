@@ -843,11 +843,11 @@ fun DualCityFallbackCanvas(
                 Text(
                     text = when {
                         locationSharingEnabled && !hasLocationPermission ->
-                            "请先授予定位权限，授权后将自动开始记录今日足迹（仅保存在本机空间）。"
+                            "还没有今日足迹。开启位置共享需先授权定位。"
                         locationSharingEnabled ->
-                            "已开启位置共享，正在获取今日首条足迹（轨迹仅保存在本机空间）。"
+                            "正在等待第一次定位。今日足迹保存在本机，小屋可从连续共享的位置了解移动路线。"
                         else ->
-                            "今日暂无足迹记录。开启位置共享后，轨迹仅保存在本机空间。"
+                            "今日暂无足迹。开启位置共享后，小屋会收到新位置。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,

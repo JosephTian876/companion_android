@@ -831,7 +831,6 @@ class GatewayApiClient(
         val normalized = request.copy(
             lat = request.lat?.let { roundToSixDecimals(it) },
             lng = request.lng?.let { roundToSixDecimals(it) },
-            trailPoints = request.trailPoints.takeLast(64),
         )
         val raw = executeJson(
             baseUrl = baseUrl,

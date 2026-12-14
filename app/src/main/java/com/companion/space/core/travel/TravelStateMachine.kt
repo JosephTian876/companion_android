@@ -242,7 +242,6 @@ class TravelStateMachine(
                     confidence = if (recentAirport || activeFlightPlan) 0.94 else 0.86,
                     tripPlanId = activeTripPlan?.planId?.takeIf { it.isNotBlank() },
                     reactionMode = reactionMode,
-                    includeTrail = false,
                 )
             }
         }
@@ -307,7 +306,6 @@ class TravelStateMachine(
                 confidence = 0.96,
                 tripPlanId = activeTripPlan?.planId?.takeIf { it.isNotBlank() },
                 reactionMode = reactionMode,
-                includeTrail = false,
             ).copy(
                 proactiveTravelMode = proactiveTravelModeWire ?: reactionMode.toProactiveTravelMode().wireValue,
                 source = "wifi_anchor",
@@ -452,7 +450,6 @@ class TravelStateMachine(
                 confidence = if (isFlightJumpLanding) 0.96 else 0.90,
                 tripPlanId = obs.activeTripPlan?.planId?.takeIf { it.isNotBlank() },
                 reactionMode = obs.reactionMode,
-                includeTrail = false,
             )
             // Start a fresh post-flight ground leg from the arrival airport/city
             tripOriginPlace = toRef
@@ -536,7 +533,6 @@ class TravelStateMachine(
                 confidence = confidence,
                 tripPlanId = obs.activeTripPlan?.planId?.takeIf { it.isNotBlank() },
                 reactionMode = obs.reactionMode,
-                includeTrail = false,
             )
             updateCursor(obs, currentCity, currentPlaceRef)
             return TravelStepResult(
@@ -595,7 +591,6 @@ class TravelStateMachine(
                     confidence = 0.93,
                     tripPlanId = obs.activeTripPlan?.planId?.takeIf { it.isNotBlank() },
                     reactionMode = obs.reactionMode,
-                    includeTrail = true,
                 )
                 updateCursor(obs, currentCity, airportRef)
                 return TravelStepResult(
@@ -649,7 +644,6 @@ class TravelStateMachine(
                 confidence = 0.95,
                 tripPlanId = obs.activeTripPlan?.planId?.takeIf { it.isNotBlank() },
                 reactionMode = obs.reactionMode,
-                includeTrail = true,
             )
             phase = TravelPhase.IDLE
             mode = TravelMode.UNKNOWN
@@ -774,7 +768,6 @@ class TravelStateMachine(
                 confidence = if (obs.geofenceEvent == GeofenceEventType.EXIT) 0.92 else 0.84,
                 tripPlanId = obs.activeTripPlan?.planId?.takeIf { it.isNotBlank() },
                 reactionMode = obs.reactionMode,
-                includeTrail = true,
             )
             updateCursor(obs, currentCity, currentPlaceRef)
             return TravelStepResult(
@@ -882,7 +875,6 @@ class TravelStateMachine(
                     confidence = if (enteredNamedDest || cityChangedAndSettled) 0.91 else 0.85,
                     tripPlanId = obs.activeTripPlan?.planId?.takeIf { it.isNotBlank() },
                     reactionMode = obs.reactionMode,
-                    includeTrail = true,
                 )
                 tripOriginPlace = destRef
                 tripStartAtMs = 0L
@@ -969,7 +961,6 @@ class TravelStateMachine(
                         confidence = 0.85,
                         tripPlanId = obs.activeTripPlan?.planId?.takeIf { it.isNotBlank() },
                         reactionMode = obs.reactionMode,
-                        includeTrail = true,
                     )
                 }
             }
@@ -1220,16 +1211,10 @@ class TravelStateMachine(
         confidence: Double,
         tripPlanId: String?,
         reactionMode: TravelReactionMode,
-        includeTrail: Boolean,
     ): TravelEventUploadRequest {
         lastEventAtByType[type] = timestampMs
         lastEmittedEventType = type.wireValue
         lastEmittedEventAtMs = timestampMs
-        val points = if (includeTrail && trailBuffer.isNotEmpty()) {
-            trailBuffer.takeLast(MAX_TRAIL_POINTS)
-        } else {
-            emptyList()
-        }
         return TravelEventUploadRequest(
             eventId = eventIdFactory(),
             eventType = type.wireValue,
@@ -1249,7 +1234,6 @@ class TravelStateMachine(
             confidence = roundTwoDecimals(confidence.coerceIn(0.0, 1.0)),
             tripPlanId = tripPlanId,
             reactionMode = reactionMode.wireValue,
-            trailPoints = points,
         )
     }
 

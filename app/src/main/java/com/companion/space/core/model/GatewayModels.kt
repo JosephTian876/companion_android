@@ -382,7 +382,6 @@ data class TravelEventUploadRequest(
     @SerialName("reaction_mode") val reactionMode: String = "milestones",
     @SerialName("proactive_travel_mode") val proactiveTravelMode: String? = null,
     val source: String? = null,
-    @SerialName("trail_points") val trailPoints: List<List<Double>> = emptyList(),
 )
 
 @Serializable

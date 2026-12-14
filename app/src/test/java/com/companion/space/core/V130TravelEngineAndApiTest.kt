@@ -127,7 +127,10 @@ class V130TravelEngineAndApiTest {
         assertEquals(TravelPhase.COMMUTING, commuteStep.phase)
         assertEquals(1, commuteStep.emittedEvents.size)
         assertEquals(TravelEventType.COMMUTING.wireValue, commuteStep.emittedEvents[0].eventType)
-        assertTrue(commuteStep.emittedEvents[0].trailPoints.size <= TravelStateMachine.MAX_TRAIL_POINTS)
+        val queued = Json { encodeDefaults = true }.encodeToString(
+            TravelEventUploadRequest.serializer(), commuteStep.emittedEvents[0],
+        )
+        assertFalse(queued.contains("trail_points"))
 
         // 4. Arrive at airport -> arrived_airport (and duplicate dwell tick does NOT double-emit!)
         val airportStep = sm.evaluate(
@@ -489,6 +492,7 @@ class V130TravelEngineAndApiTest {
             assertEquals("POST", recordedEventReq.method)
             assertEquals("/travel/event", recordedEventReq.path)
             val eventBody = recordedEventReq.body.readUtf8()
+            assertFalse(eventBody.contains("trail_points"))
             assertTrue(eventBody.contains("\"event_type\":\"flight_offline\""))
             assertTrue(eventBody.contains("\"type\":\"flight_offline\""))
             assertTrue(eventBody.contains("\"reaction_mode\":\"milestones\""))
