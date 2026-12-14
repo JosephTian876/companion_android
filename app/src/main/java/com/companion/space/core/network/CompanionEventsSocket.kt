@@ -124,7 +124,7 @@ class CompanionEventsSocket private constructor(
 
     private val running = AtomicBoolean(false)
     private val disabledForV1 = AtomicBoolean(false)
-    private val waitingForReconnect = AtomicBoolean(false)
+    @Volatile private var backoffJob: Job? = null
     private val networkCallbackRegistered = AtomicBoolean(false)
     private val retryCount = AtomicInteger(0)
     private val networkWakeCount = AtomicInteger(0)
@@ -210,6 +210,7 @@ class CompanionEventsSocket private constructor(
 
     fun currentBaseUrlSnapshot(): String = currentBaseUrl
 
+    @Synchronized
     fun start(
         baseUrl: String,
         onUnauthorizedRecover: (suspend (String) -> String?)? = null,
@@ -246,12 +247,13 @@ class CompanionEventsSocket private constructor(
         disabledForV1.set(false)
     }
 
+    @Synchronized
     fun stop() {
         running.set(false)
-        waitingForReconnect.set(false)
         unregisterNetworkCallback()
         reconnectJob?.cancel()
         reconnectJob = null
+        backoffJob = null
         tokenProvider = null
         unauthorizedRecoverProvider = null
         currentBaseUrl = ""
@@ -260,9 +262,9 @@ class CompanionEventsSocket private constructor(
         _isConnected.value = false
     }
 
+    @Synchronized
     fun triggerReconnectNow() {
         if (!running.get() || disabledForV1.get()) return
-        waitingForReconnect.set(false)
         reconnectJob?.cancel()
         activeSocket?.close(1001, "network_changed")
         activeSocket = null
@@ -276,10 +278,10 @@ class CompanionEventsSocket private constructor(
      * cancels any sleeping backoff timer immediately, resets retry attempt counter, and wakes
      * the WebSocket connection without waiting for the remainder of the backoff interval.
      */
+    @Synchronized
     internal fun onNetworkRestored(): Boolean {
         if (!running.get() || disabledForV1.get()) return false
-        if (_isConnected.value && !waitingForReconnect.get()) return false
-        waitingForReconnect.set(false)
+        if (_isConnected.value && !isWaitingForBackoff()) return false
         reconnectJob?.cancel()
         reconnectJob = null
         retryCount.set(0)
@@ -301,7 +303,8 @@ class CompanionEventsSocket private constructor(
         runCatching { cm.unregisterNetworkCallback(networkCallback) }
     }
 
-    internal fun isWaitingForBackoff(): Boolean = waitingForReconnect.get()
+    internal fun isWaitingForBackoff(): Boolean =
+        backoffJob?.let { it === reconnectJob && it.isActive } == true
     internal fun currentRetryCount(): Int = retryCount.get()
     internal fun lastBackoffDelayMs(): Long = lastScheduledDelayMs
     internal fun wakeCount(): Int = networkWakeCount.get()
@@ -311,6 +314,7 @@ class CompanionEventsSocket private constructor(
         scheduleReconnect()
     }
 
+    @Synchronized
     private fun connectAsync(explicitTokenOverride: String? = null) {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
@@ -334,9 +338,11 @@ class CompanionEventsSocket private constructor(
                 .header("X-Companion-Mobile-Token", token)
                 .build()
 
-            if (!isActive || !running.get()) return@launch
-            activeSocket?.cancel()
-            activeSocket = okHttpClient.newWebSocket(request, socketListener)
+            synchronized(this@CompanionEventsSocket) {
+                if (coroutineContext[Job] !== reconnectJob || !isActive || !running.get()) return@launch
+                activeSocket?.cancel()
+                activeSocket = okHttpClient.newWebSocket(request, socketListener)
+            }
         }
     }
 
@@ -415,22 +421,24 @@ class CompanionEventsSocket private constructor(
         }
     }
 
+    @Synchronized
     private fun scheduleReconnect() {
         reconnectJob?.cancel()
         val attempt = retryCount.getAndIncrement().coerceAtMost(MAX_BACKOFF_EXPONENT)
         val delayMs = computeJitteredBackoffMs(attempt, randomSource())
         lastScheduledDelayMs = delayMs
-        waitingForReconnect.set(true)
-        reconnectJob = scope.launch {
-            try {
-                delay(delayMs)
-            } finally {
-                waitingForReconnect.set(false)
-            }
-            if (isActive && running.get() && !disabledForV1.get()) {
-                connectAsync()
+        // A cancelled timer must never clear or wake the next timer.
+        val timer = scope.launch(start = CoroutineStart.LAZY) {
+            delay(delayMs)
+            synchronized(this@CompanionEventsSocket) {
+                if (coroutineContext[Job] === reconnectJob && isActive && running.get() && !disabledForV1.get()) {
+                    connectAsync()
+                }
             }
         }
+        backoffJob = timer
+        reconnectJob = timer
+        timer.start()
     }
 
     internal suspend fun dispatchRawMessage(rawText: String): CompanionPushEvent? {

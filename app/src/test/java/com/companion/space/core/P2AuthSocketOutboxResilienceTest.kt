@@ -233,7 +233,8 @@ class P2AuthSocketOutboxResilienceTest {
             randomSource = { 0.5 },
         )
         try {
-            socket.start(baseUrl = "http://127.0.0.1:6322") { "tok" }
+            // Hold the token lookup so the race is strictly between timers and route callbacks.
+            socket.start(baseUrl = "http://127.0.0.1:6322") { kotlinx.coroutines.awaitCancellation() }
             socket.scheduleReconnectForTest()
             assertTrue(socket.isWaitingForBackoff())
             val retryBefore = socket.currentRetryCount()
@@ -258,6 +259,15 @@ class P2AuthSocketOutboxResilienceTest {
             assertTrue(socket.onCapabilitiesChangedForTest(networkId = "net-200", hasRoute = true, transportMask = 2))
             assertEquals(wakesAfterFirst + 1, socket.wakeCount())
             assertEquals(0, socket.currentRetryCount())
+            repeat(80) {
+                val network = "synthetic-$it"
+                socket.scheduleReconnectForTest()
+                assertTrue(socket.onCapabilitiesChangedForTest(network, true, 2))
+                socket.scheduleReconnectForTest()
+                assertFalse(socket.onCapabilitiesChangedForTest(network, true, 2))
+                assertTrue(socket.isWaitingForBackoff())
+                assertEquals(1, socket.currentRetryCount())
+            }
         } finally {
             socket.stop()
         }
