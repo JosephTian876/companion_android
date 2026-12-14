@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import com.companion.space.core.activity.DeviceBatteryReceiver
 import com.companion.space.core.activity.DeviceBatterySnapshot
 import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.discovery.NetworkReconnectMonitor
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.LifeSignalBatchRequest
 import com.companion.space.core.model.LifeSignalPushResponse
@@ -24,12 +25,18 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
@@ -63,6 +70,8 @@ data class SystemContextSnapshot(
     val nextAlarm: NextAlarmSnapshot = NextAlarmSnapshot(),
     val battery: BatteryContextSnapshot = BatteryContextSnapshot(),
     val updatedAtMs: Long = 0L,
+    val quietConfirmedUntilMs: Long = 0L,
+    val quietReleasePending: Boolean = false,
 )
 
 /**
@@ -209,7 +218,11 @@ class SystemContextSignalManager @Inject constructor(
     private val deviceRouteDetector: DeviceRouteDetector,
     private val travelAppCategorySignal: TravelAppCategorySignal,
     private val travelCompanionCoordinator: TravelCompanionCoordinator,
+    private val network: NetworkReconnectMonitor? = null,
 ) {
+    private val delivery = Mutex()
+    private data class QuietWindow(val pairing: String, val expiresMs: Long)
+    private val quietWindow = MutableStateFlow<QuietWindow?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
     private val systemReceiverRegistered = AtomicBoolean(false)
@@ -270,15 +283,40 @@ class SystemContextSignalManager @Inject constructor(
 
         // Lazy lifecycle binding: only register OS callbacks & receivers when switches are enabled!
         scope.launch {
+            combine(quietWindow, snapshot) { window, state ->
+                listOfNotNull(window?.expiresMs, state.quietConfirmedUntilMs.takeIf { it > 0 }).minOrNull()
+            }.distinctUntilChanged().collectLatest { deadline ->
+                if (deadline == null) return@collectLatest
+                delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
+                expireQuietWindow(System.currentTimeMillis())
+            }
+        }
+        scope.launch {
+            network?.transitions?.collect { transition ->
+                if (!transition.isOnline || (quietWindow.value == null && !_snapshot.value.route.drivingQuietShield)) return@collect
+                if (privacySettingsStore.currentSettings().systemContextSignalsEnabled) {
+                    pushSystemContextNow(forcePush = true)
+                } else releaseQuietWindow()
+            }
+        }
+        scope.launch {
+            var observedPairing: String? = null
             privacySettingsStore.settings
                 .map { settings ->
-                    Pair(
+                    Triple(
+                        settings.pairingId,
                         settings.systemContextSignalsEnabled,
                         shouldKeepWifiAnchorActive(settings),
                     )
                 }
                 .distinctUntilChanged()
-                .collect { (systemSignalsOn, wifiAnchorNeeded) ->
+                .collect { (pairing, systemSignalsOn, wifiAnchorNeeded) ->
+                    if (observedPairing != pairing) {
+                        observedPairing = pairing
+                        quietWindow.value = null
+                        _snapshot.value = SystemContextSnapshot()
+                        lastPushedSignature = ""
+                    }
                     applyMonitoringState(
                         systemSignalsEnabled = systemSignalsOn,
                         wifiAnchorEnabled = wifiAnchorNeeded,
@@ -304,7 +342,8 @@ class SystemContextSignalManager @Inject constructor(
         } else {
             deviceRouteDetector.stopMonitoring()
             unregisterSystemSignalReceiverIfNeeded()
-            _snapshot.value = SystemContextSnapshot()
+            _snapshot.value = SystemContextSnapshot(quietReleasePending = quietWindow.value != null)
+            if (quietWindow.value != null) scope.launch { releaseQuietWindow() }
             lastChargingState = false
             lastPushedSignature = ""
             lastPushAtMs = 0L
@@ -371,6 +410,8 @@ class SystemContextSignalManager @Inject constructor(
             nextAlarm = nextAlarm,
             battery = battery,
             updatedAtMs = nowMs,
+            quietConfirmedUntilMs = if (route.drivingQuietShield) _snapshot.value.quietConfirmedUntilMs else 0L,
+            quietReleasePending = !route.drivingQuietShield && quietWindow.value != null,
         )
         _snapshot.value = next
         return next
@@ -405,18 +446,18 @@ class SystemContextSignalManager @Inject constructor(
         forcePush: Boolean = false,
         snapshotOverride: SystemContextSnapshot? = null,
         nowMs: Long = System.currentTimeMillis(),
-    ): GatewayResult<LifeSignalPushResponse>? {
+    ): GatewayResult<LifeSignalPushResponse>? = delivery.withLock {
         val settings = privacySettingsStore.currentSettings()
-        if (!settings.systemContextSignalsEnabled) return null
+        if (!settings.systemContextSignalsEnabled) return@withLock null
         val snap = snapshotOverride ?: refreshSnapshot()
 
-        val payload = SystemNativeSignalEvaluators.buildOutboundPayload(snap, settings) ?: return null
+        val payload = SystemNativeSignalEvaluators.buildOutboundPayload(snap, settings) ?: return@withLock null
         val sig = "${payload.wifiAnchor}|${payload.wifiSsid}|${payload.audioRoute}|${payload.drivingQuietShield}|${payload.dndActive}|${payload.nextAlarmHourBucket}|${payload.lowBatteryAlert}|${payload.morningUnplug}"
         if (!forcePush && sig == lastPushedSignature && (nowMs - lastPushAtMs) < MIN_PUSH_INTERVAL_MS) {
-            return null
+            return@withLock null
         }
         val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return null
+        if (baseUrl.isBlank()) return@withLock null
 
         val batch = LifeSignalBatchRequest(
             capturedAt = nowMs / 1000.0,
@@ -424,6 +465,9 @@ class SystemContextSignalManager @Inject constructor(
             proactiveTravelMode = settings.proactiveTravelMode.wireValue,
             systemContext = payload,
         )
+        val expiry = (payload.capturedAt * 1000L).toLong() + payload.ttlSeconds * 1000L
+        if (expiry <= nowMs) return@withLock null
+        if (payload.drivingQuietShield) quietWindow.value = QuietWindow(settings.pairingId, expiry)
         val res = authRepository.executeWithAutoAuthRetry(baseUrl) { activeBase, token ->
             val current = privacySettingsStore.currentSettings()
             if (current.pairingId != settings.pairingId || !current.systemContextSignalsEnabled ||
@@ -433,10 +477,55 @@ class SystemContextSignalManager @Inject constructor(
             else apiClient.uploadLifeSignals(activeBase, token, batch)
         }
         if (res is GatewayResult.Success && res.data.accepted && !res.data.serverUnsupported) {
-            lastPushedSignature = sig
-            lastPushAtMs = nowMs
+            val current = privacySettingsStore.currentSettings()
+            if (current.pairingId == settings.pairingId && current.systemContextSignalsEnabled) {
+                lastPushedSignature = sig
+                lastPushAtMs = nowMs
+                if (res.data.drivingQuietShield == payload.drivingQuietShield) {
+                    if (!payload.drivingQuietShield) quietWindow.value = null
+                    _snapshot.update {
+                        if (it.route.drivingQuietShield != payload.drivingQuietShield) it
+                        else it.copy(
+                            quietConfirmedUntilMs = if (payload.drivingQuietShield) expiry else 0L,
+                            quietReleasePending = false,
+                        )
+                    }
+                }
+            }
         }
-        return res
+        res
+    }
+
+    private fun expireQuietWindow(nowMs: Long) {
+        quietWindow.update { it?.takeIf { window -> window.expiresMs > nowMs } }
+        _snapshot.update {
+            it.copy(
+                quietReleasePending = it.quietReleasePending && quietWindow.value != null,
+                quietConfirmedUntilMs = it.quietConfirmedUntilMs.takeIf { until -> until > nowMs } ?: 0L,
+            )
+        }
+    }
+
+    private suspend fun releaseQuietWindow() = delivery.withLock {
+        val previous = quietWindow.value ?: return@withLock
+        val settings = privacySettingsStore.currentSettings()
+        if (settings.systemContextSignalsEnabled) return@withLock
+        val now = System.currentTimeMillis()
+        if (previous.pairing != settings.pairingId || now >= previous.expiresMs) {
+            quietWindow.value = null
+            _snapshot.update { it.copy(quietReleasePending = false) }
+            return@withLock
+        }
+        val result = authRepository.executeWithAutoAuthRetry { base, token ->
+            val latest = privacySettingsStore.currentSettings()
+            if (latest.pairingId != previous.pairing || latest.systemContextSignalsEnabled) {
+                GatewayResult.Error("共享设置已变更")
+            } else apiClient.clearDrivingQuiet(base, token, now / 1000.0)
+        }
+        if (result is GatewayResult.Success && result.data.accepted && result.data.drivingQuietShield == false) {
+            quietWindow.value = null
+            _snapshot.update { it.copy(quietReleasePending = false, quietConfirmedUntilMs = 0L) }
+        }
     }
 
     private suspend fun handleInstantWifiHomeArrival() {

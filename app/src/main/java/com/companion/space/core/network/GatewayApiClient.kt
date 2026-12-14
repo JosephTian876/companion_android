@@ -775,6 +775,30 @@ class GatewayApiClient(
         baseUrl: String,
         sessionToken: String,
         request: LifeSignalBatchRequest,
+    ): GatewayResult<LifeSignalPushResponse> =
+        postLifeSignals(baseUrl, sessionToken, json.encodeToString(request))
+
+    suspend fun clearDrivingQuiet(
+        baseUrl: String,
+        sessionToken: String,
+        capturedAt: Double,
+    ): GatewayResult<LifeSignalPushResponse> {
+        val body = buildJsonObject {
+            put("captured_at", capturedAt)
+            put("system_context", buildJsonObject {
+                put("captured_at", capturedAt)
+                put("ttl_seconds", 7_200)
+                put("car_bluetooth_connected", false)
+                put("driving_quiet_shield", false)
+            })
+        }
+        return postLifeSignals(baseUrl, sessionToken, body.toString())
+    }
+
+    private suspend fun postLifeSignals(
+        baseUrl: String,
+        sessionToken: String,
+        body: String,
     ): GatewayResult<LifeSignalPushResponse> {
         if (capabilityCache != null && !capabilityCache.get(baseUrl).lifeSignalsSupported) {
             return GatewayResult.Success(
@@ -790,7 +814,7 @@ class GatewayApiClient(
             path = "/device/life-signals",
             method = "POST",
             authToken = sessionToken,
-            bodyJson = json.encodeToString(request),
+            bodyJson = body,
         )
         return when (raw) {
             is RawResponse.Failure -> raw.toError()
@@ -815,6 +839,7 @@ class GatewayApiClient(
                 GatewayResult.Success(
                     LifeSignalPushResponse(
                         accepted = dataObj?.booleanField("accepted") == true,
+                        drivingQuietShield = dataObj?.booleanField("driving_quiet_shield"),
                         count = dataObj?.intField("count") ?: 0,
                         serverUnsupported = false,
                     ),

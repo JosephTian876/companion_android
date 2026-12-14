@@ -508,7 +508,7 @@ fun LifeSignalsSettingsSection(
                     else -> "Wi-Fi · 移动网络"
                 }
                 val routeTag = when (systemContext.route.audioRoute) {
-                    "car_audio" -> "车载蓝牙 · 行车静音"
+                    "car_audio" -> "检测到车载蓝牙"
                     "headphones" -> "耳机通勤中"
                     else -> "扬声器"
                 }
@@ -628,13 +628,23 @@ fun LifeSignalsSettingsSection(
                 ) {
                     Icon(Icons.Rounded.DirectionsCar, contentDescription = null, tint = colors.accentPrimary, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "检测到车载蓝牙：已自动开启行车静音护航，抵达后再温柔推送消息",
+                        text = if (systemContext.quietConfirmedUntilMs > System.currentTimeMillis()) {
+                            "小屋已确认暂停部分主动提醒。"
+                        } else "本机已检测到车载设备，行车静音尚未得到小屋确认。",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textPrimary,
                     )
                 }
             }
         }
+    }
+
+    if (systemContext.quietReleasePending) {
+        Text(
+            "本机已停止行车静音，等待小屋确认解除。",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+        )
     }
 
     if (showCustomAppPicker) {

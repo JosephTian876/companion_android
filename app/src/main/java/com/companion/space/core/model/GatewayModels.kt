@@ -617,6 +617,7 @@ data class LifeSignalCardPayload(
 
 @Serializable
 data class SystemContextSignalPayload(
+    @SerialName("ttl_seconds") val ttlSeconds: Int = 7_200,
     @SerialName("wifi_anchor") val wifiAnchor: String? = null,
     @SerialName("wifi_ssid") val wifiSsid: String? = null,
     @SerialName("audio_route") val audioRoute: String? = null,
@@ -648,7 +649,8 @@ data class LifeSignalBatchRequest(
 
 @Serializable
 data class LifeSignalPushResponse(
-    val accepted: Boolean = true,
+    val accepted: Boolean = false,
+    @SerialName("driving_quiet_shield") val drivingQuietShield: Boolean? = null,
     val count: Int = 0,
     val serverUnsupported: Boolean = false,
 )

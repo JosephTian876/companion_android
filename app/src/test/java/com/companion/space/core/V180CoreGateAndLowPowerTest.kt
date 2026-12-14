@@ -647,6 +647,12 @@ class V180CoreGateAndLowPowerTest {
             assertTrue("Expected Success after 401 refresh retry, got $result", result is GatewayResult.Success)
             assertEquals(1, authRepo.refreshCallCount.get())
             assertEquals(listOf("Bearer expired_tok", "Bearer fresh_tok"), receivedAuthHeaders)
+            assertNull(manager.pushSystemContextNow(
+                forcePush = true,
+                snapshotOverride = snap,
+                nowMs = snap.updatedAtMs + 7_200_001L,
+            ))
+            assertEquals(2, callCounter.get())
         } finally {
             dsScope.cancel()
             server.shutdown()

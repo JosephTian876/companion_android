@@ -156,8 +156,10 @@ object TodayRhythmPlanner {
                         key = key,
                         kind = RhythmItemKind.AUDIO_ROUTE,
                         emoji = "🚗",
-                        title = "行车静音护航中",
-                        subtitle = "驾驶期间自动放轻打扰，一路平安",
+                        title = "检测到车载设备",
+                        subtitle = if (systemContext.quietConfirmedUntilMs > nowMs) {
+                            "小屋已确认暂停部分主动提醒"
+                        } else "行车静音尚未得到小屋确认",
                         isWarmAccent = true,
                         isDismissible = true,
                     )
