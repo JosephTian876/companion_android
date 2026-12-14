@@ -177,10 +177,10 @@ class CompanionMiniWidget : GlanceAppWidget() {
                 maxLines = if (isExpanded) 3 else 2,
             )
 
-            if (isExpanded && snapshot.formattedUpdatedTime().isNotBlank()) {
+            if (isExpanded && snapshot.syncLabel().isNotBlank()) {
                 Spacer(modifier = GlanceModifier.height(4.dp))
                 Text(
-                    text = "${snapshot.formattedUpdatedTime()} 已同步",
+                    text = snapshot.syncLabel(),
                     style = TextStyle(
                         color = palette.secondaryInk,
                         fontSize = 12.sp,

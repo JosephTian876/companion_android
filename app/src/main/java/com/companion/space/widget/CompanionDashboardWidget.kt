@@ -202,13 +202,13 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                     maxLines = if (isCompact) 1 else if (isExpanded) 3 else 2,
                 )
                 Spacer(modifier = GlanceModifier.height(5.dp))
-                val syncTime = snapshot.formattedUpdatedTime()
+                val syncTime = snapshot.syncLabel()
                 val weatherSummary = listOf(
                     snapshot.companionCity,
                     snapshot.companionLocalTime,
                     snapshot.companionWeatherLabel,
                     snapshot.formattedCompanionTemp(),
-                    if (isExpanded && syncTime.isNotBlank()) "同步 $syncTime" else "",
+                    if (isExpanded) syncTime else "",
                 ).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "此刻安静陪伴中" }
                 Text(
                     text = weatherSummary,

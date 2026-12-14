@@ -90,7 +90,7 @@ class RefreshCompanionWidgetAction : ActionCallback {
         val refreshedViaGateway = runCatching {
             val result = withTimeoutOrNull(SYNC_TIMEOUT_MS) {
                 val presenceOk = entryPoint?.companionRepository()?.refreshAll() is GatewayResult.Success
-                val bundleOk = entryPoint?.companionRepository()?.refreshWidgetDualCitySnapshot() == true
+                val bundleOk = !presenceOk && entryPoint?.companionRepository()?.refreshWidgetDualCitySnapshot() == true
                 presenceOk || bundleOk
             }
             result == true
@@ -105,7 +105,7 @@ class RefreshCompanionWidgetAction : ActionCallback {
         }
 
         if (!refreshedViaGateway) {
-            // Even offline or on gateway error, update timestamp & re-render all Glance widgets cleanly
+            // Keep the last confirmed time while showing this failed attempt.
             WidgetStateStore.touchAndRefreshAll(appContext)
         }
     }

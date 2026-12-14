@@ -8,6 +8,7 @@ import com.companion.space.core.model.AuthState
 import com.companion.space.core.model.ConnectionState
 import com.companion.space.core.model.DiscoveredGateway
 import com.companion.space.core.model.GatewayResult
+import com.companion.space.core.model.GatewayStatusData
 import com.companion.space.core.model.PairRequest
 import com.companion.space.core.model.PairedDeviceInfo
 import com.companion.space.core.model.ParsedQrPairingUri
@@ -342,6 +343,37 @@ class AuthRepositoryImpl internal constructor(
                 _authState.value = authState.value.copy(connectionState = next, statusMessage = message)
             }
             error
+        }
+
+    override suspend fun confirmStatus(pairingId: String, status: GatewayStatusData): Boolean =
+        commitMutex.withLock {
+            val current = authState.value
+            if (!current.hasSession || current.pairingId != pairingId) return@withLock false
+            fun conflicts(known: String, confirmed: String) =
+                known.isNotBlank() && confirmed.isNotBlank() && known != confirmed
+            if (conflicts(current.userId, status.userId) || conflicts(current.gatewayId, status.gatewayId) ||
+                conflicts(current.personaId, status.personaId) || conflicts(current.deviceId, status.deviceId)
+            ) {
+                disconnectLocked(ConnectionState.AUTH_EXPIRED, "小屋的配对身份已变更，请重新扫码配对")
+                return@withLock false
+            }
+            if (status.userId.isBlank() || status.gatewayId.isBlank() || status.personaId.isBlank()) {
+                return@withLock !current.hasVerifiedOwner
+            }
+            val caps = status.capabilities
+            val cached = (tokenVault.readTokens() as? VaultReadResult.Success)?.value ?: return@withLock false
+            val confirmed = cached.copy(
+                gatewayId = status.gatewayId,
+                userId = status.userId,
+                personaId = status.personaId,
+                momentReceipts = caps.momentReceipts,
+                refreshRetryNonce = caps.refreshRetryNonce,
+            )
+            if (cached != confirmed) {
+                if (tokenVault.saveTokens(confirmed).isFailure) return@withLock false
+                publish(current.baseUrl, confirmed, "已连接陪伴小屋")
+            }
+            true
         }
 
     override suspend fun getActiveSessionToken(): String? {

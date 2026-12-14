@@ -14,6 +14,9 @@ import java.io.File
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import android.graphics.BitmapFactory
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -46,6 +49,20 @@ class CompanionAvatarSyncer @Inject constructor(
         }
     }
 
+    @Volatile private var pairing: String? = null
+
+    @Synchronized
+    fun bindPairing(id: String?) {
+        if (pairing == id) return
+        pairing = id
+        val prefs = context.getSharedPreferences("companion_avatar", Context.MODE_PRIVATE)
+        if (id == null || id != prefs.getString("owner", null)) {
+            resetAvatarProbeCache()
+            cachedAvatarFile().delete()
+            prefs.edit().putString("owner", id).apply()
+        }
+    }
+
     fun cachedAvatarFile(): File = File(context.filesDir, SYNCED_AVATAR_FILENAME)
 
     fun getExistingCachedAvatarPath(): String =
@@ -64,17 +81,18 @@ class CompanionAvatarSyncer @Inject constructor(
         bearerToken: String?,
         rawAvatarUrl: String,
     ): String = withContext(Dispatchers.IO) {
+        val owner = pairing
         val cleanBase = baseUrl.trim().trimEnd('/')
         val resolvedPrimary = resolveAvatarUrl(cleanBase, rawAvatarUrl)
 
         // 1. Direct data:image/...;base64,... URI -> decode and cache immediately
         if (resolvedPrimary.startsWith("data:image", ignoreCase = true)) {
             decodeDataUrlBytes(resolvedPrimary)?.let { bytes ->
-                if (saveBytesAtomically(bytes)) {
+                if (saveBytesAtomically(bytes, owner)) {
                     return@withContext cachedAvatarFile().absolutePath
                 }
             }
-            return@withContext resolvedPrimary
+            return@withContext ""
         }
 
         // 2. Build ordered candidate image URLs (primary + gateway probes)
@@ -92,11 +110,11 @@ class CompanionAvatarSyncer @Inject constructor(
                 val resolvedPersona = resolveAvatarUrl(cleanBase, personaAvatar)
                 if (resolvedPersona.startsWith("data:image", ignoreCase = true)) {
                     decodeDataUrlBytes(resolvedPersona)?.let { bytes ->
-                        if (saveBytesAtomically(bytes)) {
+                        if (saveBytesAtomically(bytes, owner)) {
                             return@withContext cachedAvatarFile().absolutePath
                         }
                     }
-                    return@withContext resolvedPersona
+                    return@withContext ""
                 }
                 if (resolvedPersona.startsWith("http://", ignoreCase = true) ||
                     resolvedPersona.startsWith("https://", ignoreCase = true)
@@ -113,7 +131,7 @@ class CompanionAvatarSyncer @Inject constructor(
 
         for (candidate in candidates) {
             val outcome = downloadImageBytesWithStatus(candidate, cleanBase, bearerToken)
-            if (outcome.bytes != null && saveBytesAtomically(outcome.bytes)) {
+            if (outcome.bytes != null && saveBytesAtomically(outcome.bytes, owner)) {
                 if (candidate == "$cleanBase/avatar") {
                     avatarEndpoint404ByServer.remove(serverKey)
                 }
@@ -174,8 +192,11 @@ class CompanionAvatarSyncer @Inject constructor(
                 if (ct.contains("text/html") || ct.contains("application/json")) {
                     return@use AvatarDownloadOutcome(bytes = null, httpCode = resp.code)
                 }
-                val bytes = resp.body?.bytes()
-                    ?: return@use AvatarDownloadOutcome(bytes = null, httpCode = resp.code)
+                val body = resp.body ?: return@use AvatarDownloadOutcome()
+                if (body.contentLength() > MAX_BYTES || body.source().request(MAX_BYTES + 1L)) {
+                    return@use AvatarDownloadOutcome()
+                }
+                val bytes = body.source().readByteArray()
                 if (bytes.size < 100) {
                     return@use AvatarDownloadOutcome(bytes = null, httpCode = resp.code)
                 }
@@ -184,19 +205,23 @@ class CompanionAvatarSyncer @Inject constructor(
         }.getOrDefault(AvatarDownloadOutcome())
     }
 
-    private fun saveBytesAtomically(bytes: ByteArray): Boolean = runCatching {
+    @Synchronized
+    private fun saveBytesAtomically(bytes: ByteArray, owner: String?): Boolean {
+        if (pairing != owner || bytes.size !in 100..MAX_BYTES) return false
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        if (options.outWidth !in 1..8192 || options.outHeight !in 1..8192) return false
         val target = cachedAvatarFile()
-        val tmp = File(target.parentFile, "${SYNCED_AVATAR_FILENAME}.tmp")
-        tmp.writeBytes(bytes)
-        if (target.exists()) target.delete()
-        if (!tmp.renameTo(target)) {
-            target.writeBytes(bytes)
-            tmp.delete()
-        }
-        true
-    }.getOrDefault(false)
+        val tmp = File(target.parentFile, "$SYNCED_AVATAR_FILENAME.tmp")
+        return runCatching {
+            tmp.writeBytes(bytes)
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            true
+        }.onFailure { tmp.delete() }.getOrDefault(false)
+    }
 
     companion object {
+        private const val MAX_BYTES = 5 * 1024 * 1024
         const val SYNCED_AVATAR_FILENAME = "synced_companion_avatar.png"
 
         /**

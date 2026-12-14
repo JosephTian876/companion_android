@@ -69,6 +69,8 @@ interface AuthRepository {
     suspend fun refreshOrRecoverSession(): GatewayResult<AuthSessionData>
     suspend fun refreshOrRecoverSession(failedSessionToken: String?): GatewayResult<AuthSessionData> =
         refreshOrRecoverSession()
+    suspend fun confirmStatus(pairingId: String, status: GatewayStatusData): Boolean =
+        authState.value.pairingId == pairingId
     suspend fun getActiveSessionToken(): String?
     suspend fun getGatewayBaseUrl(): String
     /** Non-blocking memory snapshot of the latest active session token for Coil/OkHttp interceptors. */

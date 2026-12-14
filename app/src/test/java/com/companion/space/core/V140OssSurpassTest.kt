@@ -25,6 +25,7 @@ import com.companion.space.core.icon.LauncherAliasBridge
 import com.companion.space.core.icon.PinnedShortcutBridge
 import com.companion.space.core.model.AuthSessionData
 import com.companion.space.core.model.AuthState
+import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.DiaryEntry
 import com.companion.space.core.model.DiscoveredGateway
 import com.companion.space.core.model.GatewayResult
@@ -634,13 +635,22 @@ class V140OssSurpassTest {
         assertEquals(WidgetLayoutTier.STANDARD, WidgetResponsiveLayout.resolveDashboardTier(DpSize(270.dp, 255.dp)))
         assertEquals(WidgetLayoutTier.EXPANDED, WidgetResponsiveLayout.resolveDashboardTier(DpSize(340.dp, 310.dp)))
 
-        // Execute silent 1-tap RefreshCompanionWidgetAction offline safely (no crash, updates timestamp)
+        // Execute silent 1-tap RefreshCompanionWidgetAction offline safely, without moving the last confirmed time
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val before = WidgetStateStore.readSnapshot(context)
         val dummyGlanceId = object : GlanceId {}
         RefreshCompanionWidgetAction().onAction(context, dummyGlanceId, actionParametersOf())
         val updatedSnap = WidgetStateStore.readSnapshot(context)
-        assertTrue("Silent widget refresh must update snapshot timestamp", updatedSnap.updatedAtMs > 0L)
-        assertTrue(updatedSnap.formattedUpdatedTime().matches(Regex("^\\d{2}:\\d{2}$")))
+        assertTrue(updatedSnap.lastAttemptMs > 0L)
+        assertEquals(before.updatedAtMs, updatedSnap.updatedAtMs)
+        assertTrue(updatedSnap.syncLabel().contains("离线"))
+        val confirmed = updatedSnap.copy(updatedAtMs = updatedSnap.lastAttemptMs + 10L)
+        assertTrue(confirmed.syncLabel().contains("已同步"))
+        WidgetStateStore.bindPairing(context, "a")
+        WidgetStateStore.updateFromPresence(context, CompanionPresence(roleName = "A"))
+        assertEquals("A", WidgetStateStore.readSnapshot(context).roleName)
+        WidgetStateStore.bindPairing(context, "b")
+        assertEquals("伙伴", WidgetStateStore.readSnapshot(context).roleName)
     }
 
     private class FakeAuthRepository(

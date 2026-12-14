@@ -391,11 +391,7 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = null,
         )
-        val decoded = raw.decodeEnvelopeData(GatewayStatusData.serializer())
-        if (decoded is GatewayResult.Success) {
-            capabilityCache?.updateFromStatus(baseUrl, decoded.data)
-        }
-        return decoded
+        return raw.decodeEnvelopeData(GatewayStatusData.serializer())
     }
 
     suspend fun fetchPersona(

@@ -15,6 +15,7 @@ import com.companion.space.core.model.RoomProposalEvent
 import com.companion.space.core.security.PrivateNetworkPolicy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -138,7 +139,7 @@ class CompanionEventsSocket private constructor(
     @Volatile
     private var tokenProvider: (suspend () -> String?)? = null
     @Volatile
-    private var unauthorizedRecoverProvider: (suspend () -> String?)? = null
+    private var unauthorizedRecoverProvider: (suspend (String) -> String?)? = null
     @Volatile
     private var lastNetworkFingerprint: String? = null
 
@@ -208,7 +209,7 @@ class CompanionEventsSocket private constructor(
 
     fun start(
         baseUrl: String,
-        onUnauthorizedRecover: (suspend () -> String?)? = null,
+        onUnauthorizedRecover: (suspend (String) -> String?)? = null,
         sessionTokenProvider: suspend () -> String?,
     ) {
         val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
@@ -247,6 +248,9 @@ class CompanionEventsSocket private constructor(
         unregisterNetworkCallback()
         reconnectJob?.cancel()
         reconnectJob = null
+        tokenProvider = null
+        unauthorizedRecoverProvider = null
+        currentBaseUrl = ""
         activeSocket?.close(1000, "client_stop")
         activeSocket = null
         _isConnected.value = false
@@ -309,8 +313,9 @@ class CompanionEventsSocket private constructor(
             if (!running.get() || disabledForV1.get()) return@launch
             val token = explicitTokenOverride?.takeIf { it.isNotBlank() }
                 ?: runCatching { tokenProvider?.invoke() }.getOrNull()
+            if (!isActive || !running.get()) return@launch
             if (token.isNullOrBlank()) {
-                scheduleReconnect()
+                stop()
                 return@launch
             }
             val wsUrl = toEventsWsUrl(currentBaseUrl)
@@ -325,6 +330,7 @@ class CompanionEventsSocket private constructor(
                 .header("X-Companion-Mobile-Token", token)
                 .build()
 
+            if (!isActive || !running.get()) return@launch
             activeSocket?.cancel()
             activeSocket = okHttpClient.newWebSocket(request, socketListener)
         }
@@ -342,8 +348,9 @@ class CompanionEventsSocket private constructor(
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (activeSocket !== webSocket) return
-            scope.launch {
-                parseAndEmit(text)
+            // OkHttp delivers messages serially for a connection. Preserve that order.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                if (activeSocket === webSocket) dispatchRawMessage(text)
             }
         }
 
@@ -383,7 +390,9 @@ class CompanionEventsSocket private constructor(
                 if (recover != null && running.get() && consecutiveAuthFailures.incrementAndGet() <= 1) {
                     reconnectJob?.cancel()
                     reconnectJob = scope.launch {
-                        val repairedToken = runCatching { recover.invoke() }.getOrNull()
+                        val failedToken = webSocket.request().header("X-Companion-Mobile-Token").orEmpty()
+                        val repairedToken = runCatching { recover(failedToken) }.getOrNull()
+                        if (!isActive) return@launch
                         if (!repairedToken.isNullOrBlank() && running.get() && !disabledForV1.get()) {
                             connectAsync(explicitTokenOverride = repairedToken)
                         } else {
@@ -418,10 +427,6 @@ class CompanionEventsSocket private constructor(
                 connectAsync()
             }
         }
-    }
-
-    private suspend fun parseAndEmit(rawText: String) {
-        dispatchRawMessage(rawText)
     }
 
     internal suspend fun dispatchRawMessage(rawText: String): CompanionPushEvent? {

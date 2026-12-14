@@ -28,6 +28,12 @@ import com.companion.space.core.preferences.ServerCapabilities
 import com.companion.space.core.preferences.ServerCapabilityCache
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.companion.space.widget.WidgetStateStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -99,9 +105,7 @@ class CompanionRepositoryImpl @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _presence = MutableStateFlow(
-        CompanionPresence(avatarUrl = avatarSyncer.getExistingCachedAvatarPath()),
-    )
+    private val _presence = MutableStateFlow(CompanionPresence())
     override val presence: StateFlow<CompanionPresence> = _presence.asStateFlow()
 
     private val _gatewayStatus = MutableStateFlow<GatewayStatusData?>(null)
@@ -151,37 +155,54 @@ class CompanionRepositoryImpl @Inject constructor(
 
     override val nowPlaying: StateFlow<NowPlayingInfo?> = NowPlayingListenerService.nowPlaying
 
-    private var eventCollectorJob: Job? = null
-    private var networkCollectorJob: Job? = null
+    private val foreground = MutableStateFlow(false)
     private var mapRefreshJob: Job? = null
+
+    init {
+        scope.launch {
+            var activePairing: String? = null
+            combine(authRepository.authState, foreground) { auth, visible ->
+                (if (auth.hasSession) auth.pairingId else null) to visible
+            }.distinctUntilChanged().collectLatest { (pairing, visible) ->
+                if (pairing != activePairing) {
+                    activePairing = pairing
+                    _presence.value = CompanionPresence()
+                    _gatewayStatus.value = null
+                    _memorySummary.value = null
+                    _handoffOffer.value = null
+                    _mapSceneState.value = null
+                    avatarSyncer.bindPairing(pairing)
+                    WidgetStateStore.bindPairing(context, pairing)
+                }
+                if (pairing != null && visible) {
+                    try {
+                        runRealtimePush(pairing)
+                    } finally {
+                        eventsSocket.stop()
+                        mapRefreshJob?.cancel()
+                        networkReconnectMonitor.releaseMonitoring(NetworkReconnectMonitor.OWNER_REALTIME_PUSH_UI)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pairingChanged(pairing: String) = authRepository.authState.value.pairingId != pairing
+    private fun stalePairing() = GatewayResult.Error("配对已变更，请重新确认", errorCode = "pairing_changed")
 
     override suspend fun refreshAll(): GatewayResult<CompanionPresence> {
         var baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) {
             return GatewayResult.Error("尚未配置电脑端连接地址")
         }
-        serverCapabilityCache.setActiveServer(baseUrl)
-
-        var statusRes = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.fetchStatus(activeBase, token)
+        val pairing = authRepository.authState.value.pairingId
+        val statusRes = authRepository.executeWithAutoAuthRetry(allowEndpointFailover = true) { url, token ->
+            apiClient.fetchStatus(url, token)
         }
         baseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
-        if (statusRes is GatewayResult.Error && statusRes.httpCode == 0) {
-            val switched = authRepository.probeAndSwitchHealthyEndpoint()
-            if (!switched.isNullOrBlank() && switched != baseUrl) {
-                baseUrl = switched
-                serverCapabilityCache.setActiveServer(baseUrl)
-                eventsSocket.start(
-                    baseUrl = baseUrl,
-                    onUnauthorizedRecover = ::recoverSessionTokenForSocket,
-                    sessionTokenProvider = { authRepository.getActiveSessionToken() },
-                )
-                statusRes = withAutoAuthRetry(baseUrl) { activeBase, token ->
-                    apiClient.fetchStatus(activeBase, token)
-                }
-            }
-        }
+        if (pairingChanged(pairing)) return stalePairing()
         if (statusRes is GatewayResult.Success) {
+            if (!authRepository.confirmStatus(pairing, statusRes.data)) return stalePairing()
             _gatewayStatus.value = statusRes.data
             serverCapabilityCache.updateFromStatus(baseUrl, statusRes.data)
         }
@@ -194,7 +215,10 @@ class CompanionRepositoryImpl @Inject constructor(
             )
         }
         baseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
-        if (statusRes !is GatewayResult.Success && presenceRes is GatewayResult.Success) {
+        if (pairingChanged(pairing)) return stalePairing()
+        if (statusRes !is GatewayResult.Success && presenceRes is GatewayResult.Success &&
+            !serverCapabilityCache.get(baseUrl).statusProbed
+        ) {
             serverCapabilityCache.markMapAvailability(baseUrl, presenceRes.data.mapAvailable)
         }
 
@@ -219,14 +243,16 @@ class CompanionRepositoryImpl @Inject constructor(
             _mapSceneState.value = null
             null
         }
+        if (pairingChanged(pairing)) return stalePairing()
         val fetchedScene = (sceneRes as? GatewayResult.Success)?.data
         if (fetchedScene != null) {
             _mapSceneState.value = fetchedScene
         }
 
         if (presenceRes is GatewayResult.Success) {
-            val enriched = enrichPresenceWithMapScene(presenceRes.data, fetchedScene)
+            val enriched = enrichPresenceWithMapScene(presenceRes.data, fetchedScene ?: _mapSceneState.value)
             val resolved = normalizePresence(baseUrl, enriched).copy(mapAvailable = canQueryMapBackend)
+            if (pairingChanged(pairing)) return stalePairing()
             _presence.value = resolved
             WidgetStateStore.updateFromPresence(context, resolved)
             scope.launch { runCatching { refreshMemorySummary() } }
@@ -235,6 +261,7 @@ class CompanionRepositoryImpl @Inject constructor(
         if (fetchedScene != null) {
             val fallbackPresence = enrichPresenceWithMapScene(_presence.value, fetchedScene)
             val resolved = normalizePresence(baseUrl, fallbackPresence).copy(mapAvailable = canQueryMapBackend)
+            if (pairingChanged(pairing)) return stalePairing()
             _presence.value = resolved
             WidgetStateStore.updateFromPresence(context, resolved)
             return GatewayResult.Success(resolved)
@@ -261,167 +288,159 @@ class CompanionRepositoryImpl @Inject constructor(
     }
 
     override fun startRealtimePush() {
-        networkReconnectMonitor.acquireMonitoring(NetworkReconnectMonitor.OWNER_REALTIME_PUSH_UI)
-
-        if (eventCollectorJob?.isActive != true) {
-            eventCollectorJob = scope.launch {
-                eventsSocket.events.collect { event ->
-                    val baseUrl = authRepository.getGatewayBaseUrl()
-                    when (event) {
-                        is CompanionPushEvent.PresenceUpdate -> {
-                            if (baseUrl.isNotBlank() && !serverCapabilityCache.get(baseUrl).statusProbed) {
-                                serverCapabilityCache.markMapAvailability(baseUrl, event.presence.mapAvailable)
-                            }
-                            val mapEnabledNow = baseUrl.isNotBlank() && mapFeatureGate.currentEffectiveMapEnabled(baseUrl)
-                            val serverCaps = if (baseUrl.isNotBlank()) serverCapabilityCache.get(baseUrl) else null
-                            val serverHasMap = when {
-                                serverCaps != null && serverCaps.statusProbed -> serverCaps.mapAvailable
-                                else -> event.presence.mapAvailable
-                            }
-                            val effectiveMapAvailable = mapEnabledNow && serverHasMap
-                            val resolved = normalizePresence(baseUrl, event.presence)
-                                .copy(mapAvailable = effectiveMapAvailable)
-                            _presence.value = resolved
-                            WidgetStateStore.updateFromPresence(context, resolved)
-                            WidgetStateStore.updateMapEnabled(context, effectiveMapAvailable)
-                        }
-                        is CompanionPushEvent.HandoffOfferReceived -> {
-                            _handoffOffer.value = event.offer
-                            hapticFeedbackEngine.perform(HapticEmotion.GENTLE_ALERT)
-                        }
-                        is CompanionPushEvent.LocationEnriched -> {
-                            _gatewayStatus.value = _gatewayStatus.value?.copy(location = event.snapshot)
-                        }
-                        is CompanionPushEvent.RoomCoBuildDelta -> {
-                            _mapLiveEvents.tryEmit(event)
-                            val delta = event.delta
-                            if (!delta.actor.equals("user", ignoreCase = true)) {
-                                hapticFeedbackEngine.perform(HapticEmotion.COMPANION_REPLY)
-                            }
-                            val summaryQuote = delta.narration.ifBlank {
-                                delta.diffSummary.firstOrNull().orEmpty()
-                            }
-                            WidgetStateStore.updateFromMapActivity(
-                                context = context,
-                                roomName = delta.roomName,
-                                activityHint = if (summaryQuote.isNotBlank()) "布置房间" else "",
-                                shortQuote = summaryQuote,
-                            )
-                            apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
-                            scheduleMapSceneRefresh()
-                        }
-                        is CompanionPushEvent.RoomProposalCreated -> {
-                            _mapLiveEvents.tryEmit(event)
-                            val prop = event.proposal
-                            if (!prop.actor.equals("user", ignoreCase = true)) {
-                                hapticFeedbackEngine.perform(HapticEmotion.GENTLE_ALERT)
-                            }
-                            val quote = prop.narration.ifBlank { prop.summary }
-                            if (quote.isNotBlank()) {
-                                WidgetStateStore.updateFromMapActivity(
-                                    context = context,
-                                    activityHint = "发来房间改造提案",
-                                    shortQuote = quote,
-                                )
-                            }
-                            scheduleMapSceneRefresh()
-                        }
-                        is CompanionPushEvent.RoomProposalDecided -> {
-                            _mapLiveEvents.tryEmit(event)
-                            if (event.decision.decision.equals("approved", ignoreCase = true) ||
-                                event.decision.status.equals("approved", ignoreCase = true)
-                            ) {
-                                apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
-                                scheduleMapSceneRefresh()
-                            }
-                        }
-                        is CompanionPushEvent.IndoorLayoutUpdated -> {
-                            _mapLiveEvents.tryEmit(event)
-                            apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
-                            scheduleMapSceneRefresh()
-                        }
-                        is CompanionPushEvent.PhotoPinned -> {
-                            _mapLiveEvents.tryEmit(event)
-                            hapticFeedbackEngine.perform(HapticEmotion.COMPANION_REPLY)
-                            val pin = event.pin
-                            val quote = pin.caption.ifBlank { pin.title }
-                            WidgetStateStore.updateFromMapActivity(
-                                context = context,
-                                activityHint = "贴了一张新照片",
-                                shortQuote = quote,
-                            )
-                            scheduleMapSceneRefresh()
-                        }
-                        is CompanionPushEvent.MemoryAdded -> {
-                            _mapLiveEvents.tryEmit(event)
-                            val mem = event.memory
-                            val quote = mem.title.ifBlank { mem.content }
-                            WidgetStateStore.updateFromMapActivity(
-                                context = context,
-                                activityHint = "封存了新记忆胶囊",
-                                shortQuote = quote,
-                            )
-                            scheduleMapSceneRefresh()
-                        }
-                        is CompanionPushEvent.Hello -> Unit
-                    }
-                }
-            }
-        }
-
-        if (networkCollectorJob?.isActive != true) {
-            networkCollectorJob = scope.launch {
-                networkReconnectMonitor.transitions.collect { transition ->
-                    if (transition.isOnline) {
-                        val healthy = authRepository.probeAndSwitchHealthyEndpoint()
-                        val previousWsUrl = eventsSocket.currentBaseUrlSnapshot()
-                        if (!healthy.isNullOrBlank() && !healthy.equals(previousWsUrl, ignoreCase = true)) {
-                            eventsSocket.start(
-                                baseUrl = healthy,
-                                onUnauthorizedRecover = ::recoverSessionTokenForSocket,
-                                sessionTokenProvider = { authRepository.getActiveSessionToken() },
-                            )
-                        } else {
-                            // Even when URL didn't change across Wi-Fi <-> 5G / VPN switch, force
-                            // an immediate reconnect so stale half-open TCP sockets never hang 25s!
-                            eventsSocket.triggerReconnectNow()
-                        }
-                        refreshAll()
-                    }
-                }
-            }
-        }
-
-        scope.launch {
-            val baseUrl = authRepository.getGatewayBaseUrl()
-            if (baseUrl.isNotBlank()) {
-                eventsSocket.start(
-                    baseUrl = baseUrl,
-                    onUnauthorizedRecover = ::recoverSessionTokenForSocket,
-                    sessionTokenProvider = { authRepository.getActiveSessionToken() },
-                )
-                // Immediately hydrate live status, presence & map scene on foreground start!
-                runCatching { refreshAll() }
-            }
-        }
-    }
-
-    private suspend fun recoverSessionTokenForSocket(): String? {
-        val repaired = authRepository.refreshOrRecoverSession()
-        return (repaired as? GatewayResult.Success)?.data?.sessionToken?.takeIf { it.isNotBlank() }
+        foreground.value = true
     }
 
     override fun stopRealtimePush() {
-        eventsSocket.stop()
-        // Release ONLY the foreground UI subscription so TravelCompanionCoordinator and
-        // LocationShareService keep Tailscale VPN / Wi-Fi <-> 5G transition callbacks live!
-        networkReconnectMonitor.releaseMonitoring(NetworkReconnectMonitor.OWNER_REALTIME_PUSH_UI)
-        eventCollectorJob?.cancel()
-        eventCollectorJob = null
-        networkCollectorJob?.cancel()
-        networkCollectorJob = null
-        mapRefreshJob?.cancel()
-        mapRefreshJob = null
+        foreground.value = false
+    }
+
+    private suspend fun runRealtimePush(pairing: String): Unit = coroutineScope {
+        networkReconnectMonitor.acquireMonitoring(NetworkReconnectMonitor.OWNER_REALTIME_PUSH_UI)
+        launch {
+            eventsSocket.events.collect { event ->
+                val baseUrl = authRepository.getGatewayBaseUrl()
+                if (pairingChanged(pairing)) return@collect
+                when (event) {
+                    is CompanionPushEvent.PresenceUpdate -> {
+                        if (baseUrl.isNotBlank() && !serverCapabilityCache.get(baseUrl).statusProbed) {
+                            serverCapabilityCache.markMapAvailability(baseUrl, event.presence.mapAvailable)
+                        }
+                        val mapEnabledNow = baseUrl.isNotBlank() && mapFeatureGate.currentEffectiveMapEnabled(baseUrl)
+                        val serverCaps = if (baseUrl.isNotBlank()) serverCapabilityCache.get(baseUrl) else null
+                        val serverHasMap = when {
+                            serverCaps != null && serverCaps.statusProbed -> serverCaps.mapAvailable
+                            else -> event.presence.mapAvailable
+                        }
+                        val effectiveMapAvailable = mapEnabledNow && serverHasMap
+                        val resolved = normalizePresence(baseUrl, enrichPresenceWithMapScene(event.presence, _mapSceneState.value))
+                            .copy(mapAvailable = effectiveMapAvailable)
+                        if (pairingChanged(pairing)) return@collect
+                        _presence.value = resolved
+                        WidgetStateStore.updateFromPresence(context, resolved)
+                        WidgetStateStore.updateMapEnabled(context, effectiveMapAvailable)
+                    }
+                    is CompanionPushEvent.HandoffOfferReceived -> {
+                        _handoffOffer.value = event.offer
+                        hapticFeedbackEngine.perform(HapticEmotion.GENTLE_ALERT)
+                    }
+                    is CompanionPushEvent.LocationEnriched -> {
+                        _gatewayStatus.value = _gatewayStatus.value?.copy(location = event.snapshot)
+                    }
+                    is CompanionPushEvent.RoomCoBuildDelta -> {
+                        _mapLiveEvents.tryEmit(event)
+                        val delta = event.delta
+                        if (!delta.actor.equals("user", ignoreCase = true)) {
+                            hapticFeedbackEngine.perform(HapticEmotion.COMPANION_REPLY)
+                        }
+                        val summaryQuote = delta.narration.ifBlank {
+                            delta.diffSummary.firstOrNull().orEmpty()
+                        }
+                        WidgetStateStore.updateFromMapActivity(
+                            context = context,
+                            roomName = delta.roomName,
+                            activityHint = if (summaryQuote.isNotBlank()) "布置房间" else "",
+                            shortQuote = summaryQuote,
+                        )
+                        apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
+                        scheduleMapSceneRefresh()
+                    }
+                    is CompanionPushEvent.RoomProposalCreated -> {
+                        _mapLiveEvents.tryEmit(event)
+                        val prop = event.proposal
+                        if (!prop.actor.equals("user", ignoreCase = true)) {
+                            hapticFeedbackEngine.perform(HapticEmotion.GENTLE_ALERT)
+                        }
+                        val quote = prop.narration.ifBlank { prop.summary }
+                        if (quote.isNotBlank()) {
+                            WidgetStateStore.updateFromMapActivity(
+                                context = context,
+                                activityHint = "发来房间改造提案",
+                                shortQuote = quote,
+                            )
+                        }
+                        scheduleMapSceneRefresh()
+                    }
+                    is CompanionPushEvent.RoomProposalDecided -> {
+                        _mapLiveEvents.tryEmit(event)
+                        if (event.decision.decision.equals("approved", ignoreCase = true) ||
+                            event.decision.status.equals("approved", ignoreCase = true)
+                        ) {
+                            apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
+                            scheduleMapSceneRefresh()
+                        }
+                    }
+                    is CompanionPushEvent.IndoorLayoutUpdated -> {
+                        _mapLiveEvents.tryEmit(event)
+                        apiClient.invalidateMapTopologyCache(authRepository.getGatewayBaseUrl())
+                        scheduleMapSceneRefresh()
+                    }
+                    is CompanionPushEvent.PhotoPinned -> {
+                        _mapLiveEvents.tryEmit(event)
+                        hapticFeedbackEngine.perform(HapticEmotion.COMPANION_REPLY)
+                        val pin = event.pin
+                        val quote = pin.caption.ifBlank { pin.title }
+                        WidgetStateStore.updateFromMapActivity(
+                            context = context,
+                            activityHint = "贴了一张新照片",
+                            shortQuote = quote,
+                        )
+                        scheduleMapSceneRefresh()
+                    }
+                    is CompanionPushEvent.MemoryAdded -> {
+                        _mapLiveEvents.tryEmit(event)
+                        val mem = event.memory
+                        val quote = mem.title.ifBlank { mem.content }
+                        WidgetStateStore.updateFromMapActivity(
+                            context = context,
+                            activityHint = "封存了新记忆胶囊",
+                            shortQuote = quote,
+                        )
+                        scheduleMapSceneRefresh()
+                    }
+                    is CompanionPushEvent.Hello -> Unit
+                }
+            }
+        }
+        launch {
+            networkReconnectMonitor.transitions.collectLatest { transition ->
+                if (transition.isOnline && !pairingChanged(pairing)) {
+                    val healthy = authRepository.probeAndSwitchHealthyEndpoint()
+                    if (pairingChanged(pairing)) return@collectLatest
+                    if (healthy != null && healthy != eventsSocket.currentBaseUrlSnapshot()) {
+                        startSocket(healthy, pairing)
+                    } else {
+                        eventsSocket.triggerReconnectNow()
+                    }
+                    refreshAll()
+                }
+            }
+        }
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isNotBlank() && !pairingChanged(pairing)) {
+            startSocket(baseUrl, pairing)
+            refreshAll()
+        }
+        awaitCancellation()
+    }
+
+    private fun startSocket(url: String, pairing: String) {
+        eventsSocket.start(
+            baseUrl = url,
+            onUnauthorizedRecover = { failedToken ->
+                val repaired = authRepository.refreshOrRecoverSession(failedToken)
+                val currentUrl = authRepository.getGatewayBaseUrl()
+                if (!pairingChanged(pairing) && currentUrl != url) {
+                    startSocket(currentUrl, pairing)
+                    null
+                } else {
+                    (repaired as? GatewayResult.Success)?.data?.sessionToken?.takeUnless { pairingChanged(pairing) }
+                }
+            },
+            sessionTokenProvider = {
+                authRepository.getActiveSessionToken()?.takeUnless { pairingChanged(pairing) }
+            },
+        )
     }
 
     /**
@@ -685,8 +704,10 @@ class CompanionRepositoryImpl @Inject constructor(
         hostValidator.validateUrl(url)
 
     private suspend fun normalizePresence(baseUrl: String, raw: CompanionPresence): CompanionPresence {
+        val pairing = authRepository.authState.value.pairingId
         val settings = privacySettingsStore.currentSettings()
-        val token = runCatching { authRepository.getActiveSessionToken() }.getOrNull()
+        val token = authRepository.getActiveSessionToken()
+        if (pairingChanged(pairing) || token == null) return CompanionPresence()
         val syncedAvatar = runCatching {
             avatarSyncer.syncAndCacheAvatar(
                 baseUrl = baseUrl,
@@ -709,17 +730,5 @@ class CompanionRepositoryImpl @Inject constructor(
     private suspend fun <T> withAutoAuthRetry(
         baseUrl: String,
         call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val token = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录网关，请先配对", httpCode = 401)
-        val first = call(baseUrl, token)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
-                return call(latestBaseUrl, refreshed.data.sessionToken)
-            }
-        }
-        return first
-    }
+    ): GatewayResult<T> = authRepository.executeWithAutoAuthRetry(baseUrl, call = call)
 }

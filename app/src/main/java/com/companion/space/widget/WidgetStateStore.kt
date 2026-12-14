@@ -16,6 +16,8 @@ import com.companion.space.core.model.HealthSummarySnapshot
 import com.companion.space.core.model.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -53,6 +55,9 @@ data class WidgetDisplaySnapshot(
     val nextAnniversaryTitle: String = "",
     val nextAnniversaryDays: Long? = null,
     val updatedAtMs: Long = 0L,
+    val lastAttemptMs: Long = 0L,
+    val pairingId: String? = null,
+    val customAvatar: Boolean = false,
     // Persisted Botanical theme palette, dynamic avatar seed, 144x144 avatar cache, & map gate
     val accentPaletteName: String = AccentPalettePreset.BOTANICAL_JADE.name,
     val themeModeName: String = ThemeMode.SYSTEM.name,
@@ -72,6 +77,15 @@ data class WidgetDisplaySnapshot(
                 .toLocalTime()
                 .format(DateTimeFormatter.ofPattern("HH:mm"))
         }.getOrDefault("")
+    }
+
+    fun syncLabel(): String {
+        val time = formattedUpdatedTime()
+        return when {
+            lastAttemptMs <= updatedAtMs -> if (time.isBlank()) "" else "$time 已同步"
+            time.isBlank() -> "离线，暂未同步"
+            else -> "离线，上次同步 $time"
+        }
     }
 
     fun formattedCompanionTemp(): String =
@@ -194,6 +208,26 @@ object WidgetStateStore {
         mapEnabled = mapEnabled ?: current.mapEnabled,
         updatedAtMs = nowMs,
     )
+
+    private val writes = Mutex()
+
+    private suspend fun updateWidget(action: suspend () -> Unit) = withContext(Dispatchers.IO) {
+        writes.withLock { action() }
+    }
+
+    suspend fun bindPairing(context: Context, pairing: String?) = updateWidget {
+        val previous = readSnapshot(context)
+        if (pairing != null && previous.pairingId == pairing) return@updateWidget
+        clearWidgetAvatarCache(context)
+        persistAndRefresh(
+            context,
+            WidgetDisplaySnapshot(
+                pairingId = pairing,
+                accentPaletteName = previous.accentPaletteName,
+                themeModeName = previous.themeModeName,
+            ),
+        )
+    }
 
     fun readSnapshot(context: Context): WidgetDisplaySnapshot {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -338,7 +372,7 @@ object WidgetStateStore {
         health: HealthSummarySnapshot? = null,
         anniversaryTitle: String? = null,
         anniversaryIsoDate: String? = null,
-    ) = withContext(Dispatchers.IO) {
+    ) = updateWidget {
         val todayIso = LocalDate.now().toString()
         val current = readSnapshot(context)
         val daysUntil = anniversaryIsoDate?.let { computeDaysUntil(it) } ?: current.nextAnniversaryDays
@@ -347,8 +381,8 @@ object WidgetStateStore {
         } else {
             current
         }
-        val avatarCachePath = prepareWidgetAvatarCache(context, presence.avatarUrl)
-            .ifBlank { current.cachedAvatarLocalPath }
+        val avatarCachePath = if (current.customAvatar) current.cachedAvatarLocalPath
+            else prepareWidgetAvatarCache(context, presence.avatarUrl).ifBlank { current.cachedAvatarLocalPath }
         val updated = withSteps.copy(
             roleName = presence.roleName.ifBlank { "伙伴" },
             moodEmoji = presence.moodEmoji.ifBlank { "🌿" },
@@ -383,7 +417,7 @@ object WidgetStateStore {
         dynamicSeedArgb: Long? = null,
         clearDynamicSeed: Boolean = false,
         mapEnabled: Boolean? = null,
-    ) = withContext(Dispatchers.IO) {
+    ) = updateWidget {
         val current = readSnapshot(context)
         val nextAvatarPath = when {
             customAvatarPath == null -> current.cachedAvatarLocalPath.ifBlank {
@@ -409,6 +443,9 @@ object WidgetStateStore {
             dynamicSeedArgb = nextSeed,
             cachedAvatarLocalPath = nextAvatarPath,
             mapEnabled = mapEnabled,
+        ).copy(
+            customAvatar = customAvatarPath?.isNotBlank() ?: current.customAvatar,
+            updatedAtMs = current.updatedAtMs,
         )
         persistAndRefresh(context, updated)
     }
@@ -416,12 +453,11 @@ object WidgetStateStore {
     suspend fun updateMapEnabled(
         context: Context,
         mapEnabled: Boolean,
-    ) = withContext(Dispatchers.IO) {
+    ) = updateWidget {
         val current = readSnapshot(context)
-        if (current.mapEnabled == mapEnabled) return@withContext
+        if (current.mapEnabled == mapEnabled) return@updateWidget
         val updated = current.copy(
             mapEnabled = mapEnabled,
-            updatedAtMs = System.currentTimeMillis(),
         )
         persistAndRefresh(context, updated)
     }
@@ -429,11 +465,10 @@ object WidgetStateStore {
     suspend fun updateTodayLifeMoment(
         context: Context,
         summary: String,
-    ) = withContext(Dispatchers.IO) {
+    ) = updateWidget {
         val current = readSnapshot(context)
         val updated = current.copy(
             todayLifeMoment = summary.trim(),
-            updatedAtMs = System.currentTimeMillis(),
         )
         persistAndRefresh(context, updated)
     }
@@ -481,7 +516,7 @@ object WidgetStateStore {
         roomName: String = "",
         activityHint: String = "",
         shortQuote: String = "",
-    ) = withContext(Dispatchers.IO) {
+    ) = updateWidget {
         val current = readSnapshot(context)
         val updated = mergeMapActivity(
             current = current,
@@ -496,18 +531,17 @@ object WidgetStateStore {
         context: Context,
         steps: Int?,
         todayDateIso: String = LocalDate.now().toString(),
-    ) = withContext(Dispatchers.IO) {
+    ) = updateWidget {
         val current = readSnapshot(context)
-        val updated = mergeHealthSteps(current, steps, todayDateIso)
+        val updated = mergeHealthSteps(current, steps, todayDateIso, nowMs = current.updatedAtMs)
         persistAndRefresh(context, updated)
     }
 
     suspend fun updateNextAnniversary(context: Context, title: String, targetDateIso: String) =
-        withContext(Dispatchers.IO) {
+        updateWidget {
             val updated = readSnapshot(context).copy(
                 nextAnniversaryTitle = title,
                 nextAnniversaryDays = computeDaysUntil(targetDateIso),
-                updatedAtMs = System.currentTimeMillis(),
             )
             persistAndRefresh(context, updated)
         }
@@ -515,8 +549,8 @@ object WidgetStateStore {
     suspend fun touchAndRefreshAll(
         context: Context,
         nowMs: Long = System.currentTimeMillis(),
-    ) = withContext(Dispatchers.IO) {
-        val updated = readSnapshot(context).copy(updatedAtMs = nowMs)
+    ) = updateWidget {
+        val updated = readSnapshot(context).copy(lastAttemptMs = nowMs)
         persistAndRefresh(context, updated)
     }
 
