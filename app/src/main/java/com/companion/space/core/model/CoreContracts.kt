@@ -17,6 +17,9 @@ enum class HapticEmotion {
 
 interface HapticFeedbackEngine {
     fun perform(emotion: HapticEmotion)
+    fun preview(intensity: HapticIntensity) {
+        if (intensity != HapticIntensity.OFF) perform(HapticEmotion.COMPANION_REPLY)
+    }
 }
 
 enum class CallTtsLanguage(

@@ -69,10 +69,12 @@ class PrivacySettingsStore(
     constructor(@ApplicationContext context: Context) : this(context.privacyPreferencesDataStore)
 
     val settings: Flow<PrivacySettings> = dataStore.data
-        .catch { cause ->
-            if (cause is IOException) emit(emptyPreferences()) else throw cause
-        }
         .map { prefs -> mapPreferences(prefs) }
+        .catch { cause ->
+            if (cause !is IOException) throw cause
+            // No consent to vibrate can be inferred from a failed read.
+            emit(mapPreferences(emptyPreferences()).copy(hapticIntensity = HapticIntensity.OFF))
+        }
 
     suspend fun currentSettings(): PrivacySettings = settings.first()
 

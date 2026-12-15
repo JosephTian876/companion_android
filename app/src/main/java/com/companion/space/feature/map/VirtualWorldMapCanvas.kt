@@ -3,9 +3,8 @@ package com.companion.space.feature.map
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import com.companion.space.ui.theme.rememberDecorativeFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -260,8 +259,7 @@ fun VirtualWorldMapCanvas(
         else nodes.singleOrNull { it.isCurrent }
 
     // Keep State<Float> references and read `.value` EXCLUSIVELY inside Canvas DrawScope -> 0 recompositions/frame!
-    val transition = rememberInfiniteTransition(label = "virtual_world_pulse")
-    val routeFlowState = transition.animateFloat(
+    val routeFlowState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -270,7 +268,7 @@ fun VirtualWorldMapCanvas(
         ),
         label = "virtual_route_flow",
     )
-    val avatarHaloState = transition.animateFloat(
+    val avatarHaloState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(

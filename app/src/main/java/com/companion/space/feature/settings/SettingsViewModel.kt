@@ -1045,11 +1045,21 @@ class SettingsViewModel private constructor(
         }
     }
 
+    private var hapticEdit = 0L
+    private val hapticWrites = Mutex()
+
     fun setHapticIntensity(intensity: HapticIntensity) {
+        val edit = ++hapticEdit
         viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(hapticIntensity = intensity) }
-            if (intensity != HapticIntensity.OFF) {
-                hapticEngine.perform(HapticEmotion.COMPANION_REPLY)
+            hapticWrites.withLock {
+                if (edit != hapticEdit) return@withLock
+                try {
+                    privacySettingsRepository.update { it.copy(hapticIntensity = intensity) }
+                } catch (_: java.io.IOException) {
+                    if (edit == hapticEdit) showStatusHint("触觉强度未保存，请重试")
+                    return@withLock
+                }
+                if (edit == hapticEdit && intensity != HapticIntensity.OFF) hapticEngine.preview(intensity)
             }
         }
     }

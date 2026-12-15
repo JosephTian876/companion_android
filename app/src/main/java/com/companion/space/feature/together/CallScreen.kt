@@ -27,9 +27,8 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import com.companion.space.ui.theme.rememberDecorativeFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -326,9 +325,8 @@ fun CallScreen(
     }
 
     val compact = LocalConfiguration.current.screenHeightDp / LocalDensity.current.fontScale < 680
-    val transition = rememberInfiniteTransition(label = "call_halo")
     // Keep as State<Float> and read ONLY inside Canvas draw phase -> zero 60/120fps recomposition!
-    val breathState = transition.animateFloat(
+    val breathState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(

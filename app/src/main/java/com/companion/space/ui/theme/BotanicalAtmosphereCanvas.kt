@@ -358,9 +358,7 @@ fun BotanicalAtmosphereCanvas(
     if (!enabled) return
 
     val context = LocalContext.current
-    val reducedMotion = remember(context, respectReducedMotion) {
-        respectReducedMotion && isSystemReducedMotionEnabled(context)
-    }
+    val reducedMotion = respectReducedMotion && LocalReducedMotion.current
     val powerSaveMode = remember(context) {
         runCatching {
             (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true

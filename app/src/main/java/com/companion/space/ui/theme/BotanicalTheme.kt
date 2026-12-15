@@ -1,6 +1,9 @@
 package com.companion.space.ui.theme
 
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
@@ -16,6 +19,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -233,6 +241,27 @@ fun resolveSystemBarAppearance(
     )
 }
 
+internal val LocalReducedMotion = compositionLocalOf { false }
+
+@Composable
+private fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    var reduced by remember(context) { mutableStateOf(isSystemReducedMotionEnabled(context)) }
+    LifecycleResumeEffect(context) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduced = isSystemReducedMotionEnabled(context)
+            }
+        }
+        val key = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+        context.contentResolver.registerContentObserver(key, false, observer)
+        reduced = isSystemReducedMotionEnabled(context)
+        onPauseOrDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    return reduced
+}
+
+
 /**
  * Checks Android's system accessibility animation scale (`ANIMATOR_DURATION_SCALE == 0f`)
  * safely across all API levels and unit-test environments.
@@ -296,6 +325,7 @@ fun CompanionSpaceTheme(
     }
 
     CompositionLocalProvider(
+        LocalReducedMotion provides rememberReducedMotion(),
         LocalBotanicalColors provides botanicalColors,
         LocalFrostedDepth provides clampedFrosted,
         LocalDynamicAvatarSeedColor provides dynamicAvatarSeedColor,

@@ -2,9 +2,8 @@ package com.companion.space.feature.map
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import com.companion.space.ui.theme.rememberDecorativeFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -143,8 +142,7 @@ fun DualCityTileMapCanvas(
     }
 
     // Keep State<Float> references and read `.value` EXCLUSIVELY inside Canvas DrawScope -> 0 recompositions/frame!
-    val transition = rememberInfiniteTransition(label = "dual_city_tile_arc")
-    val pulseTState = transition.animateFloat(
+    val pulseTState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -153,7 +151,7 @@ fun DualCityTileMapCanvas(
         ),
         label = "arc_traveler",
     )
-    val pinPulseState = transition.animateFloat(
+    val pinPulseState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(

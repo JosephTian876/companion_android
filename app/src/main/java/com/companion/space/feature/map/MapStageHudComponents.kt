@@ -4,10 +4,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import com.companion.space.ui.theme.rememberDecorativeFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -449,9 +448,8 @@ internal fun MapTopGpsCompactPill(
 
 @Composable
 private fun GpsCompactPulsingHalo(color: Color) {
-    val pulseTransition = rememberInfiniteTransition(label = "gps_compact_pulse")
     // Read pulseScaleState.value strictly inside graphicsLayer draw phase -> 0 recompositions/frame!
-    val pulseScaleState = pulseTransition.animateFloat(
+    val pulseScaleState = rememberDecorativeFloat(
         initialValue = 0.9f,
         targetValue = 1.38f,
         animationSpec = infiniteRepeatable(

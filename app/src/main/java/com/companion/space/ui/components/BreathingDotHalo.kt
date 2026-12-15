@@ -11,15 +11,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.companion.space.ui.theme.isSystemReducedMotionEnabled
+import com.companion.space.ui.theme.LocalReducedMotion
 
 /**
  * Isolated zero-recomposition breathing halo dot for 60/120Hz displays.
@@ -41,9 +39,7 @@ fun BreathingDotHalo(
     durationMillis: Int = 2200,
     label: String = "breathing_dot_halo",
 ) {
-    val context = LocalContext.current
-    val reducedMotion = remember(context) { isSystemReducedMotionEnabled(context) }
-    if (reducedMotion) {
+    if (LocalReducedMotion.current) {
         Box(
             modifier = modifier
                 .size(size)

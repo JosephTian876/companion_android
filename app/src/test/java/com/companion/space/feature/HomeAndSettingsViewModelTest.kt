@@ -198,6 +198,11 @@ class HomeAndSettingsViewModelTest {
         assertEquals(CoordSystemMode.GCJ02, updated.coordSystemMode)
         assertEquals(ThemeMode.ATMOSPHERE_AUTO, updated.themeMode)
         assertEquals(HapticIntensity.SUBTLE, updated.hapticIntensity)
+        assertEquals(listOf(HapticIntensity.SUBTLE), haptics.previews)
+        viewModel.setHapticIntensity(HapticIntensity.STANDARD)
+        viewModel.setHapticIntensity(HapticIntensity.OFF)
+        assertEquals(listOf(HapticIntensity.SUBTLE, HapticIntensity.STANDARD), haptics.previews)
+        assertEquals(HapticIntensity.OFF, viewModel.uiState.value.settings.hapticIntensity)
         assertTrue(locationRepo.isSharingActive.value)
 
         // Turning off Health Connect master switch cascades OFF to sub-metrics
@@ -316,6 +321,11 @@ private class FakeTogetherRepository(
 
 private class RecordingHapticEngine : HapticFeedbackEngine {
     val performed = mutableListOf<HapticEmotion>()
+    val previews = mutableListOf<HapticIntensity>()
+    override fun preview(intensity: HapticIntensity) {
+        previews += intensity
+        super.preview(intensity)
+    }
     override fun perform(emotion: HapticEmotion) {
         performed += emotion
     }
