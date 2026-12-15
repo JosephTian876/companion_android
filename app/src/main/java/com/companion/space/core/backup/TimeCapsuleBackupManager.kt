@@ -1641,11 +1641,21 @@ class TimeCapsuleBackupManager private constructor(
             skipped = total - changes.totalRecords,
             unusedMedia = targets.size - usedPaths.size,
         )
+        suspend fun requireUnchangedDestination() {
+            if (destination() != before) {
+                throw TimeCapsuleFormatException("本机资料有变动，请重新预览后再恢复")
+            }
+        }
         return TimeCapsuleRestore(preview, stage) {
             restoreWrites.withLock {
                 val installed = mutableListOf<File>()
                 try {
-                    if (usedPaths.isNotEmpty()) check(directory.isDirectory || directory.mkdirs())
+                    // Avoid publishing media for an already expired preview. Recheck inside the
+                    // transaction in case a concurrent edit arrives while attachments are installed.
+                    if (usedPaths.isNotEmpty()) {
+                        requireUnchangedDestination()
+                        check(directory.isDirectory || directory.mkdirs())
+                    }
                     for (path in usedPaths) {
                         currentCoroutineContext().ensureActive()
                         val file = targets.getValue(path)
@@ -1656,9 +1666,7 @@ class TimeCapsuleBackupManager private constructor(
                     currentCoroutineContext().ensureActive()
                     withContext(NonCancellable) {
                         transactionRunner {
-                            if (destination() != before) {
-                                throw TimeCapsuleFormatException("本机资料有变动，请重新预览后再恢复")
-                            }
+                            requireUnchangedDestination()
                             diaryEdits.forEach { diaryEntryDao.upsert(it) }
                             anniversaryEdits.forEach { anniversaryDao.upsert(it) }
                             gameEdits.forEach { gameStatsDao.upsert(it) }

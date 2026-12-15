@@ -865,6 +865,7 @@ class V100Beta3FlagshipSuiteTest {
             assertTrue(expired.confirm().isFailure)
             assertTrue(expired.confirm().isFailure)
             assertEquals("应当保留", dstDb.diaryEntryDao().getAll().single().content)
+            assertFalse("Expired preview must not install media", File(dstDir, "restored_media").exists())
             assertTrue(File(dstDir, "restored_media").listFiles().isNullOrEmpty())
             assertFalse(stagingExists())
             dstDb.diaryEntryDao().deleteById(placeholderId)
