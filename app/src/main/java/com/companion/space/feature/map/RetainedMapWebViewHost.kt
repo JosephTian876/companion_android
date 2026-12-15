@@ -617,7 +617,7 @@ class RetainedMapWebViewHost(
     private fun reportViewChanged(view: String) {
         val segment = MapTopSegment.fromWebViewKey(view) ?: return
         navigation.report(segment)
-        if (isScreenVisible && _state.value.isMapReady) onViewChanged(segment.webViewKey)
+        onViewChanged(segment.webViewKey)
     }
 
     @Volatile
