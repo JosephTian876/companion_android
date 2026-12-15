@@ -264,6 +264,9 @@ fun MapStageScreen(
     //    or delegate cleanly to NavHost back when already at Map root.
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     var bypassWebBack by remember { mutableStateOf(false) }
+    val canApplyWebBack by rememberUpdatedState(
+        showLiveGlobeLayer && !gpsOverlayExpanded && !anyModalSheetOpen && !showEarthMenu,
+    )
     LaunchedEffect(bypassWebBack) {
         if (bypassWebBack) {
             backDispatcher?.onBackPressed()
@@ -286,7 +289,7 @@ fun MapStageScreen(
         }
         if (showLiveGlobeLayer) {
             retainedWebHost.tryHandleWebBack { consumed ->
-                if (!consumed) {
+                if (!consumed && canApplyWebBack) {
                     if (state.selectedSegment != MapTopSegment.MAP) {
                         viewModel.selectTopSegment(MapTopSegment.MAP, isLiveWebViewActive = true)
                         retainedWebHost.switchWebViewMode(MapTopSegment.MAP.webViewKey)
@@ -357,6 +360,7 @@ fun MapStageScreen(
     // navigateToCottage / closeMapView, co-build room updates, and native file chooser).
     // Uses rememberUpdatedState + live permission check so granting permission never invokes a
     // stale closure, and unbinds ALL Activity-scoped callbacks in onDispose to prevent ViewModel leaks.
+    val liveMapVisible by rememberUpdatedState(showLiveGlobeLayer)
     val latestHasLocationPermission by rememberUpdatedState(state.hasLocationPermission)
     val latestRequestLocationPermission by rememberUpdatedState(::requestLocationPermission)
     val latestWebFileChooserLauncher by rememberUpdatedState(webFileChooserLauncher)
@@ -376,7 +380,7 @@ fun MapStageScreen(
                 }
             },
             onFeedback = viewModel::showActionFeedback,
-            onViewChanged = viewModel::syncSegmentFromWebView,
+            onViewChanged = { if (liveMapVisible) viewModel.syncSegmentFromWebView(it) },
             onCoBuildEvent = viewModel::onWebViewCoBuildEvent,
             onOpenQuickChat = viewModel::openBridgeQuickChat,
             onShowFileChooser = { filePathCallback, fileChooserParams ->
@@ -449,15 +453,13 @@ fun MapStageScreen(
         }
     }
 
-    // When live WebView becomes ready while user already selected 场景 or 室内, sync WebView immediately!
-    // Also always reset the GPS overlay to collapsed whenever entering OR exiting live 3D Earth mode
-    // (e.g. toggling to native dual-city card) to reclaim ~40dp viewport with zero stale state.
-    LaunchedEffect(showLiveGlobeLayer) {
+    // The native card can change all three tabs while the retained document is hidden.
+    LaunchedEffect(showLiveGlobeLayer, retainedWebState.sessionEpoch) {
         gpsOverlayState = MapGpsHudPolicy.reduceLiveGlobeVisibilityChange(
             current = gpsOverlayState,
             showLiveGlobeLayer = showLiveGlobeLayer,
         )
-        if (showLiveGlobeLayer && state.selectedSegment != MapTopSegment.MAP) {
+        if (showLiveGlobeLayer) {
             retainedWebHost?.switchWebViewMode(state.selectedSegment.webViewKey)
         }
     }

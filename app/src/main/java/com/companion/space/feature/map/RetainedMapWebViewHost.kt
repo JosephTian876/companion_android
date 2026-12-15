@@ -220,7 +220,7 @@ object RetainedMapWebViewHelper {
     fun buildSwitchViewScript(rawView: String): String {
         val normalized = CompanionAndroidBridgeHelper.normalizeViewName(rawView) ?: "map"
         return "(function(v){try{" +
-            "if(typeof window.__MC_SWITCH_VIEW__==='function'){window.__MC_SWITCH_VIEW__(v);return;}" +
+            "if(typeof window.__MC_SWITCH_VIEW__==='function'){return window.__MC_SWITCH_VIEW__(v)===true;}" +
             "var b=document.querySelector('.mc-triad-btn[data-view=\"'+v+'\"]');" +
             "if(b){b.click();return;}" +
             "}catch(e){}})('$normalized');"
@@ -612,6 +612,14 @@ class RetainedMapWebViewHost(
     @Volatile
     private var onViewChanged: (String) -> Unit = {}
 
+    private val navigation = MapPageNavigation()
+
+    private fun reportViewChanged(view: String) {
+        val segment = MapTopSegment.fromWebViewKey(view) ?: return
+        navigation.report(segment)
+        if (isScreenVisible && _state.value.isMapReady) onViewChanged(segment.webViewKey)
+    }
+
     @Volatile
     private var onCoBuildEvent: (String?) -> Unit = {}
 
@@ -656,7 +664,7 @@ class RetainedMapWebViewHost(
             onOpenNativeSubView = onOpenNativeSubView,
             onRequestLocationSync = onRequestLocationSync,
             onPostcardFeedback = onFeedback,
-            onViewChanged = onViewChanged,
+            onViewChanged = ::reportViewChanged,
             onCoBuildEvent = onCoBuildEvent,
             onOpenQuickChat = onOpenQuickChat,
             onRequestSessionRefresh = ::recoverAuthAndPrimeCookiesSyncOnIo,
@@ -715,7 +723,7 @@ class RetainedMapWebViewHost(
 
     /**
      * Gives the live Map WebView first chance to consume system Back (closing lightbox, #7 postcard,
-     * tool drawer, or search dropdown). Always invokes [onResult] on the main thread.
+     * tool drawer, or search dropdown). A later action or page change cancels the result.
      */
     fun tryHandleWebBack(onResult: (consumed: Boolean) -> Unit) {
         val wv = webView
@@ -723,14 +731,16 @@ class RetainedMapWebViewHost(
             onResult(false)
             return
         }
+        val request = navigation.beginBack()
+        fun applyResult(consumed: Boolean) {
+            if (wv === webView && isScreenVisible && navigation.isCurrent(request)) onResult(consumed)
+        }
         runCatching {
             wv.evaluateJavascript(RetainedMapWebViewHelper.HANDLE_BACK_JS) { raw ->
                 val clean = raw?.trim()?.trim('"')
-                onResult(clean == "1" || clean.equals("true", ignoreCase = true))
+                applyResult(clean == "1" || clean.equals("true", ignoreCase = true))
             }
-        }.onFailure {
-            onResult(false)
-        }
+        }.onFailure { applyResult(false) }
     }
 
     private suspend fun recoverAuthAndPrimeCookiesSyncOnIo(): Boolean {
@@ -883,8 +893,14 @@ class RetainedMapWebViewHost(
      */
     fun switchWebViewMode(view: String) {
         val wv = webView ?: return
-        val script = RetainedMapWebViewHelper.buildSwitchViewScript(view)
-        runCatching { wv.evaluateJavascript(script, null) }
+        val segment = MapTopSegment.fromWebViewKey(view) ?: return
+        val request = navigation.beginSwitch(segment) ?: return
+        val script = RetainedMapWebViewHelper.buildSwitchViewScript(segment.webViewKey)
+        runCatching {
+            wv.evaluateJavascript(script) { result ->
+                if (wv === webView && result == "true") navigation.confirm(request, segment)
+            }
+        }
     }
 
     /**
@@ -913,6 +929,7 @@ class RetainedMapWebViewHost(
      * until the user returns to the Map tab, where capped auto-recovery heals transparently.
      */
     fun setScreenVisible(visible: Boolean) {
+        if (!visible) navigation.invalidate()
         isScreenVisible = visible
         if (visible) {
             if (_state.value.isRendererLost) {
@@ -1255,6 +1272,7 @@ class RetainedMapWebViewHost(
      * `true -> false -> true` so the 3D map initializes 100% reliably once `/status` enables it!
      */
     fun releaseWebView() {
+        navigation.invalidate(clearView = true)
         isScreenVisible = false
         unbindScreenCallbacks()
         reprimeJob?.cancel()
@@ -1476,7 +1494,7 @@ class RetainedMapWebViewHost(
                 val view = CompanionAndroidBridgeHelper.normalizeViewName(
                     root["view"]?.jsonPrimitive?.contentOrNull,
                 ) ?: return false
-                onViewChanged(view)
+                reportViewChanged(view)
                 true
             }
             "open_sub_view", "open_native_sub_view" -> {
@@ -1768,6 +1786,7 @@ class RetainedMapWebViewHost(
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     if (view !== webView || url == null || !ownsUrl(url)) return
+                    navigation.invalidate(clearView = true)
                     bridge?.onDocumentChanged()
                     lastKnownTopLevelUrl = url.trim().takeIf { it.isNotEmpty() }
                     criticalAssetFailed = false
@@ -1782,6 +1801,7 @@ class RetainedMapWebViewHost(
                     _state.update {
                         it.copy(
                             isWarming = true,
+                            isMapReady = false,
                             inlineError = null,
                             health = if (it.isRendererLost) MapWebViewHealth.RECOVERING else MapWebViewHealth.WARMING,
                         )
@@ -1972,7 +1992,7 @@ class RetainedMapWebViewHost(
             onOpenNativeSubViewCallback = { target -> onOpenSubView(target) },
             onRequestLocationSyncCallback = { onRequestLocationSync() },
             onPostcardFeedbackCallback = { msg -> onBridgeFeedback(msg) },
-            onViewChangedCallback = { viewName -> onViewChanged(viewName) },
+            onViewChangedCallback = ::reportViewChanged,
             onCoBuildEventCallback = { detailJson -> onCoBuildEvent(detailJson) },
             onOpenQuickChatCallback = { quickChatCtx -> onOpenQuickChat(quickChatCtx) },
             okHttpClient = okHttpClient,

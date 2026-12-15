@@ -43,6 +43,7 @@ import com.companion.space.feature.games.GameEmblemCatalog
 import com.companion.space.feature.games.GameRoomBridge
 import com.companion.space.feature.games.GamesViewModel
 import com.companion.space.feature.map.CompanionAndroidBridgeHelper
+import com.companion.space.feature.map.MapPageNavigation
 import com.companion.space.feature.map.MapTopSegment
 import com.companion.space.feature.map.RetainedMapWebViewHelper
 import com.companion.space.feature.notebook.NoteEditorViewModel
@@ -108,6 +109,31 @@ class V125FlagshipFeaturesTest {
         assertEquals(MapTopSegment.INDOOR, MapTopSegment.fromWebViewKey("indoor"))
         assertEquals(MapTopSegment.INDOOR, MapTopSegment.fromWebViewKey("floorplan"))
         assertNull(MapTopSegment.fromWebViewKey("unknown_view"))
+
+        val page = MapPageNavigation()
+        for (old in MapTopSegment.entries) {
+            for (next in MapTopSegment.entries) {
+                page.report(old)
+                page.invalidate()
+                val request = page.beginSwitch(next)
+                assertEquals(old == next, request == null)
+                if (request != null) page.confirm(request, next)
+                assertNull(page.beginSwitch(next))
+            }
+        }
+        page.report(MapTopSegment.MAP)
+        val pending = requireNotNull(page.beginSwitch(MapTopSegment.SCENE))
+        val backToMap = requireNotNull(page.beginSwitch(MapTopSegment.MAP))
+        page.confirm(backToMap, MapTopSegment.MAP)
+        page.confirm(pending, MapTopSegment.SCENE)
+        assertNull(page.beginSwitch(MapTopSegment.MAP))
+        val back = page.beginBack()
+        page.report(MapTopSegment.INDOOR)
+        assertFalse(page.isCurrent(back))
+        val oldPage = page.beginBack()
+        page.invalidate(clearView = true)
+        assertFalse(page.isCurrent(oldPage))
+        assertNotNull(page.beginSwitch(MapTopSegment.INDOOR))
 
         val switchIndoorJs = RetainedMapWebViewHelper.buildSwitchViewScript("indoor")
         assertTrue(switchIndoorJs.contains("window.__MC_SWITCH_VIEW__"))
