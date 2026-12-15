@@ -132,6 +132,7 @@ import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.feature.home.TravelPlanSheet
 import com.companion.space.ui.components.CardHeaderRhythmSpec
+import com.companion.space.ui.components.FloatingNavIslandMetrics
 import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.CompactCircleIconButton
 import com.companion.space.ui.components.GlassCard
@@ -172,6 +173,7 @@ fun MapStageScreen(
     }
     var pendingFilePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val mapBottomInset = navBarBottom + FloatingNavIslandMetrics.bottomClearance(LocalDensity.current.fontScale)
     val nativeCardListState = rememberLazyListState()
     val effectiveUploadingLocation = state.isUploadingLocation || state.locationTelemetry.isUploading
     val isStealthActive = state.settings.isLocationStealthActive()
@@ -521,8 +523,7 @@ fun MapStageScreen(
             .statusBarsPadding()
             .displayCutoutPadding(),
     ) {
-        // SINGLE Compact 48dp Native Header Bar — ZERO double topbars, ZERO floating pill collisions!
-        // In live 3D Earth mode, the GPS HUD folds into a sleek header status pill (~40dp reclaimed).
+        // Allow the native header to wrap before measuring the remaining viewport.
         UnifiedLocationHeaderBar(
             selectedSegment = state.selectedSegment,
             onSelectSegment = { segment ->
@@ -638,12 +639,10 @@ fun MapStageScreen(
                         containerRef?.let { retainedWebHost.detachFrom(it) }
                     }
                 }
-                // Zero competing Compose pointerInput/scroll modifiers around the WebGL map surface;
-                // 82dp clears the 64dp FloatingNavIsland + 10dp bottom inset with a crisp 8dp air gap.
-                // Avoid holding an unnecessary permanent offscreen hardware FBO once crossfade settles.
+                // Reserve the island and its fade inset. The WebView owns its entire touch area.
                 val webViewContainerModifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 82.dp + navBarBottom)
+                    .padding(bottom = mapBottomInset)
                     .zIndex(if (showLiveGlobeLayer) 2f else 0f)
                     .let { base ->
                         if (needsGlobeAlphaLayer) {
@@ -690,7 +689,7 @@ fun MapStageScreen(
             }
 
             // Expandable GPS HUD overlay in live 3D Earth mode: animates with spring physics
-            // right beneath the 48dp header without ever resizing the live WebGL2 surface.
+            // right beneath the header without ever resizing the live WebGL2 surface.
             LiveGlobeExpandedGpsOverlay(
                 visible = gpsOverlayExpanded,
                 telemetry = state.locationTelemetry,

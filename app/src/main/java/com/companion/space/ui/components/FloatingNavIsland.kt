@@ -145,6 +145,13 @@ data class FloatingNavIslandMetrics(
     val slotWidthDp: Float,
 ) {
     companion object {
+        val verticalPadding = 10.dp
+
+        fun height(fontScale: Float) = if (fontScale > 1.45f) 76.dp else 64.dp
+
+        fun bottomClearance(fontScale: Float) = height(fontScale) + verticalPadding * 2
+
+
         /**
          * Computes responsive horizontal paddings and per-tab slot width ensuring comfortable
          * ~80.5dp+ slots in 4-Tab mode on compact 360dp screens and clean zero-clipping 5-Tab slots.
@@ -198,7 +205,7 @@ fun FloatingNavIsland(
     val islandShape = BotanicalRadius.NavIslandOuterShape
     val outerHorizontalPadding = if (activeTabs.size <= 4) 14.dp else 12.dp
     val innerHorizontalPadding = 5.dp
-    val islandHeight = if (LocalDensity.current.fontScale > 1.45f) 76.dp else 64.dp
+    val islandHeight = FloatingNavIslandMetrics.height(LocalDensity.current.fontScale)
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     // Read animated index exclusively inside graphicsLayer { ... } for zero layout invalidations.
@@ -223,7 +230,7 @@ fun FloatingNavIsland(
             }
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-            .padding(horizontal = outerHorizontalPadding, vertical = 10.dp),
+            .padding(horizontal = outerHorizontalPadding, vertical = FloatingNavIslandMetrics.verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
         Surface(

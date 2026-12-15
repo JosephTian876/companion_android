@@ -15,6 +15,7 @@ import com.companion.space.core.network.SafeWebViewProxyHelper
 import com.companion.space.core.network.SafeWebViewResourceInterceptor
 import com.companion.space.feature.map.GpsOverlayCollapseTrigger
 import com.companion.space.feature.map.MapGpsHudPolicy
+import com.companion.space.ui.components.FloatingNavIslandMetrics
 import com.companion.space.feature.map.MapTopSegment
 import com.companion.space.feature.map.RetainedMapWebViewHelper
 import com.companion.space.feature.map.RetainedMapWebViewHost
@@ -342,6 +343,9 @@ class Beta5MapHardeningTest {
                 isExpandedInLiveGlobe = true,
             ),
         )
+
+        assertEquals(84f, FloatingNavIslandMetrics.bottomClearance(1f).value, 0f)
+        assertEquals(96f, FloatingNavIslandMetrics.bottomClearance(2f).value, 0f)
 
         // 360dp narrow screen & large-font responsive privacy chip guard
         assertTrue(
