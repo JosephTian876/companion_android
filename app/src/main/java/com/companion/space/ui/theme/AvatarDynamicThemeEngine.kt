@@ -1,5 +1,7 @@
 package com.companion.space.ui.theme
 
+import com.companion.space.ui.theme.BotanicalPalette.withReadableCardInk
+
 import android.graphics.Bitmap
 import com.companion.space.core.media.decodeAvatarThumbnail
 import androidx.compose.runtime.Immutable
@@ -555,7 +557,7 @@ object AvatarDynamicThemeEngine {
                 switchUncheckedBorder = switchUncheckedBorder,
                 switchThumb = Color(0xFFFFFFFF),
             )
-        }
+        }.withReadableCardInk()
     }
 
     /**

@@ -65,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -115,6 +116,11 @@ import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.components.LiveGpsStatusChip
 import com.companion.space.ui.components.PrivacyBadge
 import com.companion.space.ui.components.QuickLocationUploadButton
+import com.companion.space.ui.theme.BotanicalGlassPolicy
+import com.companion.space.ui.theme.BotanicalPalette.wallpaperScrim
+import com.companion.space.ui.theme.LocalWallpaperBackdrop
+import com.companion.space.ui.theme.botanicalGlassSource
+import com.companion.space.ui.theme.rememberBotanicalGlassBackdropState
 import com.companion.space.ui.theme.BotanicalAtmosphereCanvas
 import com.companion.space.ui.theme.BotanicalMotion
 import com.companion.space.ui.theme.BotanicalRadius
@@ -228,41 +234,7 @@ fun HomeScreen(
 
     val primaryRhythmHighlight = state.todayRhythmItems.firstOrNull()?.let { "${it.emoji} ${it.title}" }
 
-    // Reuse CompanionNavHost's single top-level SharedTransitionLayout (no redundant nesting!)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(colors.backgroundAccent, colors.background),
-                ),
-            ),
-    ) {
-
-        // Asynchronous Coil wallpaper loading (zero main-thread file decoding)
-        val activeWallpaperFile = wallpaperFile
-        if (activeWallpaperFile != null) {
-            val wallpaperRequest = remember(activeWallpaperFile.absolutePath) {
-                ImageRequest.Builder(context)
-                    .data(activeWallpaperFile)
-                    .crossfade(true)
-                    .build()
-            }
-            AsyncImage(
-                model = wallpaperRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            // Soft readability scrim ensuring WCAG text/card contrast over any user wallpaper
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        colors.background.copy(alpha = if (colors.isDark) 0.56f else 0.44f),
-                    ),
-            )
-        }
+    HomeBackdrop(wallpaperFile?.takeIf { it.path == wallpaperPath }) {
 
         PullToRefreshBox(
             isRefreshing = state.isRefreshing,
@@ -571,6 +543,38 @@ fun HomeScreen(
             onReplayPendingQueue = viewModel::replayPendingTravelQueue,
             onDismiss = { showTravelPlanSheet = false },
         )
+    }
+}
+
+/** Cards read only the wallpaper. The floating island separately reads the finished page. */
+@Composable
+private fun HomeBackdrop(wallpaper: File?, content: @Composable () -> Unit) {
+    val colors = BotanicalTheme.colors
+    val backdrop = if (wallpaper != null && BotanicalTheme.frostedDepth > 0.01f &&
+        BotanicalGlassPolicy.supportsHardwareBackdropBlur()
+    ) rememberBotanicalGlassBackdropState() else null
+    Box(
+        modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(colors.backgroundAccent, colors.background)),
+        ),
+    ) {
+        if (wallpaper != null) {
+            val context = LocalContext.current
+            val request = remember(context, wallpaper) {
+                ImageRequest.Builder(context).data(wallpaper).crossfade(true).build()
+            }
+            val source = if (backdrop == null) Modifier else Modifier.botanicalGlassSource(backdrop)
+            Box(source.fillMaxSize()) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(Modifier.fillMaxSize().background(colors.wallpaperScrim()))
+            }
+        }
+        CompositionLocalProvider(LocalWallpaperBackdrop provides backdrop, content = content)
     }
 }
 

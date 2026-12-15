@@ -8,6 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -31,7 +34,6 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -101,19 +103,18 @@ class BotanicalGlassBackdropState internal constructor(
     @Volatile
     internal var isRecording: Boolean = false
 
-    private val activeConsumerCount = AtomicInteger(0)
+    // Only enter/leave effects write this. A newly attached card invalidates the source draw.
+    private var activeConsumerCount by mutableIntStateOf(0)
 
     internal val hasActiveConsumers: Boolean
-        get() = activeConsumerCount.get() > 0
+        get() = activeConsumerCount > 0
 
-    internal fun attachConsumer(): Int = activeConsumerCount.incrementAndGet()
+    internal fun attachConsumer(): Int = ++activeConsumerCount
 
     internal fun detachConsumer(): Int {
-        val next = activeConsumerCount.decrementAndGet().coerceAtLeast(0)
-        if (next == 0) {
-            hasRecordedContent = false
-        }
-        return next
+        if (activeConsumerCount > 0) activeConsumerCount--
+        if (activeConsumerCount == 0) hasRecordedContent = false
+        return activeConsumerCount
     }
 
     internal fun shouldRecordOffscreenLayer(): Boolean =
@@ -135,6 +136,7 @@ private class PositionHolder(
 )
 
 val LocalBotanicalGlassBackdrop = compositionLocalOf<BotanicalGlassBackdropState?> { null }
+internal val LocalWallpaperBackdrop = compositionLocalOf<BotanicalGlassBackdropState?> { null }
 
 @Composable
 fun rememberBotanicalGlassBackdropState(): BotanicalGlassBackdropState {
@@ -353,7 +355,8 @@ fun Modifier.botanicalFrostedGlassBackdrop(
     if (blurRadiusDp <= 0.5f || !BotanicalGlassPolicy.supportsHardwareBackdropBlur()) return this
 
     return composed {
-        val backdrop = LocalBotanicalGlassBackdrop.current ?: return@composed this
+        val backdrop = (if (isFloatingIsland) LocalBotanicalGlassBackdrop.current else LocalWallpaperBackdrop.current)
+            ?: return@composed this
         val sliceLayer = rememberGraphicsLayer()
         val myPositionHolder = remember { PositionHolder() }
 
