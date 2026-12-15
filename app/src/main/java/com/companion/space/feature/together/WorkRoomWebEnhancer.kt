@@ -54,7 +54,7 @@ object WorkRoomWebEnhancer {
                   const el = field.el;
                   if (el.textContent !== field.rendered) field.original = el.textContent;
                   const raw = field.original.trim();
-                  const missing = !raw || raw === 'Bot' || raw === '伙伴' || slug.test(raw);
+                  const missing = !raw || raw === '伙伴' || slug.test(raw);
                   field.rendered = custom || (missing && name !== '伙伴') ? name : field.original;
                   if (el.textContent !== field.rendered) el.textContent = field.rendered;
                   observer.observe(el, { childList: true, subtree: true, characterData: true });
