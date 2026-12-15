@@ -16,7 +16,6 @@ import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
@@ -31,8 +30,6 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.companion.space.ui.theme.BotanicalRadius
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * 2x2 Botanical status widget with partner portrait avatar, dynamic [BotanicalGlanceTheme],
@@ -43,16 +40,12 @@ class CompanionMiniWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Responsive(WidgetResponsiveLayout.MINI_SIZES)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = WidgetStateStore.readSnapshot(context)
-        val avatarBitmap = withContext(Dispatchers.IO) {
-            WidgetStateStore.loadWidgetAvatarBitmap(snapshot.cachedAvatarLocalPath)
-        }
-        val openHomeIntent = WidgetActionRouting.buildMainActivityIntent(
-            context = context,
-            targetRoute = WidgetActionRouting.ROUTE_HOME,
-        )
+        provideWidget(context) { snapshot, avatarBitmap ->
+            val openHomeIntent = WidgetActionRouting.buildMainActivityIntent(
+                context = context,
+                targetRoute = WidgetActionRouting.ROUTE_HOME,
+            )
 
-        provideContent {
             BotanicalGlanceTheme(snapshot = snapshot) { palette ->
                 MiniWidgetContent(
                     snapshot = snapshot,

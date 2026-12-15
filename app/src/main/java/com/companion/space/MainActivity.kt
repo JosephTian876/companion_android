@@ -37,6 +37,7 @@ import com.companion.space.feature.map.RetainedMapWebViewHost
 import com.companion.space.feature.settings.LocationTileComponentController
 import com.companion.space.ui.navigation.CompanionNavHost
 import com.companion.space.ui.navigation.IncomingAppAction
+import com.companion.space.ui.LocalDay
 import com.companion.space.ui.navigation.parseIntentToAppAction
 import com.companion.space.ui.theme.AvatarDynamicThemeEngine
 import com.companion.space.ui.theme.CompanionSpaceTheme
@@ -77,6 +78,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        LocalDay.observe(this)
         retainedMapWebViewHost = RetainedMapWebViewHost(
             activityContext = this,
             hapticEngine = hapticEngine,

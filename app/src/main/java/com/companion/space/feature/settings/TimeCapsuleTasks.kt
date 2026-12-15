@@ -35,6 +35,7 @@ internal class TimeCapsuleTasks(
     private val openTarget: (Uri) -> OutputStream?,
     private val openSource: (Uri) -> InputStream?,
     private val feedback: (Boolean) -> Unit,
+    private val refreshWidgets: suspend () -> Boolean = { true },
 ) {
     private val current = MutableStateFlow(CapsuleUiState())
     val state = current.asStateFlow()
@@ -106,7 +107,15 @@ internal class TimeCapsuleTasks(
         run(CapsuleAction.RESTORE) {
             val candidate = checkNotNull(pending.getAndSet(null))
             val summary = candidate.use { it.confirm().getOrThrow() }
-            CapsuleUiState(message = summary.toRestoreSuccessMessage())
+            val refreshed = try {
+                refreshWidgets()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            val notice = if (refreshed) "" else "。桌面小组件暂未刷新，请稍后手动刷新"
+            CapsuleUiState(message = summary.toRestoreSuccessMessage() + notice)
         }
     }
 

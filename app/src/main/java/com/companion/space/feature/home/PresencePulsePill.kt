@@ -48,6 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.companion.space.ui.LocalDay
+import com.companion.space.core.model.AnniversaryCalendar
 import com.companion.space.core.model.AnniversaryItem
 import com.companion.space.core.model.NowPlayingInfo
 import com.companion.space.ui.components.BreathingDotHalo
@@ -56,8 +59,6 @@ import com.companion.space.ui.components.CompactCircleIconButton
 import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.theme.BotanicalTheme
 import java.time.LocalDate
-import java.time.MonthDay
-import java.time.temporal.ChronoUnit
 
 /**
  * Computed countdown descriptor for an [AnniversaryItem].
@@ -81,22 +82,7 @@ object AnniversaryCountdownMath {
     fun computeDaysUntil(
         targetDateIso: String,
         today: LocalDate = LocalDate.now(),
-    ): Long? = runCatching {
-        val parsed = LocalDate.parse(targetDateIso.trim())
-        val md = MonthDay.of(parsed.month, parsed.dayOfMonth)
-        var nextOccurrence = safeDateForYear(md, today.year)
-        if (nextOccurrence.isBefore(today)) {
-            nextOccurrence = safeDateForYear(md, today.year + 1)
-        }
-        ChronoUnit.DAYS.between(today, nextOccurrence).coerceAtLeast(0L)
-    }.getOrNull()
-
-    private fun safeDateForYear(monthDay: MonthDay, year: Int): LocalDate =
-        if (monthDay.monthValue == 2 && monthDay.dayOfMonth == 29 && !LocalDate.of(year, 1, 1).isLeapYear) {
-            LocalDate.of(year, 2, 28)
-        } else {
-            monthDay.atYear(year)
-        }
+    ): Long? = AnniversaryCalendar.daysUntil(targetDateIso, today)
 
     fun toCountdown(
         item: AnniversaryItem,
@@ -124,9 +110,7 @@ object AnniversaryCountdownMath {
     fun resolveNearest(
         items: List<AnniversaryItem>,
         today: LocalDate = LocalDate.now(),
-    ): AnniversaryCountdown? = items
-        .mapNotNull { toCountdown(it, today) }
-        .minByOrNull { it.daysUntil }
+    ): AnniversaryCountdown? = AnniversaryCalendar.nearest(items, today)?.let { toCountdown(it, today) }
 
     fun formatPresencePillLabel(
         isPaired: Boolean,
@@ -266,7 +250,7 @@ fun AnniversaryManagerSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
-    val today = remember { LocalDate.now() }
+    val today by LocalDay.today.collectAsStateWithLifecycle()
 
     var editingId by remember(initialEditing?.id) { mutableStateOf(initialEditing?.id ?: 0L) }
     var title by remember(initialEditing?.id) { mutableStateOf(initialEditing?.title.orEmpty()) }

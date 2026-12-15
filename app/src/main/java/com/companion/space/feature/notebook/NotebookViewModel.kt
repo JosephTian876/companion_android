@@ -22,6 +22,8 @@ import com.companion.space.data.repository.MomentRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.feature.home.AnniversaryCountdown
 import com.companion.space.feature.home.AnniversaryCountdownMath
+import com.companion.space.feature.home.AnniversarySchedule
+import com.companion.space.feature.home.scheduleByDay
 import com.companion.space.widget.WidgetStateStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -37,6 +39,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import javax.inject.Inject
 
 data class NotebookUiState(
@@ -52,6 +55,7 @@ data class NotebookUiState(
     val availableTags: List<String> = emptyList(),
     val anniversaries: List<AnniversaryItem> = emptyList(),
     val nearestAnniversary: AnniversaryCountdown? = null,
+    val today: LocalDate = LocalDate.now(),
     val recentMoments: List<MomentHistoryRecord> = emptyList(),
     val memorySummary: CompanionMemorySummary? = null,
     val pendingSyncCount: Int = 0,
@@ -83,7 +87,7 @@ private data class NotebookContextBundle(
     val isOnline: Boolean,
     val pendingCount: Int,
     val pairingId: String,
-    val anniversaries: List<AnniversaryItem>,
+    val schedule: AnniversarySchedule,
     val recentMoments: List<MomentHistoryRecord>,
     val memorySummary: CompanionMemorySummary?,
 )
@@ -173,7 +177,7 @@ class NotebookViewModel private constructor(
 
     private val contextBundle = combine(
         baseContextFlow,
-        anniversariesFlow.onStart { emit(emptyList()) },
+        anniversariesFlow.scheduleByDay(),
         momentRepository.recentMoments.onStart { emit(emptyList()) },
         companionRepository.memorySummary,
     ) { (role, online, pairing, pendingCount), anniversaries, recentMoments, memSummary ->
@@ -182,7 +186,7 @@ class NotebookViewModel private constructor(
             isOnline = online,
             pairingId = pairing,
             pendingCount = pendingCount,
-            anniversaries = anniversaries,
+            schedule = anniversaries,
             recentMoments = recentMoments,
             memorySummary = memSummary,
         )
@@ -211,7 +215,6 @@ class NotebookViewModel private constructor(
         val grouped = NotebookFormatter.groupEntriesByDate(unpinned)
         val tags = (listOfNotNull(filter.selectedTagFilter) + allEntries.asSequence()
             .flatMap { it.tags }.distinct().take(16)).distinct().take(16)
-        val nearestAnniversary = AnniversaryCountdownMath.resolveNearest(ctx.anniversaries)
 
         NotebookUiState(
             roleName = ctx.roleName,
@@ -224,8 +227,9 @@ class NotebookViewModel private constructor(
             pinnedEntries = pinned,
             dateGroupedEntries = grouped,
             availableTags = tags,
-            anniversaries = ctx.anniversaries,
-            nearestAnniversary = nearestAnniversary,
+            anniversaries = ctx.schedule.items,
+            nearestAnniversary = ctx.schedule.nearest,
+            today = ctx.schedule.today,
             recentMoments = ctx.recentMoments,
             memorySummary = ctx.memorySummary,
             pendingSyncCount = ctx.pendingCount,
@@ -255,15 +259,7 @@ class NotebookViewModel private constructor(
                         ),
                     ),
                 )
-                val all = dao.getAll().map { it.toDomain() }
-                val nearest = AnniversaryCountdownMath.resolveNearest(all)
-                appContext?.let { ctx ->
-                    nearest?.item?.let { target ->
-                        runCatching {
-                            WidgetStateStore.updateNextAnniversary(ctx, target.title, target.targetDateIso)
-                        }
-                    }
-                }
+                appContext?.let { WidgetStateStore.refreshAll(it) }
             }
             hapticEngine.perform(HapticEmotion.MOMENT_SENT)
             filterState.update { it.copy(feedbackMessage = "已保存纪念日「$cleanTitle」") }

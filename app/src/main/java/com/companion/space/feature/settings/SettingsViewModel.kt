@@ -1068,6 +1068,7 @@ class SettingsViewModel private constructor(
     internal val capsules = TimeCapsuleTasks(
         scope = viewModelScope,
         manager = timeCapsuleBackupManager,
+        refreshWidgets = { appContext?.let { WidgetStateStore.refreshAll(it) } ?: true },
         openTarget = { uri -> appContext?.contentResolver?.openOutputStream(uri, "wt") },
         openSource = { uri -> appContext?.contentResolver?.openInputStream(uri) },
         feedback = { saved ->

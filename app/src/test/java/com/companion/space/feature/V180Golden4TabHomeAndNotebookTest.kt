@@ -211,6 +211,9 @@ class V180Golden4TabHomeAndNotebookTest {
     fun anniversaryCountdownMath_computesAccurateDaysLeapYearSafe_andZeroMapCopy() {
         val today = LocalDate.of(2026, 6, 1)
 
+        assertEquals(365L, AnniversaryCountdownMath.computeDaysUntil("2027-06-01", today))
+        assertEquals(365L, AnniversaryCountdownMath.computeDaysUntil("2024-02-29", LocalDate.of(2027, 3, 1)))
+        assertEquals(0L, AnniversaryCountdownMath.computeDaysUntil("2024-02-29", LocalDate.of(2027, 2, 28)))
         assertEquals(0L, AnniversaryCountdownMath.computeDaysUntil("2024-06-01", today))
         assertEquals(12L, AnniversaryCountdownMath.computeDaysUntil("2025-06-13", today))
         // Already passed in 2026 -> rolls over to 2027

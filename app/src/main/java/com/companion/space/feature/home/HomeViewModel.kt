@@ -115,7 +115,7 @@ private data class HomeLiveBundle(
 )
 
 private data class HomeCompanionAuxBundle(
-    val anniversaries: List<AnniversaryItem> = emptyList(),
+    val schedule: AnniversarySchedule,
     val activeLifeCards: List<LifeSignalCardPayload> = emptyList(),
     val systemContext: SystemContextSnapshot = SystemContextSnapshot(),
     val savedPlaces: List<SavedPlace> = emptyList(),
@@ -264,14 +264,14 @@ class HomeViewModel private constructor(
     }
 
     private val auxBundle = combine(
-        anniversariesFlow.onStart { emit(emptyList()) },
+        anniversariesFlow.scheduleByDay(),
         activeLifeCardsFlow,
         systemContextFlow,
         locationRepository.savedPlaces.onStart { emit(emptyList()) },
         locationRepository.todayTrail.onStart { emit(emptyList()) }.map { it.firstOrNull() },
     ) { anniversaries, lifeCards, sysCtx, places, latestTrail ->
         HomeCompanionAuxBundle(
-            anniversaries = anniversaries,
+            schedule = anniversaries,
             activeLifeCards = lifeCards,
             systemContext = sysCtx,
             savedPlaces = places,
@@ -316,7 +316,6 @@ class HomeViewModel private constructor(
                 presence = core.presence,
             )
         }
-        val nearestAnniversary = AnniversaryCountdownMath.resolveNearest(aux.anniversaries)
         val rhythmItems = TodayRhythmPlanner.buildItems(
             roleName = roleName,
             lifeCards = aux.activeLifeCards,
@@ -341,8 +340,8 @@ class HomeViewModel private constructor(
             nowPlaying = live.nowPlaying,
             healthSummary = live.health,
             diaryEntries = live.diaries,
-            anniversaries = aux.anniversaries,
-            nearestAnniversary = nearestAnniversary,
+            anniversaries = aux.schedule.items,
+            nearestAnniversary = aux.schedule.nearest,
             activeLifeCards = aux.activeLifeCards,
             systemContext = aux.systemContext,
             todayRhythmItems = rhythmItems,
@@ -466,15 +465,7 @@ class HomeViewModel private constructor(
                         ),
                     ),
                 )
-                val all = dao.getAll().map { it.toDomain() }
-                val nearest = AnniversaryCountdownMath.resolveNearest(all)
-                appContext?.let { ctx ->
-                    nearest?.item?.let { target ->
-                        runCatching {
-                            WidgetStateStore.updateNextAnniversary(ctx, target.title, target.targetDateIso)
-                        }
-                    }
-                }
+                appContext?.let { WidgetStateStore.refreshAll(it) }
             }
             hapticEngine.perform(HapticEmotion.MOMENT_SENT)
             val msg = "已保存纪念日「$cleanTitle」"

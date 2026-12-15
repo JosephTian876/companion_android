@@ -369,6 +369,7 @@ fun NotebookScreen(
                     item(key = "moments_anniversary_strip") {
                         AnniversaryStripSection(
                             anniversaries = state.anniversaries,
+                            today = state.today,
                             onAddAnniversary = {
                                 editingAnniversary = null
                                 showAnniversarySheet = true
@@ -514,11 +515,11 @@ fun NotebookScreen(
 @Composable
 private fun AnniversaryStripSection(
     anniversaries: List<AnniversaryItem>,
+    today: LocalDate,
     onAddAnniversary: () -> Unit,
     onEditAnniversary: (AnniversaryItem) -> Unit,
 ) {
     val colors = BotanicalTheme.colors
-    val today = remember { LocalDate.now() }
     val countdowns = remember(anniversaries, today) {
         anniversaries
             .mapNotNull { AnniversaryCountdownMath.toCountdown(it, today) }

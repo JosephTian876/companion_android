@@ -103,12 +103,6 @@ class LocalJournalRepositoryImpl @Inject constructor(
     }
 
     override suspend fun seedInitialAnniversariesIfEmpty() {
-        if (anniversaryDao.count() > 0) {
-            anniversaryDao.getAll().firstOrNull()?.let { first ->
-                WidgetStateStore.updateNextAnniversary(context, first.title, first.targetDateIso)
-            }
-            return
-        }
         val todayIso = LocalDate.now().toString()
         val initial = AnniversaryEntity(
             title = "相遇在陪伴空间",
@@ -116,7 +110,6 @@ class LocalJournalRepositoryImpl @Inject constructor(
             emoji = "🌿",
             note = "从今天开始，记录每一次温暖同行。",
         )
-        anniversaryDao.upsert(initial)
-        WidgetStateStore.updateNextAnniversary(context, initial.title, initial.targetDateIso)
+        if (anniversaryDao.seedIfEmpty(initial)) WidgetStateStore.refreshAll(context)
     }
 }

@@ -14,7 +14,11 @@ import com.companion.space.core.model.AccentPalettePreset
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.HealthSummarySnapshot
 import com.companion.space.core.model.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,7 +31,6 @@ import java.io.File
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
 import kotlin.math.min
 
 @Serializable
@@ -53,8 +56,8 @@ data class WidgetDisplaySnapshot(
     val distanceKm: Double? = null,
     val todaySteps: Int? = null,
     val stepsDateIso: String = "",
-    val nextAnniversaryTitle: String = "",
-    val nextAnniversaryDays: Long? = null,
+    @kotlinx.serialization.Transient val nextAnniversaryTitle: String = "",
+    @kotlinx.serialization.Transient val nextAnniversaryDays: Long? = null,
     val updatedAtMs: Long = 0L,
     val lastAttemptMs: Long = 0L,
     val pairingId: String? = null,
@@ -364,12 +367,9 @@ object WidgetStateStore {
         context: Context,
         presence: CompanionPresence,
         health: HealthSummarySnapshot? = null,
-        anniversaryTitle: String? = null,
-        anniversaryIsoDate: String? = null,
     ) = updateWidget {
         val todayIso = LocalDate.now().toString()
         val current = readSnapshot(context)
-        val daysUntil = anniversaryIsoDate?.let { computeDaysUntil(it) } ?: current.nextAnniversaryDays
         val withSteps = if (health != null) {
             mergeHealthSteps(current, health.todaySteps, health.dateIso.ifBlank { todayIso })
         } else {
@@ -398,8 +398,6 @@ object WidgetStateStore {
                 .ifBlank { current.roomAndActivity },
             userCity = presence.userCity.ifBlank { current.userCity },
             distanceKm = presence.distanceKm ?: current.distanceKm,
-            nextAnniversaryTitle = anniversaryTitle ?: current.nextAnniversaryTitle,
-            nextAnniversaryDays = daysUntil,
             cachedAvatarLocalPath = nextAvatar.ifBlank { current.cachedAvatarLocalPath },
             avatarVersion = if (nextAvatar.isNotBlank()) version else current.avatarVersion,
             updatedAtMs = System.currentTimeMillis(),
@@ -547,15 +545,6 @@ object WidgetStateStore {
         persistAndRefresh(context, updated)
     }
 
-    suspend fun updateNextAnniversary(context: Context, title: String, targetDateIso: String) =
-        updateWidget {
-            val updated = readSnapshot(context).copy(
-                nextAnniversaryTitle = title,
-                nextAnniversaryDays = computeDaysUntil(targetDateIso),
-            )
-            persistAndRefresh(context, updated)
-        }
-
     suspend fun touchAndRefreshAll(
         context: Context,
         nowMs: Long = System.currentTimeMillis(),
@@ -567,19 +556,25 @@ object WidgetStateStore {
     private suspend fun persistAndRefresh(context: Context, snapshot: WidgetDisplaySnapshot): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_SNAPSHOT, json.encodeToString(snapshot)).apply()
-        val small = runCatching { CompanionMiniWidget().updateAll(context) }
-        val city = runCatching { CompanionDualCityWidget().updateAll(context) }
-        val dashboard = runCatching { CompanionDashboardWidget().updateAll(context) }
-        return small.isSuccess && city.isSuccess && dashboard.isSuccess
+        return refreshAll(context)
     }
 
-    private fun computeDaysUntil(isoDate: String): Long? = runCatching {
-        val target = LocalDate.parse(isoDate)
-        val today = LocalDate.now()
-        var next = target.withYear(today.year)
-        if (next.isBefore(today)) {
-            next = next.plusYears(1)
+    private val changes = MutableStateFlow(0L)
+    internal val revision = changes.asStateFlow()
+
+    /** Open Glance sessions observe changes directly. updateAll also wakes inactive widgets. */
+    suspend fun refreshAll(context: Context): Boolean = withContext(Dispatchers.IO) {
+        changes.update { it + 1 }
+        var refreshed = true
+        for (widget in listOf(CompanionMiniWidget(), CompanionDualCityWidget(), CompanionDashboardWidget())) {
+            try {
+                widget.updateAll(context)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                refreshed = false
+            }
         }
-        ChronoUnit.DAYS.between(today, next)
-    }.getOrNull()
+        refreshed
+    }
 }

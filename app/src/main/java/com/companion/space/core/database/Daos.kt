@@ -175,10 +175,10 @@ interface DiaryEntryDao {
 
 @Dao
 interface AnniversaryDao {
-    @Query("SELECT * FROM anniversaries ORDER BY target_date_iso ASC")
+    @Query("SELECT * FROM anniversaries ORDER BY target_date_iso ASC, id ASC")
     fun observeAll(): Flow<List<AnniversaryEntity>>
 
-    @Query("SELECT * FROM anniversaries ORDER BY target_date_iso ASC")
+    @Query("SELECT * FROM anniversaries ORDER BY target_date_iso ASC, id ASC")
     suspend fun getAll(): List<AnniversaryEntity>
 
     @Query("SELECT COUNT(*) FROM anniversaries")
@@ -189,6 +189,13 @@ interface AnniversaryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: AnniversaryEntity): Long
+
+    @Transaction
+    suspend fun seedIfEmpty(initial: AnniversaryEntity): Boolean {
+        if (count() != 0) return false
+        upsert(initial)
+        return true
+    }
 }
 
 @Dao

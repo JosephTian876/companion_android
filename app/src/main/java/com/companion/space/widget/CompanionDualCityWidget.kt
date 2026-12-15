@@ -16,7 +16,6 @@ import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
@@ -31,8 +30,6 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.companion.space.ui.theme.BotanicalRadius
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * Flagship 4x2 Jetpack Glance Dual-City Sky Widget ("双城天色"):
@@ -47,23 +44,19 @@ class CompanionDualCityWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Responsive(WidgetResponsiveLayout.DUAL_CITY_SIZES)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = WidgetStateStore.readSnapshot(context)
-        val avatarBitmap = withContext(Dispatchers.IO) {
-            WidgetStateStore.loadWidgetAvatarBitmap(snapshot.cachedAvatarLocalPath)
-        }
-        val primarySpec = WidgetActionRouting.resolveDualCityPrimaryAction(snapshot.mapEnabled)
-        val primaryIntent = WidgetActionRouting.buildMainActivityIntent(
-            context = context,
-            quickAction = primarySpec.quickAction.ifBlank { null },
-            targetRoute = primarySpec.targetRoute,
-        )
-        val openMomentIntent = WidgetActionRouting.buildMainActivityIntent(
-            context = context,
-            quickAction = WidgetActionRouting.ACTION_OPEN_MOMENT,
-            targetRoute = WidgetActionRouting.ROUTE_MOMENT,
-        )
+        provideWidget(context) { snapshot, avatarBitmap ->
+            val primarySpec = WidgetActionRouting.resolveDualCityPrimaryAction(snapshot.mapEnabled)
+            val primaryIntent = WidgetActionRouting.buildMainActivityIntent(
+                context = context,
+                quickAction = primarySpec.quickAction.ifBlank { null },
+                targetRoute = primarySpec.targetRoute,
+            )
+            val openMomentIntent = WidgetActionRouting.buildMainActivityIntent(
+                context = context,
+                quickAction = WidgetActionRouting.ACTION_OPEN_MOMENT,
+                targetRoute = WidgetActionRouting.ROUTE_MOMENT,
+            )
 
-        provideContent {
             BotanicalGlanceTheme(snapshot = snapshot) { palette ->
                 DualCityContent(
                     snapshot = snapshot,

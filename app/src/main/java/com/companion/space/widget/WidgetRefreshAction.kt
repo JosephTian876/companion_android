@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
+import com.companion.space.core.database.AnniversaryDao
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.sync.OfflineOutboxDrainer
 import com.companion.space.core.sync.OfflineOutboxSyncWorker
@@ -64,6 +65,7 @@ object WidgetResponsiveLayout {
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface WidgetRefreshEntryPoint {
+    fun anniversaryDao(): AnniversaryDao
     fun companionRepository(): CompanionRepository
     fun offlineOutboxDrainer(): OfflineOutboxDrainer
 }
