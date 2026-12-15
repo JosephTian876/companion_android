@@ -284,7 +284,7 @@ data class CompanionWeather(
     val label: String = "",
     val icon: String = "clear",
     @SerialName("temperature_c") val temperatureC: Double? = null,
-    @SerialName("is_night") val isNight: Boolean = false,
+    @SerialName("is_night") val isNight: Boolean? = null,
     @SerialName("weather_code") val weatherCode: Int? = null,
     @SerialName("adverse_level") val adverseLevel: Int? = null,
 )

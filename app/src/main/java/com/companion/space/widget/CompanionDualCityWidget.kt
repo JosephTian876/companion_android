@@ -79,9 +79,11 @@ class CompanionDualCityWidget : GlanceAppWidget() {
     ) {
         val tier = WidgetResponsiveLayout.resolveDualCityTier(LocalSize.current)
         val isWide = tier == WidgetLayoutTier.EXPANDED
-        val themeMode = BotanicalGlanceThemeResolver.parseThemeMode(snapshot.themeModeName)
+        val themeMode = palette.themeMode
         val userTime = snapshot.formattedUserTime()
-        val companionTime = snapshot.companionLocalTime.ifBlank { userTime }
+        val companionTime = snapshot.companionLocalTime
+        val hasUserWeather = snapshot.userWeatherLabel.isNotBlank() || snapshot.userWeatherCode != null
+        val hasCompanionWeather = snapshot.companionWeatherLabel.isNotBlank() || snapshot.companionWeatherCode != null
 
         val userSky = DualCitySkyResolver.resolveSkyMood(
             condition = snapshot.userWeatherCondition,
@@ -93,7 +95,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
         val companionSky = DualCitySkyResolver.resolveSkyMood(
             condition = snapshot.companionWeatherCondition,
             label = snapshot.companionWeatherLabel,
-            isNight = snapshot.companionIsNight,
+            isNight = snapshot.companionIsNight == true,
             localTimeHhMm = companionTime,
             weatherCode = snapshot.companionWeatherCode,
         )
@@ -209,7 +211,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                 ) {
                     val userCityLabel = snapshot.userCity.ifBlank { "你这边" }
                     Text(
-                        text = "${userSky.glyph} 你 · $userCityLabel",
+                        text = "${if (hasUserWeather) userSky.glyph else "◷"} 你 · $userCityLabel",
                         style = TextStyle(
                             color = userSky.toInkProvider(themeMode),
                             fontSize = 12.sp,
@@ -219,7 +221,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                     )
                     val userMeta = listOf(
                         userTime,
-                        snapshot.userWeatherLabel.ifBlank { userSky.label },
+                        if (hasUserWeather) snapshot.userWeatherLabel.ifBlank { userSky.label } else "",
                         snapshot.formattedUserTemp(),
                     ).filter { it.isNotBlank() }.joinToString(" · ")
                     Text(
@@ -245,7 +247,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                 ) {
                     val compCityLabel = snapshot.companionCity.ifBlank { snapshot.roleName }
                     Text(
-                        text = "${companionSky.glyph} $compCityLabel",
+                        text = "${if (hasCompanionWeather) companionSky.glyph else "◷"} $compCityLabel",
                         style = TextStyle(
                             color = companionSky.toInkProvider(themeMode),
                             fontSize = 12.sp,
@@ -255,11 +257,11 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                     )
                     val compMeta = listOf(
                         companionTime,
-                        snapshot.companionWeatherLabel.ifBlank { companionSky.label },
+                        if (hasCompanionWeather) snapshot.companionWeatherLabel.ifBlank { companionSky.label } else "",
                         snapshot.formattedCompanionTemp(),
                     ).filter { it.isNotBlank() }.joinToString(" · ")
                     Text(
-                        text = compMeta,
+                        text = compMeta.ifBlank { "等待同步" },
                         style = TextStyle(
                             color = companionSky.toInkProvider(themeMode),
                             fontSize = 12.sp,

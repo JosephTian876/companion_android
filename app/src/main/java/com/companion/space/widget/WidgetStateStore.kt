@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -44,7 +45,8 @@ data class WidgetDisplaySnapshot(
     val companionWeatherLabel: String = "",
     val companionWeatherCondition: String = "",
     val companionWeatherCode: Int? = null,
-    val companionIsNight: Boolean = false,
+    // Older caches always wrote false, including when no weather had been received.
+    @SerialName("observedCompanionIsNight") val companionIsNight: Boolean? = null,
     val companionTempC: Double? = null,
     val roomAndActivity: String = "正在等你来聊聊",
     val userCity: String = "当前位置",
@@ -387,11 +389,11 @@ object WidgetStateStore {
             shortQuote = presence.shortQuote.ifBlank { current.shortQuote },
             companionCity = presence.localCity.ifBlank { current.companionCity },
             companionLocalTime = presence.localTimeDisplay.ifBlank { current.companionLocalTime },
-            companionWeatherLabel = presence.weather.label.ifBlank { current.companionWeatherLabel },
-            companionWeatherCondition = presence.weather.condition.ifBlank { current.companionWeatherCondition },
-            companionWeatherCode = presence.weather.weatherCode ?: current.companionWeatherCode,
+            companionWeatherLabel = presence.weather.label,
+            companionWeatherCondition = presence.weather.condition,
+            companionWeatherCode = presence.weather.weatherCode,
             companionIsNight = presence.weather.isNight,
-            companionTempC = presence.weather.temperatureC ?: current.companionTempC,
+            companionTempC = presence.weather.temperatureC,
             roomAndActivity = listOf(presence.room, presence.activity)
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")

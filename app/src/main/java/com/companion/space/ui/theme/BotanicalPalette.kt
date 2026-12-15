@@ -343,6 +343,19 @@ object BotanicalPalette {
         )
     }
 
+    /** Keep the original hue until the measured background requires a darker or lighter ink. */
+    internal fun readableInk(ink: Color, limit: Color, surfaces: List<Color>): Color {
+        fun readable(color: Color) = surfaces.all { contrastRatio(color, it) >= 4.5 }
+        if (readable(ink)) return ink
+        var low = 0f
+        var high = 1f
+        repeat(8) {
+            val amount = (low + high) / 2f
+            if (readable(limit.copy(alpha = amount).compositeOver(ink))) high = amount else low = amount
+        }
+        return limit.copy(alpha = high).compositeOver(ink)
+    }
+
     /**
      * Computes WCAG 2.1 relative luminance for an opaque [Color].
      */

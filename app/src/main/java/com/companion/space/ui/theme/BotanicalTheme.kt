@@ -205,12 +205,12 @@ data class SystemBarAppearance(
 fun resolveDarkTheme(
     themeMode: ThemeMode,
     systemDark: Boolean,
-    companionIsNight: Boolean,
+    companionIsNight: Boolean?,
 ): Boolean = when (themeMode) {
     ThemeMode.SYSTEM -> systemDark
     ThemeMode.DARK -> true
     ThemeMode.LIGHT -> false
-    ThemeMode.ATMOSPHERE_AUTO -> companionIsNight
+    ThemeMode.ATMOSPHERE_AUTO -> companionIsNight ?: systemDark
 }
 
 /**
@@ -220,7 +220,7 @@ fun resolveDarkTheme(
 fun resolveSystemBarAppearance(
     themeMode: ThemeMode,
     systemDark: Boolean,
-    companionIsNight: Boolean,
+    companionIsNight: Boolean?,
 ): SystemBarAppearance {
     val dark = resolveDarkTheme(
         themeMode = themeMode,
@@ -272,7 +272,7 @@ fun CompanionSpaceTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     accentPalette: AccentPalettePreset = AccentPalettePreset.BOTANICAL_JADE,
     frostedDepth: Float = 0f,
-    companionIsNight: Boolean = false,
+    companionIsNight: Boolean? = null,
     dynamicAvatarSeedColor: Color? = null,
     content: @Composable () -> Unit,
 ) {

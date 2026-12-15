@@ -63,6 +63,7 @@ data class BotanicalGlanceColorSpec(
     val accentInk: GlanceColorPair,
 ) {
     fun toPalette(): BotanicalGlancePalette = BotanicalGlancePalette(
+        themeMode = themeMode,
         bgColor = background.toColorProvider(themeMode),
         cardColor = card.toColorProvider(themeMode),
         pillBg = pill.toColorProvider(themeMode),
@@ -75,6 +76,7 @@ data class BotanicalGlanceColorSpec(
 }
 
 data class BotanicalGlancePalette(
+    val themeMode: ThemeMode,
     val bgColor: ColorProvider,
     val cardColor: ColorProvider,
     val pillBg: ColorProvider,
@@ -181,7 +183,14 @@ object BotanicalGlanceThemeResolver {
 
     fun resolveSpec(snapshot: WidgetDisplaySnapshot): BotanicalGlanceColorSpec = resolveSpec(
         preset = parsePreset(snapshot.accentPaletteName),
-        themeMode = parseThemeMode(snapshot.themeModeName),
+        themeMode = when (val mode = parseThemeMode(snapshot.themeModeName)) {
+            ThemeMode.ATMOSPHERE_AUTO -> when (snapshot.companionIsNight) {
+                true -> ThemeMode.DARK
+                false -> ThemeMode.LIGHT
+                null -> ThemeMode.SYSTEM
+            }
+            else -> mode
+        },
         dynamicSeedArgb = snapshot.dynamicSeedArgb,
     )
 
@@ -218,6 +227,13 @@ object BotanicalGlanceThemeResolver {
         val nightCard = blend(baseDark.surfaceElevated, darkSoft, 0.48f)
         val nightPill = blend(darkSoft, darkAccent, 0.14f)
 
+        val daySurfaces = listOf(dayBg, dayCard, dayPill)
+        val nightSurfaces = listOf(nightBg, nightCard, nightPill)
+        fun ink(day: Color, night: Color) = GlanceColorPair(
+            day = BotanicalPalette.readableInk(day, Color.Black, daySurfaces),
+            night = BotanicalPalette.readableInk(night, Color.White, nightSurfaces),
+        )
+
         return BotanicalGlanceColorSpec(
             preset = preset,
             themeMode = themeMode,
@@ -226,9 +242,9 @@ object BotanicalGlanceThemeResolver {
             pill = GlanceColorPair(day = dayPill, night = nightPill),
             accentBg = GlanceColorPair(day = lightAccent, night = darkAccent),
             accentOnBg = GlanceColorPair(day = lightOnAccent, night = darkOnAccent),
-            primaryInk = GlanceColorPair(day = baseLight.textPrimary, night = baseDark.textPrimary),
-            secondaryInk = GlanceColorPair(day = baseLight.textSecondary, night = baseDark.textSecondary),
-            accentInk = GlanceColorPair(day = lightAccent, night = darkAccent),
+            primaryInk = ink(baseLight.textPrimary, baseDark.textPrimary),
+            secondaryInk = ink(baseLight.textSecondary, baseDark.textSecondary),
+            accentInk = ink(lightAccent, darkAccent),
         )
     }
 

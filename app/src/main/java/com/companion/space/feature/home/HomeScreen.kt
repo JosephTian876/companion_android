@@ -755,7 +755,7 @@ private fun LivingCharacterHeroCard(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Icon(
-                                        imageVector = if (presence.weather.isNight) {
+                                        imageVector = if (presence.weather.isNight ?: colors.isDark) {
                                             Icons.Rounded.NightsStay
                                         } else {
                                             Icons.Rounded.WbSunny
