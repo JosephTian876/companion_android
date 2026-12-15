@@ -101,6 +101,7 @@ fun CompanionNavHost(
     companionRepository: CompanionRepository,
     togetherRepository: TogetherRepository? = null,
     companionDisplayName: String = "伙伴",
+    customRoleAliasSet: Boolean = false,
     pairingId: String = "",
     effectiveMapEnabledOverride: Boolean? = null,
     effectiveGamesEnabledOverride: Boolean? = null,
@@ -686,6 +687,7 @@ fun CompanionNavHost(
                     WorkRoomScreen(
                         roomUrl = url,
                         roleName = companionDisplayName,
+                        customRoleAliasSet = customRoleAliasSet,
                         validateUrlOnIo = companionRepository::validateRoomUrlOnIo,
                         onNavigateBack = { popRoomOrReturnTo(AppDestination.WORK_PATTERN, MainTab.TOGETHER.route) },
                     )
@@ -777,13 +779,14 @@ fun CompanionNavHost(
 private fun WorkRoomScreen(
     roomUrl: String,
     roleName: String,
+    customRoleAliasSet: Boolean,
     validateUrlOnIo: suspend (String) -> Result<String>,
     onNavigateBack: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
     var hasExited by remember { mutableStateOf(false) }
-    val polishScript = remember(roleName, colors.isDark) {
-        WorkRoomWebEnhancer.buildPolishScript(roleName = roleName, isDark = colors.isDark)
+    val polishScript = remember(roleName, colors.isDark, customRoleAliasSet) {
+        WorkRoomWebEnhancer.buildPolishScript(roleName, colors.isDark, customRoleAliasSet)
     }
 
     fun performExit() {
@@ -829,7 +832,7 @@ private fun WorkRoomScreen(
         SafeWebView(
             url = roomUrl,
             validateUrlOnIo = validateUrlOnIo,
-            onPageFinishedScript = polishScript,
+            visibleDocumentScript = polishScript,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),

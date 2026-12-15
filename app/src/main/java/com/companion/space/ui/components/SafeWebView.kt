@@ -17,7 +17,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -52,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -60,6 +59,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.companion.space.core.network.SafeWebViewProxyHelper
 import com.companion.space.core.network.SafeWebViewResourceInterceptor
 import com.companion.space.core.security.PrivateNetworkPolicy
@@ -178,13 +178,14 @@ fun SafeWebView(
     onFatalAssetLoadFailure: (() -> Unit)? = null,
     jsBridge: Pair<String, Any>? = null,
     onPageFinishedScript: String? = null,
+    visibleDocumentScript: String? = null,
     onWebViewReady: ((WebView) -> Unit)? = null,
     onSameOriginImageDownload: ((url: String, filename: String?) -> Unit)? = null,
     webViewFactory: ((android.content.Context) -> WebView)? = null,
     onWebViewReleased: ((WebView) -> Unit)? = null,
 ) {
     val colors = BotanicalTheme.colors
-    val context = LocalContext.current
+    val registry = checkNotNull(LocalActivityResultRegistryOwner.current).activityResultRegistry
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val normalizedInputUrl = remember(url) { SafeWebViewProxyHelper.normalizeMapProxyUrl(url) }
@@ -207,44 +208,42 @@ fun SafeWebView(
     val latestJsBridgeName by rememberUpdatedState(jsBridge?.first)
     val latestOnWebViewReleased by rememberUpdatedState(onWebViewReleased)
 
-    // Pending WebView permission & file chooser callbacks
-    var pendingPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
-    var pendingFilePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val permissions = remember(registry) {
+        WebDocumentRequest(registry, ActivityResultContracts.RequestMultiplePermissions())
+    }
+    val files = remember(registry) {
+        WebDocumentRequest(registry, ActivityResultContracts.StartActivityForResult())
+    }
+    var document by remember { mutableStateOf<Any?>(null) }
+    var finishedDocument by remember { mutableStateOf<Any?>(null) }
 
-    val mediaPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grantMap ->
-        val req = pendingPermissionRequest
-        pendingPermissionRequest = null
-        if (req != null) {
-            val allowed = req.resources.filter { res ->
-                when (res) {
-                    PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
-                        grantMap[Manifest.permission.RECORD_AUDIO] == true ||
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
-                        grantMap[Manifest.permission.CAMERA] == true ||
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                    else -> false
-                }
-            }.toTypedArray()
-            runCatching {
-                if (allowed.isNotEmpty()) req.grant(allowed) else req.deny()
-            }
-        }
+    fun invalidateDocument() {
+        document = null
+        finishedDocument = null
+        permissions.cancel()
+        files.cancel()
     }
 
-    val fileChooserLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { activityResult ->
-        val callback = pendingFilePathCallback
-        pendingFilePathCallback = null
-        if (callback != null) {
-            val parsed = WebChromeClient.FileChooserParams.parseResult(
-                activityResult.resultCode,
-                activityResult.data,
-            )
-            runCatching { callback.onReceiveValue(parsed) }
+    fun release(view: WebView) {
+        if (view.tag === SAFE_WEBVIEW_DESTROYED_TAG) return
+        if (webViewRef === view) {
+            webViewRef = null
+            invalidateDocument()
+        }
+        teardownSafeWebView(view, latestJsBridgeName)
+        latestOnWebViewReleased?.invoke(view)
+    }
+
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    LaunchedEffect(finishedDocument, visibleDocumentScript, lifecycleState, phase) {
+        val view = webViewRef ?: return@LaunchedEffect
+        val ready = phase as? SafeWebViewPhase.Ready ?: return@LaunchedEffect
+        val script = visibleDocumentScript ?: return@LaunchedEffect
+        if (finishedDocument != null && document === finishedDocument &&
+            lifecycleState == Lifecycle.State.RESUMED && pageErrorMessage == null &&
+            SafeWebViewOriginGuard.isSameOrigin(ready.trustedOrigin, view.url)
+        ) {
+            view.evaluateJavascript(script, null)
         }
     }
 
@@ -290,15 +289,7 @@ fun SafeWebView(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { pendingPermissionRequest?.deny() }
-            pendingPermissionRequest = null
-            runCatching { pendingFilePathCallback?.onReceiveValue(null) }
-            pendingFilePathCallback = null
-            webViewRef?.let { wv ->
-                teardownSafeWebView(wv, latestJsBridgeName)
-                latestOnWebViewReleased?.invoke(wv)
-            }
-            webViewRef = null
+            webViewRef?.let(::release)
         }
     }
 
@@ -325,6 +316,8 @@ fun SafeWebView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         val created = webViewFactory?.invoke(ctx) ?: WebView(ctx)
+                        fun currentDocument() = webViewRef === created && document != null &&
+                            SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, created.url)
                         created.apply {
                             setBackgroundColor(android.graphics.Color.TRANSPARENT)
                             settings.javaScriptEnabled = true
@@ -345,6 +338,7 @@ fun SafeWebView(
 
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    if (view !== webViewRef) return
                                     loadProgress = newProgress
                                     if (newProgress >= 100) {
                                         isPageLoading = false
@@ -354,7 +348,7 @@ fun SafeWebView(
                                 override fun onPermissionRequest(request: PermissionRequest?) {
                                     if (request == null) return
                                     val reqOrigin = request.origin?.toString()
-                                    if (!SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, reqOrigin)) {
+                                    if (!currentDocument() || !SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, reqOrigin)) {
                                         runCatching { request.deny() }
                                         return
                                     }
@@ -383,16 +377,25 @@ fun SafeWebView(
                                     if (missingAndroidPerms.isEmpty()) {
                                         runCatching { request.grant(desiredResources.toTypedArray()) }
                                     } else {
-                                        runCatching { pendingPermissionRequest?.deny() }
-                                        pendingPermissionRequest = request
-                                        mediaPermissionLauncher.launch(missingAndroidPerms.toTypedArray())
+                                        permissions.launch(request, missingAndroidPerms.toTypedArray()) { result ->
+                                            val permitted = desiredResources.filter {
+                                                val permission = if (it == PermissionRequest.RESOURCE_AUDIO_CAPTURE) {
+                                                    Manifest.permission.RECORD_AUDIO
+                                                } else Manifest.permission.CAMERA
+                                                result != null && (result[permission] == true ||
+                                                    ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED)
+                                            }
+                                            runCatching {
+                                                if (currentDocument() && permitted.isNotEmpty()) {
+                                                    request.grant(permitted.toTypedArray())
+                                                } else request.deny()
+                                            }
+                                        }
                                     }
                                 }
 
                                 override fun onPermissionRequestCanceled(request: PermissionRequest?) {
-                                    if (pendingPermissionRequest === request) {
-                                        pendingPermissionRequest = null
-                                    }
+                                    permissions.forget(request)
                                 }
 
                                 override fun onShowFileChooser(
@@ -400,24 +403,17 @@ fun SafeWebView(
                                     filePathCallback: ValueCallback<Array<Uri>>?,
                                     fileChooserParams: FileChooserParams?,
                                 ): Boolean {
-                                    if (filePathCallback == null) return false
-                                    // Always cancel any stale callback first so WebView never locks up
-                                    runCatching { pendingFilePathCallback?.onReceiveValue(null) }
-                                    pendingFilePathCallback = filePathCallback
-                                    val intent = runCatching { fileChooserParams?.createIntent() }.getOrNull()
-                                    if (intent == null) {
-                                        pendingFilePathCallback = null
-                                        filePathCallback.onReceiveValue(null)
-                                        return false
+                                    if (filePathCallback == null || webView !== created || !currentDocument()) return false
+                                    val intent = runCatching { fileChooserParams?.createIntent() }.getOrNull() ?: return false
+                                    files.launch(filePathCallback, intent) { result ->
+                                        val values = if (result != null && currentDocument()) {
+                                            runCatching {
+                                                FileChooserParams.parseResult(result.resultCode, result.data)
+                                            }.getOrNull()
+                                        } else null
+                                        runCatching { filePathCallback.onReceiveValue(values) }
                                     }
-                                    return runCatching {
-                                        fileChooserLauncher.launch(intent)
-                                        true
-                                    }.getOrElse {
-                                        pendingFilePathCallback = null
-                                        filePathCallback.onReceiveValue(null)
-                                        false
-                                    }
+                                    return true
                                 }
                             }
 
@@ -444,13 +440,21 @@ fun SafeWebView(
                                 }
 
                                 override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: Bitmap?) {
+                                    if (view !== webViewRef || view !== created) return
+                                    invalidateDocument()
+                                    document = Any()
                                     isPageLoading = true
                                     pageErrorMessage = null
                                 }
 
                                 override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+                                    if (view !== created || view !== webViewRef || finishedUrl == "about:blank" ||
+                                        SafeWebViewProxyHelper.stripUrlFragment(finishedUrl) !=
+                                        SafeWebViewProxyHelper.stripUrlFragment(view.url)
+                                    ) return
+                                    val loaded = document ?: return
                                     isPageLoading = false
-                                    if (view == null || finishedUrl == "about:blank") return
+                                    finishedDocument = loaded
                                     // Inject optional trusted same-origin polish/bridge script (e.g. Game Room theme & auto-score)
                                     val injectJs = latestPageFinishedScript
                                     if (!injectJs.isNullOrBlank() &&
@@ -461,6 +465,7 @@ fun SafeWebView(
                                     // Verify CSS stylesheets actually loaded so unstyled raw HTML never gets stuck!
                                     runCatching {
                                         view.evaluateJavascript(SafeWebViewProxyHelper.STYLESHEET_SANITY_PROBE_JS) { probe ->
+                                            if (view !== webViewRef || loaded !== document) return@evaluateJavascript
                                             val broken = SafeWebViewProxyHelper.isPageUnstyledOrBroken(
                                                 jsProbeResult = probe,
                                                 criticalAssetFailed = criticalAssetFailed.get(),
@@ -495,10 +500,12 @@ fun SafeWebView(
                                         return false
                                     }
                                     // Always validate asynchronously on Dispatchers.IO so DNS never runs on Main Thread
+                                    val navigating = document
                                     scope.launch {
                                         val check = withContext(Dispatchers.IO) {
                                             validateUrlOnIo(normalizedTarget)
                                         }
+                                        if (view !== webViewRef || navigating !== document) return@launch
                                         check.fold(
                                             onSuccess = { approved ->
                                                 preApprovedUrls.add(approved)
@@ -517,6 +524,7 @@ fun SafeWebView(
                                     request: WebResourceRequest?,
                                     errorResponse: WebResourceResponse?,
                                 ) {
+                                    if (view !== webViewRef) return
                                     val status = errorResponse?.statusCode ?: 0
                                     val reqUrl = request?.url?.toString().orEmpty()
                                     if (status >= 400 && SafeWebViewProxyHelper.isCriticalAssetUrl(
@@ -533,6 +541,7 @@ fun SafeWebView(
                                     request: WebResourceRequest?,
                                     error: WebResourceError?,
                                 ) {
+                                    if (view !== webViewRef) return
                                     val reqUrl = request?.url?.toString().orEmpty()
                                     if (request?.isForMainFrame == true) {
                                         isPageLoading = false
@@ -552,14 +561,9 @@ fun SafeWebView(
                                     view: WebView?,
                                     detail: RenderProcessGoneDetail?,
                                 ): Boolean {
+                                    if (view == null || view !== webViewRef) return true
                                     isPageLoading = false
-                                    if (view != null) {
-                                        teardownSafeWebView(view, latestJsBridgeName)
-                                        if (webViewRef === view) {
-                                            webViewRef = null
-                                        }
-                                        latestOnWebViewReleased?.invoke(view)
-                                    }
+                                    release(view)
                                     pageErrorMessage = if (detail?.didCrash() == true) {
                                         "页面渲染进程意外中断，点击下方按钮即可恢复"
                                     } else {
@@ -570,6 +574,7 @@ fun SafeWebView(
                             }
 
                             setDownloadListener { downloadUrl, _, contentDisposition, mimetype, _ ->
+                                if (!currentDocument()) return@setDownloadListener
                                 val handler = latestOnImageDownload ?: return@setDownloadListener
                                 val rawDl = downloadUrl?.trim().orEmpty()
                                 if (rawDl.isBlank() || !isLikelyImageDownload(rawDl, mimetype)) {
@@ -596,13 +601,7 @@ fun SafeWebView(
                             loadUrl(current.validatedUrl)
                         }
                     },
-                    onRelease = { releasedWebView ->
-                        teardownSafeWebView(releasedWebView, latestJsBridgeName)
-                        if (webViewRef === releasedWebView) {
-                            webViewRef = null
-                        }
-                        latestOnWebViewReleased?.invoke(releasedWebView)
-                    },
+                    onRelease = ::release,
                     update = { webView ->
                         val taggedLastUrl = (webView.tag as? String) ?: lastLoadedUrl
                         val needsReload = effectiveAttempt != lastLoadedAttempt ||
@@ -614,6 +613,7 @@ fun SafeWebView(
                         if (needsReload && pageErrorMessage == null) {
                             val logical = SafeWebViewProxyHelper.stripUrlFragment(current.validatedUrl)
                             if (preApprovedUrls.contains(current.validatedUrl) || preApprovedUrls.contains(logical)) {
+                                invalidateDocument()
                                 lastLoadedUrl = current.validatedUrl
                                 lastLoadedAttempt = effectiveAttempt
                                 webView.tag = current.validatedUrl

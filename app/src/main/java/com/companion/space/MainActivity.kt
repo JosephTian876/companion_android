@@ -219,6 +219,7 @@ class MainActivity : ComponentActivity() {
                         companionRepository = companionRepository,
                         togetherRepository = togetherRepository,
                         companionDisplayName = resolvedDisplayName,
+                        customRoleAliasSet = settings.customRoleAlias.isNotBlank(),
                         effectiveMapEnabledOverride = effectiveMapEnabled,
                     )
                 }
