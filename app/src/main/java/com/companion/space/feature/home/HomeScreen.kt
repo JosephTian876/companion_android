@@ -158,7 +158,6 @@ fun HomeScreen(
     val avatarZoomActive = if (onOpenAvatarZoom != null) isAvatarZoomOpen else localAvatarZoom
     var showHealthQuickSheet by remember { mutableStateOf(false) }
     var showTravelPlanSheet by rememberSaveable { mutableStateOf(false) }
-    var showAnniversarySheet by remember { mutableStateOf(false) }
     var showPrivacyPreviewSheet by remember { mutableStateOf(false) }
     var showPlacesSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -188,7 +187,7 @@ fun HomeScreen(
             HomeQuickSignal.SAVED_PLACES -> showPlacesSheet = true
             HomeQuickSignal.TRAVEL_PLAN -> showTravelPlanSheet = true
             HomeQuickSignal.HEALTH_QUICK -> showHealthQuickSheet = true
-            HomeQuickSignal.ANNIVERSARIES -> showAnniversarySheet = true
+            HomeQuickSignal.ANNIVERSARIES -> viewModel.anniversaryEditor.open()
         }
         onConsumeHomeQuickSignal()
     }
@@ -337,7 +336,7 @@ fun HomeScreen(
                         },
                         onDistanceClick = if (isPaired) onOpenMapTab else onOpenPairing,
                         onPresencePillClick = {
-                            if (isPaired) showAnniversarySheet = true else onOpenPairing()
+                            if (isPaired || state.nearestAnniversary != null) viewModel.anniversaryEditor.open() else onOpenPairing()
                         },
                         onOpenGlobalSearch = onOpenGlobalSearch,
                     )
@@ -495,16 +494,11 @@ fun HomeScreen(
         }
     }
 
-    if (showAnniversarySheet) {
-        AnniversaryManagerSheet(
-            roleName = if (isPaired) state.displayRoleName else "伙伴",
-            anniversaries = state.anniversaries,
-            onSaveAnniversary = { item ->
-                viewModel.saveAnniversary(item)
-            },
-            onDismiss = { showAnniversarySheet = false },
-        )
-    }
+    AnniversaryManagerSheet(
+        roleName = if (isPaired) state.displayRoleName else "伙伴",
+        anniversaries = state.anniversaries,
+        editor = viewModel.anniversaryEditor,
+    )
 
     if (showPrivacyPreviewSheet) {
         PrivacyPreviewBottomSheet(

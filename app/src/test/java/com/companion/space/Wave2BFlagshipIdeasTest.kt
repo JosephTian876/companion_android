@@ -590,6 +590,7 @@ class Wave2BFlagshipIdeasTest {
         private var nextId = (items.maxOfOrNull { it.id } ?: 0L) + 1L
         override fun observeAll(): Flow<List<AnniversaryEntity>> = MutableStateFlow(items.toList())
         override suspend fun getAll(): List<AnniversaryEntity> = items.toList()
+        override suspend fun getById(id: Long) = getAll().firstOrNull { it.id == id }
         override suspend fun count(): Int = items.size
         override suspend fun insertAll(entities: List<AnniversaryEntity>) {
             entities.forEach { upsert(it) }

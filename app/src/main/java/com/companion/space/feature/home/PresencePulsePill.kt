@@ -6,57 +6,27 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.companion.space.ui.LocalDay
 import com.companion.space.core.model.AnniversaryCalendar
 import com.companion.space.core.model.AnniversaryItem
 import com.companion.space.core.model.NowPlayingInfo
 import com.companion.space.ui.components.BreathingDotHalo
-import com.companion.space.ui.components.CompactActionPill
-import com.companion.space.ui.components.CompactCircleIconButton
-import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.theme.BotanicalTheme
 import java.time.LocalDate
 
@@ -161,7 +131,7 @@ fun PresencePulsePill(
     modifier: Modifier = Modifier,
 ) {
     val colors = BotanicalTheme.colors
-    val shape = CircleShape
+    val shape = MaterialTheme.shapes.extraLarge
     val label = remember(isPaired, isOnline, roleName, nearestAnniversary, nowPlaying, rhythmHighlight) {
         AnniversaryCountdownMath.formatPresencePillLabel(
             isPaired = isPaired,
@@ -185,6 +155,7 @@ fun PresencePulsePill(
 
     Row(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(shape)
             .background(bgColor)
             .border(BorderStroke(1.dp, borderColor), shape)
@@ -221,363 +192,14 @@ fun PresencePulsePill(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
             color = colors.textPrimary,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
 
         Icon(
             imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = "查看与管理纪念日",
+            contentDescription = if (isPaired || nearestAnniversary != null) "查看与管理纪念日" else "前往配对",
             tint = if (isTodayAnniversary) colors.warmLamp else colors.textSecondary,
             modifier = Modifier.size(16.dp),
         )
-    }
-}
-
-/**
- * Interactive Anniversary manager & editor bottom sheet backed directly by Room `AnniversaryDao`
- * and synced to desktop Glance widgets via `WidgetStateStore`.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun AnniversaryManagerSheet(
-    roleName: String,
-    anniversaries: List<AnniversaryItem>,
-    initialEditing: AnniversaryItem? = null,
-    onSaveAnniversary: (AnniversaryItem) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = BotanicalTheme.colors
-    val today by LocalDay.today.collectAsStateWithLifecycle()
-
-    var editingId by remember(initialEditing?.id) { mutableStateOf(initialEditing?.id ?: 0L) }
-    var title by remember(initialEditing?.id) { mutableStateOf(initialEditing?.title.orEmpty()) }
-    var dateIso by remember(initialEditing?.id) {
-        mutableStateOf(initialEditing?.targetDateIso?.ifBlank { today.toString() } ?: today.toString())
-    }
-    var emoji by remember(initialEditing?.id) { mutableStateOf(initialEditing?.emoji?.ifBlank { "✨" } ?: "✨") }
-    var note by remember(initialEditing?.id) { mutableStateOf(initialEditing?.note.orEmpty()) }
-    var validationError by remember { mutableStateOf<String?>(null) }
-
-    fun resetToNew() {
-        editingId = 0L
-        title = ""
-        dateIso = today.toString()
-        emoji = "✨"
-        note = ""
-        validationError = null
-    }
-
-    CompanionBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(MaterialTheme.shapes.small)
-                            .background(colors.warmLampSoft)
-                            .border(1.dp, colors.warmLampBorder, MaterialTheme.shapes.small),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Cake,
-                            contentDescription = null,
-                            tint = colors.warmLamp,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "纪念日与重要时刻",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = "把和${roleName}的特别日子收好，首页与桌面卡片同步倒数",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-                CompactCircleIconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            if (anniversaries.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    anniversaries.forEach { item ->
-                        val countdown = AnniversaryCountdownMath.toCountdown(item, today)
-                        val isEditing = editingId == item.id && editingId > 0L
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(MaterialTheme.shapes.medium)
-                                .background(if (isEditing) colors.accentSoft else colors.surfaceElevated)
-                                .border(
-                                    width = if (isEditing) 1.5.dp else 1.dp,
-                                    color = if (isEditing) colors.accentPrimary else colors.hairlineRim,
-                                    shape = MaterialTheme.shapes.medium,
-                                )
-                                .clickable {
-                                    editingId = item.id
-                                    title = item.title
-                                    dateIso = item.targetDateIso
-                                    emoji = item.emoji.ifBlank { "✨" }
-                                    note = item.note
-                                    validationError = null
-                                }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = item.emoji.ifBlank { "✨" },
-                                style = MaterialTheme.typography.titleLarge,
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = listOf(item.targetDateIso, item.note)
-                                        .filter { it.isNotBlank() }
-                                        .joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            countdown?.let { cd ->
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (cd.isToday) colors.warmLampSoft else colors.accentSoft,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (cd.isToday) colors.warmLampBorder else colors.accentBorder,
-                                    ),
-                                ) {
-                                    Text(
-                                        text = cd.formattedBadgeText,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (cd.isToday) colors.warmLamp else colors.accentPrimary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    editingId = item.id
-                                    title = item.title
-                                    dateIso = item.targetDateIso
-                                    emoji = item.emoji.ifBlank { "✨" }
-                                    note = item.note
-                                    validationError = null
-                                },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "编辑纪念日",
-                                    tint = colors.accentPrimary,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                HorizontalDivider(color = colors.hairlineRim)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = if (editingId > 0L) "编辑纪念日" else "添加新纪念日",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                )
-                if (editingId > 0L) {
-                    OutlinedButton(
-                        onClick = ::resetToNew,
-                        shape = MaterialTheme.shapes.extraSmall,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("改为新建", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AnniversaryCountdownMath.EMOJI_CHOICES.forEach { candidate ->
-                    val selected = emoji == candidate
-                    Surface(
-                        onClick = { emoji = candidate },
-                        shape = MaterialTheme.shapes.small,
-                        color = if (selected) colors.accentSoft else colors.surfaceElevated,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) colors.accentPrimary else colors.hairlineRim,
-                        ),
-                    ) {
-                        Text(
-                            text = candidate,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = title,
-                onValueChange = {
-                    title = it.take(32)
-                    validationError = null
-                },
-                label = { Text("纪念日名称（如：相识纪念日 / 生日）") },
-                singleLine = true,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            OutlinedTextField(
-                value = dateIso,
-                onValueChange = {
-                    dateIso = it.take(10)
-                    validationError = null
-                },
-                label = { Text("日期（YYYY-MM-DD，每年自动循环倒数）") },
-                placeholder = { Text(today.toString()) },
-                singleLine = true,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(
-                    today.toString() to "今天",
-                    today.plusDays(30).toString() to "30天后",
-                    today.plusDays(100).toString() to "100天后",
-                    today.plusYears(1).toString() to "明年今日",
-                ).forEach { (iso, label) ->
-                    val active = dateIso.trim() == iso
-                    CompactActionPill(
-                        text = label,
-                        onClick = {
-                            dateIso = iso
-                            validationError = null
-                        },
-                        containerColor = if (active) colors.accentSoft else colors.surfaceElevated,
-                        borderColor = if (active) colors.accentPrimary else colors.hairlineRim,
-                        contentColor = if (active) colors.accentPrimary else colors.textSecondary,
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it.take(60) },
-                label = { Text("温柔寄语（可选）") },
-                singleLine = true,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            validationError?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.coralAlert,
-                )
-            }
-
-            Button(
-                onClick = {
-                    val cleanTitle = title.trim()
-                    val cleanDate = dateIso.trim()
-                    if (cleanTitle.isBlank()) {
-                        validationError = "请填写纪念日名称"
-                        return@Button
-                    }
-                    if (!AnniversaryCountdownMath.isValidIsoDate(cleanDate)) {
-                        validationError = "日期格式需为 YYYY-MM-DD（例如 ${today}）"
-                        return@Button
-                    }
-                    onSaveAnniversary(
-                        AnniversaryItem(
-                            id = editingId,
-                            title = cleanTitle,
-                            targetDateIso = cleanDate,
-                            emoji = emoji.ifBlank { "✨" },
-                            note = note.trim(),
-                        ),
-                    )
-                    resetToNew()
-                },
-                shape = MaterialTheme.shapes.small,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accentPrimary,
-                    contentColor = colors.accentOnPrimary,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (editingId > 0L) "保存纪念日修改" else "保存纪念日",
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-        }
     }
 }

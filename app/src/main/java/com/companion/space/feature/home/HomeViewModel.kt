@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.space.core.database.AnniversaryDao
-import com.companion.space.core.database.AnniversaryEntity
 import com.companion.space.core.location.LocationLiveTelemetry
 import com.companion.space.core.model.AnniversaryItem
 import com.companion.space.core.model.AuthState
@@ -448,30 +447,14 @@ class HomeViewModel private constructor(
         }
     }
 
-    fun saveAnniversary(item: AnniversaryItem) {
-        val cleanTitle = item.title.trim()
-        val cleanDate = item.targetDateIso.trim()
-        if (cleanTitle.isBlank() || !AnniversaryCountdownMath.isValidIsoDate(cleanDate)) return
-        viewModelScope.launch {
-            val dao = anniversaryDao
-            if (dao != null) {
-                dao.upsert(
-                    AnniversaryEntity.fromDomain(
-                        item.copy(
-                            title = cleanTitle,
-                            targetDateIso = cleanDate,
-                            emoji = item.emoji.trim().ifBlank { "✨" },
-                            note = item.note.trim(),
-                        ),
-                    ),
-                )
-                appContext?.let { WidgetStateStore.refreshAll(it) }
-            }
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            val msg = "已保存纪念日「$cleanTitle」"
-            _toastEvents.tryEmit(msg)
-            statusBundle.update { it.copy(feedbackMessage = msg) }
-        }
+    internal val anniversaryEditor = AnniversaryEditor(
+        scope = viewModelScope,
+        dao = anniversaryDao,
+        refreshWidgets = { appContext?.let { WidgetStateStore.refreshAll(it) } ?: true },
+    ) { message ->
+        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+        _toastEvents.tryEmit(message)
+        statusBundle.update { it.copy(feedbackMessage = message) }
     }
 
     fun dismissRhythmCard(key: String) {

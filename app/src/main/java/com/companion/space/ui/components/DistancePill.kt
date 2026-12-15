@@ -110,7 +110,7 @@ fun DistancePill(
 
         Icon(
             imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = "查看双城地图",
+            contentDescription = if (isPaired) "查看双城地图" else "前往配对",
             tint = colors.textSecondary,
             modifier = Modifier.size(16.dp),
         )

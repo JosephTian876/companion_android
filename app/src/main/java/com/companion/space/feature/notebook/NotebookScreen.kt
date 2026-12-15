@@ -110,8 +110,6 @@ fun NotebookScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = BotanicalTheme.colors
     var pendingDeleteEntry by remember { mutableStateOf<DiaryEntry?>(null) }
-    var showAnniversarySheet by remember { mutableStateOf(false) }
-    var editingAnniversary by remember { mutableStateOf<AnniversaryItem?>(null) }
 
     // Scaffold already accounts for bottom navigation bar insets on the FAB.
     // Avoiding redundant bottom nav bar inset padding eliminates excessive elevation;
@@ -370,14 +368,8 @@ fun NotebookScreen(
                         AnniversaryStripSection(
                             anniversaries = state.anniversaries,
                             today = state.today,
-                            onAddAnniversary = {
-                                editingAnniversary = null
-                                showAnniversarySheet = true
-                            },
-                            onEditAnniversary = { item ->
-                                editingAnniversary = item
-                                showAnniversarySheet = true
-                            },
+                            onAddAnniversary = { viewModel.anniversaryEditor.open() },
+                            onEditAnniversary = viewModel.anniversaryEditor::open,
                         )
                     }
 
@@ -472,21 +464,11 @@ fun NotebookScreen(
         }
     }
 
-    if (showAnniversarySheet) {
-        AnniversaryManagerSheet(
-            roleName = state.roleName,
-            anniversaries = state.anniversaries,
-            initialEditing = editingAnniversary,
-            onSaveAnniversary = { item ->
-                viewModel.saveAnniversary(item)
-                editingAnniversary = null
-            },
-            onDismiss = {
-                showAnniversarySheet = false
-                editingAnniversary = null
-            },
-        )
-    }
+    AnniversaryManagerSheet(
+        roleName = state.roleName,
+        anniversaries = state.anniversaries,
+        editor = viewModel.anniversaryEditor,
+    )
 
     pendingDeleteEntry?.let { target ->
         AlertDialog(

@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.space.core.database.AnniversaryDao
-import com.companion.space.core.database.AnniversaryEntity
 import com.companion.space.core.model.AnniversaryItem
 import com.companion.space.core.model.CompanionMemorySummary
 import com.companion.space.core.model.ConnectionState
@@ -21,7 +20,7 @@ import com.companion.space.data.repository.LocationRepository
 import com.companion.space.data.repository.MomentRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.feature.home.AnniversaryCountdown
-import com.companion.space.feature.home.AnniversaryCountdownMath
+import com.companion.space.feature.home.AnniversaryEditor
 import com.companion.space.feature.home.AnniversarySchedule
 import com.companion.space.feature.home.scheduleByDay
 import com.companion.space.widget.WidgetStateStore
@@ -242,28 +241,13 @@ class NotebookViewModel private constructor(
         initialValue = NotebookUiState(),
     )
 
-    fun saveAnniversary(item: AnniversaryItem) {
-        val cleanTitle = item.title.trim()
-        val cleanDate = item.targetDateIso.trim()
-        if (cleanTitle.isBlank() || !AnniversaryCountdownMath.isValidIsoDate(cleanDate)) return
-        viewModelScope.launch {
-            val dao = anniversaryDao
-            if (dao != null) {
-                dao.upsert(
-                    AnniversaryEntity.fromDomain(
-                        item.copy(
-                            title = cleanTitle,
-                            targetDateIso = cleanDate,
-                            emoji = item.emoji.trim().ifBlank { "✨" },
-                            note = item.note.trim(),
-                        ),
-                    ),
-                )
-                appContext?.let { WidgetStateStore.refreshAll(it) }
-            }
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            filterState.update { it.copy(feedbackMessage = "已保存纪念日「$cleanTitle」") }
-        }
+    internal val anniversaryEditor = AnniversaryEditor(
+        scope = viewModelScope,
+        dao = anniversaryDao,
+        refreshWidgets = { appContext?.let { WidgetStateStore.refreshAll(it) } ?: true },
+    ) { message ->
+        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+        filterState.update { it.copy(feedbackMessage = message) }
     }
 
     fun onSearchQueryChanged(query: String) {

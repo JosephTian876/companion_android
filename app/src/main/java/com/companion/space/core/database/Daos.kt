@@ -190,6 +190,16 @@ interface AnniversaryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: AnniversaryEntity): Long
 
+    @Query("SELECT * FROM anniversaries WHERE id = :id")
+    suspend fun getById(id: Long): AnniversaryEntity?
+
+    @Transaction
+    suspend fun saveIfUnchanged(original: AnniversaryEntity, edited: AnniversaryEntity): Boolean {
+        require(original.id == edited.id)
+        if (original.id != 0L && getById(original.id) != original) return false
+        return upsert(edited) > 0
+    }
+
     @Transaction
     suspend fun seedIfEmpty(initial: AnniversaryEntity): Boolean {
         if (count() != 0) return false
