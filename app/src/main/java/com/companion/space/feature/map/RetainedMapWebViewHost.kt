@@ -1768,7 +1768,8 @@ class RetainedMapWebViewHost(
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     if (view !== webView || url == null || !ownsUrl(url)) return
-                    lastKnownTopLevelUrl = url?.trim()?.takeIf { it.isNotEmpty() }
+                    bridge?.onDocumentChanged()
+                    lastKnownTopLevelUrl = url.trim().takeIf { it.isNotEmpty() }
                     criticalAssetFailed = false
                     lastCriticalHttpErrorStatus = null
                     if (view != null &&
@@ -1975,7 +1976,9 @@ class RetainedMapWebViewHost(
             onCoBuildEventCallback = { detailJson -> onCoBuildEvent(detailJson) },
             onOpenQuickChatCallback = { quickChatCtx -> onOpenQuickChat(quickChatCtx) },
             okHttpClient = okHttpClient,
-            trustedOriginProvider = { trustedOrigin.takeIf { webView === created } },
+            trustedOriginProvider = {
+                trustedOrigin.takeIf { webView === created && lastKnownTopLevelUrl?.let(::ownsUrl) == true }
+            },
             sessionTokenProvider = {
                 val url = lastKnownTopLevelUrl
                 if (webView !== created || url == null || !ownsUrl(url)) null

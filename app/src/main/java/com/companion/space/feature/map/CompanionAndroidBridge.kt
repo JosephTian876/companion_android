@@ -1,15 +1,11 @@
 package com.companion.space.feature.map
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.util.Base64
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -22,7 +18,10 @@ import com.companion.space.core.security.CrossOriginAuthHeaderStripInterceptor
 import com.companion.space.core.security.TrustedAuthOriginTag
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import com.companion.space.ui.components.WebOrigin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -36,6 +35,8 @@ import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -152,72 +153,7 @@ object CompanionAndroidBridgeHelper {
             if (total > maxBytes) return null
             out.write(buf, 0, read)
         }
-        val bytes = out.toByteArray()
-        return if (bytes.isEmpty()) null else bytes
-    }
-
-    /**
-     * Validates image bytes via magic numbers and/or HTTP `Content-Type: image/<subtype>`.
-     * Returns `(mimeType, extension)` or `null` if payload is not a supported image.
-     */
-    fun detectImageMimeAndExtension(
-        contentType: String?,
-        bytes: ByteArray,
-        fallbackNameOrUrl: String? = null,
-    ): Pair<String, String>? {
-        // 1. Magic byte sniffing (strongest guarantee against HTML error pages)
-        if (bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() &&
-            bytes[1] == 0x50.toByte() &&
-            bytes[2] == 0x4E.toByte() &&
-            bytes[3] == 0x47.toByte()
-        ) {
-            return "image/png" to "png"
-        }
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xD8.toByte() &&
-            bytes[2] == 0xFF.toByte()
-        ) {
-            return "image/jpeg" to "jpg"
-        }
-        if (bytes.size >= 12 &&
-            bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
-            bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
-            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() &&
-            bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
-        ) {
-            return "image/webp" to "webp"
-        }
-        if (bytes.size >= 6 &&
-            bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() &&
-            bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte()
-        ) {
-            return "image/gif" to "gif"
-        }
-
-        // 2. Fallback to explicit image/* Content-Type when non-empty
-        val cleanMime = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-        if (cleanMime.startsWith("image/")) {
-            val ext = when (cleanMime) {
-                "image/jpeg", "image/jpg" -> "jpg"
-                "image/webp" -> "webp"
-                "image/gif" -> "gif"
-                else -> "png"
-            }
-            return cleanMime to ext
-        }
-        // Reject text/html, application/json, etc.
-        if (cleanMime.isNotBlank()) return null
-
-        val lowerHint = fallbackNameOrUrl.orEmpty().substringBefore('?').substringBefore('#').lowercase()
-        return when {
-            lowerHint.endsWith(".jpg") || lowerHint.endsWith(".jpeg") -> "image/jpeg" to "jpg"
-            lowerHint.endsWith(".webp") -> "image/webp" to "webp"
-            lowerHint.endsWith(".gif") -> "image/gif" to "gif"
-            lowerHint.endsWith(".png") -> "image/png" to "png"
-            else -> null
-        }
+        return out.toByteArray()
     }
 
     fun buildSafeGalleryFileName(rawFilename: String?, extension: String): String {
@@ -517,11 +453,21 @@ class CompanionAndroidBridge(
         onCloseMapViewListener = onCloseMapView
     }
 
+    private val documentGeneration = AtomicLong()
+
+    internal fun onDocumentChanged() {
+        documentGeneration.incrementAndGet()
+    }
+
+    private fun ownsDocument(generation: Long): Boolean =
+        generation == documentGeneration.get() && (!enforceOriginCheck || isTrustedTopLevelCaller())
+
     /**
      * Releases all screen-scoped Compose / ViewModel callback references when `MapStageScreen`
      * leaves composition while the Activity-retained WebView stays alive in memory.
      */
     fun clearScreenCallbacks() {
+        onDocumentChanged()
         onOpenSubViewListener = {}
         onLocationSyncListener = {}
         onPostcardFeedbackListener = {}
@@ -643,17 +589,29 @@ class CompanionAndroidBridge(
     @JavascriptInterface
     fun saveOrSharePostcard(dataUrl: String?, title: String?) {
         if (!isTrustedTopLevelCaller()) return
-        val decoded = CompanionAndroidBridgeHelper.decodePostcardDataUrl(dataUrl)
-        if (decoded == null) {
-            mainHandler.post { onPostcardFeedbackListener("明信片图片格式暂不支持保存") }
+        val generation = documentGeneration.get()
+        if (dataUrl == null || !dataUrl.trimStart().startsWith("data:image/", ignoreCase = true)) {
+            mainHandler.post {
+                if (ownsDocument(generation)) onPostcardFeedbackListener("明信片图片格式暂不支持保存")
+            }
             return
         }
-        val safeTitle = CompanionAndroidBridgeHelper.sanitizeFileTitle(title)
-        val fileName = "${safeTitle}_${System.currentTimeMillis()}.${decoded.extension}"
         scope.launch(Dispatchers.IO) {
-            val savedMediaUri = saveToMediaStore(decoded, fileName)
+            val decoded = CompanionAndroidBridgeHelper.decodePostcardDataUrl(dataUrl)?.bytes?.let(MapGallery::verify)
+            if (decoded == null) {
+                withContext(Dispatchers.Main) {
+                    if (ownsDocument(generation)) onPostcardFeedbackListener("明信片图片格式暂不支持保存")
+                }
+                return@launch
+            }
+            val safeTitle = CompanionAndroidBridgeHelper.sanitizeFileTitle(title)
+            val fileName = CompanionAndroidBridgeHelper.buildSafeGalleryFileName(safeTitle, decoded.extension)
+            if (!ownsDocument(generation)) return@launch
+            val savedMediaUri = MapGallery.publish(context, decoded, fileName) { ownsDocument(generation) }
+            if (!ownsDocument(generation)) return@launch
             val shareUri = savedMediaUri ?: writeCacheShareUri(decoded, fileName)
             withContext(Dispatchers.Main) {
+                if (!ownsDocument(generation)) return@withContext
                 if (savedMediaUri != null) {
                     onPostcardFeedbackListener("明信片已保存到相册「CompanionSpace」")
                 }
@@ -690,11 +648,18 @@ class CompanionAndroidBridge(
     @JavascriptInterface
     fun downloadImage(urlOrDataUrl: String?, filename: String?) {
         if (!isTrustedTopLevelCaller()) return
+        val generation = documentGeneration.get()
         scope.launch(Dispatchers.IO) {
-            val outcome = downloadImageInternal(urlOrDataUrl, filename)
+            val outcome = downloadImageInternal(urlOrDataUrl, filename, generation)
+            val status = when (outcome) {
+                is CompanionAndroidBridgeHelper.ImageDownloadOutcome.Saved ->
+                    if (outcome.uri.scheme == "file") "local" else "saved"
+                is CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError -> "failed"
+                else -> "rejected"
+            }
             val (ok, feedbackText) = when (outcome) {
                 is CompanionAndroidBridgeHelper.ImageDownloadOutcome.Saved -> {
-                    true to "原图已保存至相册「CompanionSpace」"
+                    true to if (status == "local") "原图已保存至应用图片目录，尚未确认加入相册" else "原图已保存至相册「CompanionSpace」"
                 }
                 CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedCrossOrigin -> {
                     false to "已拦截非同源图片下载请求"
@@ -711,6 +676,7 @@ class CompanionAndroidBridge(
                 }
             }
             withContext(Dispatchers.Main) {
+                if (!ownsDocument(generation)) return@withContext
                 if (ok) {
                     hapticEngine.perform(HapticEmotion.COMPANION_REPLY)
                 }
@@ -719,11 +685,11 @@ class CompanionAndroidBridge(
                     val escapedMsg = org.json.JSONObject.quote(feedbackText)
                     val notifyScript =
                         "(function(){try{if(typeof window.__MC_ON_DOWNLOAD_RESULT__==='function'){" +
-                            "window.__MC_ON_DOWNLOAD_RESULT__($ok,$escapedMsg);return '1';}}catch(e){}return '0';})();"
+                            "window.__MC_ON_DOWNLOAD_RESULT__($ok,$escapedMsg,'$status');return '1';}}catch(e){}return '0';})();"
                     runCatching {
                         wv.evaluateJavascript(notifyScript) { res ->
                             // Single-toast invariant: only emit native toast if web frontend did not handle it.
-                            if (res?.trim()?.trim('"') != "1") {
+                            if (ownsDocument(generation) && res?.trim()?.trim('"') != "1") {
                                 onPostcardFeedbackListener(feedbackText)
                             }
                         }
@@ -740,36 +706,61 @@ class CompanionAndroidBridge(
     internal suspend fun downloadImageInternal(
         urlOrDataUrl: String?,
         filename: String?,
+        generation: Long = documentGeneration.get(),
     ): CompanionAndroidBridgeHelper.ImageDownloadOutcome = withContext(Dispatchers.IO) {
+        try {
+            downloadOriginal(urlOrDataUrl, filename, generation)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: IOException) {
+            CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("原图下载中断，请重试")
+        } catch (_: IllegalArgumentException) {
+            CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedInvalidUrl
+        } catch (_: Exception) {
+            CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("无法获取原图，请稍后重试")
+        }
+    }
+
+    private suspend fun downloadOriginal(
+        urlOrDataUrl: String?,
+        filename: String?,
+        generation: Long,
+    ): CompanionAndroidBridgeHelper.ImageDownloadOutcome {
+        fun checkOwner() {
+            if (!ownsDocument(generation)) throw CancellationException("Map document closed")
+        }
+        checkOwner()
         val raw = urlOrDataUrl?.trim().orEmpty()
         if (raw.isBlank()) {
-            return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedInvalidUrl
+            return CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedInvalidUrl
         }
 
-        val decoded: CompanionAndroidBridgeHelper.DecodedPostcard = if (raw.startsWith("data:image/", ignoreCase = true)) {
+        val bytes = if (raw.startsWith("data:image/", ignoreCase = true)) {
             val commaIdx = raw.indexOf(',')
             val base64Len = if (commaIdx > 0) raw.length - commaIdx - 1 else 0
             val parsed = CompanionAndroidBridgeHelper.decodePostcardDataUrl(raw)
-                ?: return@withContext if (base64Len > CompanionAndroidBridgeHelper.MAX_DATA_URL_BASE64_CHARS) {
+                ?: return if (base64Len > CompanionAndroidBridgeHelper.MAX_DATA_URL_BASE64_CHARS) {
                     CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedTooLarge
                 } else {
                     CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedNotImage
                 }
-            parsed
+            parsed.bytes
         } else {
             val origin = trustedOriginProvider()
             val pageUrl = runCatching { currentPageUrlProvider?.invoke() }.getOrNull()
             val resolvedUrl = CompanionAndroidBridgeHelper.resolveSameOriginHttpUrl(raw, origin, pageUrl)
-                ?: return@withContext if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+                ?: return if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
                     CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedCrossOrigin
                 } else {
                     CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedInvalidUrl
                 }
             val client = safeDownloadClient
-                ?: return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("网络下载通道未就绪")
+                ?: return CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("网络下载通道未就绪")
 
             suspend fun buildAuthRequest(): Request {
-                val token = runCatching { sessionTokenProvider?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
+                checkOwner()
+                val token = sessionTokenProvider?.invoke()?.takeIf { it.isNotBlank() }
+                checkOwner()
                 val mapFallbackOriginUrl = origin?.let { o ->
                     val defaultPort = (o.scheme == "http" && o.port == 80) || (o.scheme == "https" && o.port == 443)
                     val ps = if (defaultPort) "" else ":${o.port}"
@@ -794,82 +785,50 @@ class CompanionAndroidBridge(
                 return reqBuilder.build()
             }
 
-            var response = runCatching { client.newCall(buildAuthRequest()).execute() }.getOrElse {
-                return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("下载原图失败，请检查网络连接")
-            }
-            // F-07 401 self-heal: repair session & re-prime map cookies ONCE if download hits 401!
-            if (response.code == 401 && onRequestSessionRefreshListener != null) {
+            var response = client.newCall(buildAuthRequest()).execute()
+            val refresh = onRequestSessionRefreshListener
+            if (response.code == 401 && refresh != null) {
                 response.close()
-                val refreshed = runCatching { onRequestSessionRefreshListener?.invoke() == true }.getOrDefault(false)
-                if (refreshed) {
-                    response = runCatching { client.newCall(buildAuthRequest()).execute() }.getOrElse {
-                        return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("下载原图失败，请检查网络连接")
-                    }
-                } else {
-                    return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("下载原图失败（HTTP 401）")
+                checkOwner()
+                if (!refresh()) {
+                    return CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("下载原图失败（HTTP 401）")
                 }
+                response = client.newCall(buildAuthRequest()).execute()
             }
             response.use { resp ->
                 if (!resp.isSuccessful) {
-                    return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError(
+                    return CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError(
                         "下载原图失败（HTTP ${resp.code}）",
                     )
                 }
                 val body = resp.body
-                    ?: return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedNotImage
+                    ?: return CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedNotImage
                 val contentLength = body.contentLength()
                 if (contentLength > CompanionAndroidBridgeHelper.MAX_IMAGE_DOWNLOAD_BYTES) {
-                    return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedTooLarge
+                    return CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedTooLarge
                 }
-                val contentType = resp.header("Content-Type")
                 val bytes = body.byteStream().use { stream ->
                     CompanionAndroidBridgeHelper.readBoundedStream(
                         stream,
                         CompanionAndroidBridgeHelper.MAX_IMAGE_DOWNLOAD_BYTES,
                     )
-                } ?: return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedTooLarge
-                val (mime, ext) = CompanionAndroidBridgeHelper.detectImageMimeAndExtension(
-                    contentType = contentType,
-                    bytes = bytes,
-                    fallbackNameOrUrl = filename ?: resolvedUrl,
-                ) ?: return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedNotImage
-                CompanionAndroidBridgeHelper.DecodedPostcard(mimeType = mime, extension = ext, bytes = bytes)
+                } ?: return CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedTooLarge
+                if (contentLength >= 0 && bytes.size.toLong() != contentLength) throw IOException("Partial image")
+                bytes
             }
         }
 
+        currentCoroutineContext().ensureActive()
+        checkOwner()
+        val decoded = MapGallery.verify(bytes) ?: return CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedNotImage
         val finalName = CompanionAndroidBridgeHelper.buildSafeGalleryFileName(filename, decoded.extension)
-        val savedUri = saveImageToGallery(decoded, finalName)
-            ?: return@withContext CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("保存原图失败，请检查存储空间")
-        CompanionAndroidBridgeHelper.ImageDownloadOutcome.Saved(
+        val savedUri = MapGallery.save(context, decoded, finalName) { ownsDocument(generation) }
+            ?: return CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError("保存原图失败，请检查存储空间")
+        return CompanionAndroidBridgeHelper.ImageDownloadOutcome.Saved(
             uri = savedUri,
             fileName = finalName,
             byteCount = decoded.bytes.size,
         )
-    }
-
-    private fun saveImageToGallery(
-        decoded: CompanionAndroidBridgeHelper.DecodedPostcard,
-        fileName: String,
-    ): Uri? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return saveToMediaStore(decoded, fileName)
-        }
-        // API 26-28 fallback: app-scoped external Pictures directory + MediaScanner (zero WRITE_EXTERNAL_STORAGE!)
-        return runCatching {
-            val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir
-            val outDir = File(baseDir, "CompanionSpace").apply { mkdirs() }
-            val outFile = File(outDir, fileName)
-            outFile.writeBytes(decoded.bytes)
-            runCatching {
-                MediaScannerConnection.scanFile(
-                    context,
-                    arrayOf(outFile.absolutePath),
-                    arrayOf(decoded.mimeType),
-                    null,
-                )
-            }
-            Uri.fromFile(outFile)
-        }.getOrNull()
     }
 
     @JavascriptInterface
@@ -942,37 +901,6 @@ class CompanionAndroidBridge(
                 }
             }
         }
-    }
-
-    private fun saveToMediaStore(
-        decoded: CompanionAndroidBridgeHelper.DecodedPostcard,
-        fileName: String,
-    ): Uri? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return null
-        }
-        return runCatching {
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, decoded.mimeType)
-                put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_PICTURES}/CompanionSpace",
-                )
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return@runCatching null
-            resolver.openOutputStream(uri)?.use { out ->
-                out.write(decoded.bytes)
-                out.flush()
-            } ?: return@runCatching null
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            uri
-        }.getOrNull()
     }
 
     private fun writeCacheShareUri(
