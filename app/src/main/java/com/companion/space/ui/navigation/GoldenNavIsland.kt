@@ -166,6 +166,7 @@ fun GoldenNavIsland(
     modifier: Modifier = Modifier,
     effectiveGamesEnabled: Boolean = true,
     enableBackdropBlur: Boolean = true,
+    useRail: Boolean = false,
 ) {
     val resolvedTab = CompanionNavTab.resolveSelectedTab(
         currentRoute = currentRoute,
@@ -183,5 +184,6 @@ fun GoldenNavIsland(
             gamesEnabled = effectiveGamesEnabled,
         ),
         enableBackdropBlur = enableBackdropBlur,
+        useRail = useRail,
     )
 }

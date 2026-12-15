@@ -45,6 +45,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -155,6 +158,7 @@ fun MapStageScreen(
     onNavigateToCottage: () -> Unit = {},
     onCloseMapView: () -> Unit = {},
     viewModel: MapStageViewModel = hiltViewModel(),
+    useNavigationRail: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = BotanicalTheme.colors
@@ -173,7 +177,8 @@ fun MapStageScreen(
     }
     var pendingFilePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val mapBottomInset = navBarBottom + FloatingNavIslandMetrics.bottomClearance(LocalDensity.current.fontScale)
+    val islandHeight = if (useNavigationRail) 0.dp else FloatingNavIslandMetrics.bottomClearance(LocalDensity.current.fontScale)
+    val mapBottomInset = navBarBottom + islandHeight
     val nativeCardListState = rememberLazyListState()
     val effectiveUploadingLocation = state.isUploadingLocation || state.locationTelemetry.isUploading
     val isStealthActive = state.settings.isLocationStealthActive()
@@ -523,7 +528,9 @@ fun MapStageScreen(
                 ),
             )
             .statusBarsPadding()
-            .displayCutoutPadding(),
+            .displayCutoutPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+            .padding(start = if (useNavigationRail) FloatingNavIslandMetrics.railWidth else 0.dp),
     ) {
         // Allow the native header to wrap before measuring the remaining viewport.
         UnifiedLocationHeaderBar(
@@ -728,7 +735,7 @@ fun MapStageScreen(
                                 start = 16.dp,
                                 end = 16.dp,
                                 top = 10.dp,
-                                bottom = 116.dp + navBarBottom,
+                                bottom = if (useNavigationRail) mapBottomInset + 20.dp else 116.dp + navBarBottom,
                             ),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -952,7 +959,7 @@ fun MapStageScreen(
                     MapTopSegment.SCENE -> {
                         NativeSceneStageContent(
                             state = state,
-                            bottomClearance = 96.dp + navBarBottom,
+                            bottomClearance = if (useNavigationRail) mapBottomInset else 96.dp + navBarBottom,
                             onRefreshScene = viewModel::refreshIndoorScene,
                             onOpenIndoor = {
                                 viewModel.selectTopSegment(MapTopSegment.INDOOR, isLiveWebViewActive = false)
@@ -965,7 +972,7 @@ fun MapStageScreen(
                     MapTopSegment.INDOOR -> {
                         IndoorStageContent(
                             state = state,
-                            bottomClearance = 96.dp + navBarBottom,
+                            bottomClearance = if (useNavigationRail) mapBottomInset else 96.dp + navBarBottom,
                             onRefreshScene = viewModel::refreshIndoorScene,
                             onInviteToRoom = viewModel::inviteCompanionToRoom,
                             onTriggerAction = viewModel::triggerSceneAction,

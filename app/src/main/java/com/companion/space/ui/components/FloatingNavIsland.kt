@@ -21,6 +21,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -146,6 +152,10 @@ data class FloatingNavIslandMetrics(
 ) {
     companion object {
         val verticalPadding = 10.dp
+        val railWidth = 72.dp
+
+        fun useMapRail(widthDp: Int, heightDp: Int): Boolean =
+            widthDp >= 480 && heightDp in 1..479 && widthDp > heightDp
 
         fun height(fontScale: Float) = if (fontScale > 1.45f) 76.dp else 64.dp
 
@@ -196,8 +206,13 @@ fun FloatingNavIsland(
     modifier: Modifier = Modifier,
     tabs: List<MainTab> = MainTab.FULL_MAP_TABS,
     enableBackdropBlur: Boolean = true,
+    useRail: Boolean = false,
 ) {
     val activeTabs = remember(tabs) { tabs.ifEmpty { MainTab.PURE_COMPANION_TABS } }
+    if (useRail) {
+        MapNavigationRail(selectedTab, activeTabs, onSelectTab, onHaptic, modifier)
+        return
+    }
     val colors = BotanicalTheme.colors
     val frostedDepth = BotanicalTheme.frostedDepth
     val selectedIndex = activeTabs.indexOf(selectedTab).coerceIn(0, activeTabs.lastIndex)
@@ -362,6 +377,68 @@ fun FloatingNavIsland(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Keep the map's vertical space available in a short landscape window. */
+@Composable
+private fun MapNavigationRail(
+    selectedTab: MainTab,
+    tabs: List<MainTab>,
+    onSelectTab: (MainTab) -> Unit,
+    onHaptic: (HapticEmotion) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BotanicalTheme.colors
+    Surface(
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .width(FloatingNavIslandMetrics.railWidth)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        shape = BotanicalRadius.NavIslandOuterShape,
+        color = colors.navIslandBackground,
+        shadowElevation = 4.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .selectableGroup()
+                .padding(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            for (tab in tabs) {
+                val active = tab == selectedTab
+                val tint by animateColorAsState(
+                    targetValue = if (active) colors.accentPrimary else colors.textSecondary,
+                    animationSpec = BotanicalMotion.effectsDefault(),
+                    label = "map_rail_tint",
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(BotanicalRadius.NavIslandInnerShape)
+                        .background(if (active) colors.navIndicator else androidx.compose.ui.graphics.Color.Transparent)
+                        .selectable(selected = active, role = Role.Tab) {
+                            if (!active) {
+                                onHaptic(HapticEmotion.TAB_TICK)
+                                onSelectTab(tab)
+                            }
+                        }
+                        .padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (active) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    Text(text = tab.label, style = MaterialTheme.typography.labelMedium, color = tint)
                 }
             }
         }

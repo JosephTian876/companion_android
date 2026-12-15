@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -79,6 +80,7 @@ import com.companion.space.feature.together.TogetherHubScreen
 import com.companion.space.feature.together.TogetherHubSegment
 import com.companion.space.feature.together.WatchTogetherScreen
 import com.companion.space.feature.together.WorkRoomWebEnhancer
+import com.companion.space.ui.components.FloatingNavIslandMetrics
 import com.companion.space.ui.components.MainTab
 import com.companion.space.ui.components.SafeWebView
 import com.companion.space.ui.theme.BotanicalMotion
@@ -425,6 +427,9 @@ fun CompanionNavHost(
     }
 
     val showBottomIsland = AppDestination.isMainTabRoute(currentRoute)
+    val useMapRail = with(LocalConfiguration.current) {
+        FloatingNavIslandMetrics.useMapRail(screenWidthDp, screenHeightDp)
+    }
 
     CompositionLocalProvider(LocalSettingsFocusCoordinator provides settingsFocusCoordinator) {
         SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
@@ -566,6 +571,7 @@ fun CompanionNavHost(
                 composable(MainTab.MAP.route) {
                     if (effectiveMapEnabled) {
                         MapStageScreen(
+                            useNavigationRail = useMapRail,
                             onNavigateToCottage = { navigateToTab(MainTab.HOME) },
                             onCloseMapView = { navigateToTab(MainTab.HOME) },
                         )
@@ -719,14 +725,16 @@ fun CompanionNavHost(
             }
 
             if (showBottomIsland) {
+                val rail = useMapRail && currentRoute == MainTab.MAP.route
                 GoldenNavIsland(
+                    useRail = rail,
                     effectiveMapEnabled = effectiveMapEnabled,
                     effectiveGamesEnabled = effectiveGamesEnabled,
                     currentRoute = currentRoute,
                     onSelectRoute = ::navigateToTabRoute,
                     onHaptic = hapticEngine::perform,
                     enableBackdropBlur = enableNavBackdropSource,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier.align(if (rail) Alignment.CenterStart else Alignment.BottomCenter),
                 )
             }
 

@@ -344,6 +344,12 @@ class Beta5MapHardeningTest {
             ),
         )
 
+        assertTrue(FloatingNavIslandMetrics.useMapRail(widthDp = 680, heightDp = 320))
+        assertTrue(FloatingNavIslandMetrics.useMapRail(widthDp = 480, heightDp = 279))
+        assertFalse(FloatingNavIslandMetrics.useMapRail(widthDp = 320, heightDp = 680))
+        assertFalse(FloatingNavIslandMetrics.useMapRail(widthDp = 960, heightDp = 600))
+        assertFalse(FloatingNavIslandMetrics.useMapRail(widthDp = 0, heightDp = 0))
+        assertEquals(72f, FloatingNavIslandMetrics.railWidth.value, 0f)
         assertEquals(84f, FloatingNavIslandMetrics.bottomClearance(1f).value, 0f)
         assertEquals(96f, FloatingNavIslandMetrics.bottomClearance(2f).value, 0f)
 
