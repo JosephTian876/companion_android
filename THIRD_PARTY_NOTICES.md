@@ -2,7 +2,7 @@
 
 **陪伴空间 (Companion Space)** is licensed under the [MIT License](LICENSE).
 
-All runtime and compile-time libraries packaged into the Android application are permissively licensed under the **Apache License 2.0**, fully compatible with this project's MIT License. Below is the complete inventory of third-party components used to build and test this application.
+The following tables list direct dependencies and build tools. Their licenses and notices also apply to redistributions. Bundled data can have separate terms.
 
 ---
 
@@ -33,7 +33,11 @@ All runtime and compile-time libraries packaged into the Android application are
 | **Coil Compose** | `io.coil-kt:coil-compose` | `2.7.0` | Apache-2.0 |
 | **Jetpack Glance (AppWidgets)** | `androidx.glance:glance-appwidget`, `glance-material3` | `1.1.1` | Apache-2.0 |
 | **AndroidX Health Connect Client** | `androidx.health.connect:connect-client` | `1.1.0-alpha10` | Apache-2.0 |
-| **Gradle Wrapper** | `gradle/wrapper/gradle-wrapper.jar`, `gradlew` | Gradle 8.x | Apache-2.0 |
+| **Gradle Wrapper** | `gradle/wrapper/gradle-wrapper.jar`, `gradlew` | `8.11.1` | Apache-2.0 |
+
+## Bundled data
+
+OkHttp includes `okhttp3/internal/publicsuffix/publicsuffixes.gz`, compiled from the [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat). That data is distributed under the [Mozilla Public License 2.0](https://www.mozilla.org/en-US/MPL/2.0/). Keep its accompanying `okhttp3/internal/publicsuffix/NOTICE` in the APK.
 
 ---
 
