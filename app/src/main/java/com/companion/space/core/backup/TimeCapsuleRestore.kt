@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
+import java.util.logging.Logger
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class TimeCapsulePreview(
@@ -47,6 +48,23 @@ class TimeCapsuleRestore internal constructor(
 }
 
 internal fun File.clearRestoreFiles() {
-    listFiles()?.forEach { it.delete() }
-    delete()
+    listFiles()?.forEach { it.removeRestoreFile() }
+    removeRestoreFile()
+}
+
+/** Called on IO only, for a private staging file or an install being rolled back. */
+internal fun File.removeRestoreFile() {
+    // A reader may briefly hold the item or its directory after the stream has closed.
+    for (attempt in 0..4) {
+        delete()
+        if (!exists()) return
+        if (attempt == 4) break
+        try {
+            Thread.sleep(10L shl attempt)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            break
+        }
+    }
+    Logger.getLogger("TimeCapsuleRestore").warning("Unable to remove a restore artifact")
 }

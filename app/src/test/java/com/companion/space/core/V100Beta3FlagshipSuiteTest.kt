@@ -10,6 +10,7 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.companion.space.core.backup.TimeCapsuleBackupManager
+import com.companion.space.core.backup.removeRestoreFile
 import com.companion.space.core.backup.TimeCapsuleCrypto
 import com.companion.space.core.backup.TimeCapsuleDiaryRecord
 import com.companion.space.core.backup.TimeCapsuleLocalBookRecord
@@ -741,6 +742,24 @@ class V100Beta3FlagshipSuiteTest {
                 )
                 prevPositions = currPositions
             }
+        }
+    }
+
+    @Test
+    fun restoreCleanupRetriesTransientBusyFileOnlyWhilePresent() {
+        val original = Files.createTempFile("cspace_busy_", ".tmp").toFile()
+        val busy = object : File(original.path) {
+            var attempts = 0
+            override fun delete(): Boolean = ++attempts > 1 && super.delete()
+        }
+        try {
+            busy.removeRestoreFile()
+            assertEquals(2, busy.attempts)
+            assertFalse(original.exists())
+            busy.removeRestoreFile()
+            assertEquals(3, busy.attempts)
+        } finally {
+            original.delete()
         }
     }
 

@@ -1677,7 +1677,7 @@ class TimeCapsuleBackupManager private constructor(
                         installed.clear()
                     }
                 } finally {
-                    installed.forEach { it.delete() }
+                    installed.forEach { it.removeRestoreFile() }
                 }
             }
         }
