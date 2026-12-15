@@ -95,6 +95,7 @@ class AudioDuckingController @Inject constructor(
     private var settingsJob: Job? = null
     private val playbackEpoch = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var visible = true
+    private val localSpeechSession = LocalTtsFallbackPlayer.Session { visible && activeWatchSession }
 
     override val canControlRoom: Boolean get() = togetherSocketClient.isOwner
 
@@ -102,7 +103,6 @@ class AudioDuckingController @Inject constructor(
         this.visible = visible
         if (!visible) {
             stopCommentaryAudioOnIo()
-            applyDucking(false)
         }
     }
 
@@ -134,7 +134,6 @@ class AudioDuckingController @Inject constructor(
                 _isConnected.value = connected
                 if (!connected) {
                     stopCommentaryAudioOnIo()
-                    applyDucking(false)
                 }
                 if (connected) {
                     reconnectAttempt = 0
@@ -248,22 +247,19 @@ class AudioDuckingController @Inject constructor(
                     is TogetherSocketFrame.TtsFallback -> {
                         val spoken = TogetherTextSanitizer.cleanForDisplay(frame.text.ifBlank { frame.displayText })
                         if (spoken.isNotBlank() && visible && activeWatchSession) {
-                            stopCommentaryAudioOnIo()
+                            stopCommentaryAudioOnIo(replacingSpeech = true)
                             val epoch = playbackEpoch.get()
                             localTtsPlayer.speak(
+                                session = localSpeechSession,
                                 text = spoken,
-                                onStart = {
-                                    if (playbackEpoch.get() == epoch && visible && activeWatchSession) applyDucking(true)
-                                },
-                                onComplete = {
-                                    if (playbackEpoch.get() == epoch) applyDucking(false)
-                                },
+                                languageCode = frame.language.takeIf { it.isNotBlank() },
+                                onStart = { updateSpeechVolume(epoch, true) },
+                                onComplete = { updateSpeechVolume(epoch, false) },
                             )
                         }
                     }
                     is TogetherSocketFrame.StopAudio -> {
                         stopCommentaryAudioOnIo()
-                        applyDucking(false)
                         _events.emit(WatchSyncEvent(companionAudioSpeaking = false))
                     }
                     is TogetherSocketFrame.SpeakingState -> Unit
@@ -306,7 +302,6 @@ class AudioDuckingController @Inject constructor(
         _isConnected.value = false
         _reconnectingInSeconds.value = null
         stopCommentaryAudioOnIo()
-        applyDucking(false)
         togetherSocketClient.disconnect()
     }
 
@@ -368,6 +363,13 @@ class AudioDuckingController @Inject constructor(
         val res = togetherSocketClient.reconnect()
         if (res.isFailure && activeWatchSession) {
             scheduleReconnectCountdown()
+        }
+    }
+
+    @Synchronized
+    private fun updateSpeechVolume(epoch: Long, speaking: Boolean) {
+        if (playbackEpoch.get() == epoch && (!speaking || localSpeechSession.isActive())) {
+            applyDucking(speaking)
         }
     }
 
@@ -454,16 +456,17 @@ class AudioDuckingController @Inject constructor(
         }.onFailure {
             if (playbackEpoch.get() == epoch) {
                 stopCommentaryAudioOnIo()
-                applyDucking(false)
             }
             runCatching { tmpFile.delete() }
         }
     }
 
-    private fun stopCommentaryAudioOnIo() {
+    @Synchronized
+    private fun stopCommentaryAudioOnIo(replacingSpeech: Boolean = false) {
         playbackEpoch.incrementAndGet()
         autoUnduckJob?.cancel()
-        localTtsPlayer.stop()
+        if (!replacingSpeech) localTtsPlayer.stop(localSpeechSession)
+        if (_isCompanionSpeaking.value) applyDucking(false)
         val player = commentaryPlayer
         commentaryPlayer = null
         if (player != null) {
@@ -488,7 +491,6 @@ class AudioDuckingController @Inject constructor(
                     !runCatching { player.isPlaying }.getOrDefault(false)
                 ) {
                     stopCommentaryAudioOnIo()
-                    applyDucking(false)
                 }
             }
         }

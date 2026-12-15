@@ -114,6 +114,9 @@ class FullDuplexAudioEngine @Inject constructor(
     private val heldSpeech = HoldToTalkBuffer(MAX_UTTERANCE_BYTES)
     private val captureEpoch = AtomicLong()
     private val playbackEpoch = AtomicLong()
+    private val localSpeechSession = LocalTtsFallbackPlayer.Session {
+        audioAvailable() && localSpeechEnabled && _state.value.isCompanionTtsEnabled
+    }
     @Volatile private var visible = true
     @Volatile private var localSpeechEnabled = true
     @Volatile private var roomSpeechEnabled = true
@@ -344,7 +347,6 @@ class FullDuplexAudioEngine @Inject constructor(
         _state.update { it.copy(isCompanionTtsEnabled = enabled && (it.isRoomOwner || roomSpeechEnabled)) }
         if (!enabled) {
             withContext(Dispatchers.IO) { stopActivePlaybackOnIo() }
-            _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
         }
         if (togetherSocketClient.isOwner && togetherSocketClient.isConnected.value) {
             togetherSocketClient.sendSetCallTts(enabled)
@@ -423,7 +425,6 @@ class FullDuplexAudioEngine @Inject constructor(
     override fun interruptCompanionAudio() {
         ioScope.launch {
             stopActivePlaybackOnIo()
-            _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
             if (togetherSocketClient.isConnected.value) {
                 runCatching { togetherSocketClient.sendInterrupt() }
             }
@@ -992,7 +993,6 @@ class FullDuplexAudioEngine @Inject constructor(
                 _state.update { it.copy(isCompanionTtsEnabled = frame.enabled && localSpeechEnabled) }
                 if (!frame.enabled) {
                     stopActivePlaybackOnIo()
-                    _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
                 }
             }
 
@@ -1021,7 +1021,6 @@ class FullDuplexAudioEngine @Inject constructor(
 
             is TogetherSocketFrame.StopAudio -> {
                 stopActivePlaybackOnIo()
-                _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
             }
 
             is TogetherSocketFrame.StatusUpdate -> {
@@ -1095,23 +1094,25 @@ class FullDuplexAudioEngine @Inject constructor(
                     .ifBlank { _state.value.effectiveTtsLanguage }
                     .ifBlank { _state.value.pluginTtsLanguage }
                 if (audioAvailable() && _state.value.isCompanionTtsEnabled && spoken.isNotBlank()) {
-                    val epoch = playbackEpoch.incrementAndGet()
-                    _state.update {
-                        it.copy(
-                            isCompanionSpeaking = true,
-                            outputLevel = 0.5f,
-                            lastErrorMessage = null,
-                            lastErrorCode = null,
-                        )
-                    }
+                    stopActivePlaybackOnIo(replacingSpeech = true)
+                    val epoch = playbackEpoch.get()
+                    _state.update { it.copy(lastErrorMessage = null, lastErrorCode = null) }
                     localTtsPlayer.speak(
+                        session = localSpeechSession,
                         text = spoken,
                         languageCode = langCode.takeIf { it.isNotBlank() },
                         onStart = {
-                            if (epoch == playbackEpoch.get() && localSpeechEnabled) _state.update { it.copy(isCompanionSpeaking = true, outputLevel = 0.55f) }
+                            _state.update {
+                                if (epoch == playbackEpoch.get() && localSpeechSession.isActive()) {
+                                    it.copy(isCompanionSpeaking = true, outputLevel = 0.55f)
+                                } else it
+                            }
                         },
                         onComplete = {
-                            if (epoch == playbackEpoch.get()) _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+                            _state.update {
+                                if (epoch == playbackEpoch.get()) it.copy(isCompanionSpeaking = false, outputLevel = 0f)
+                                else it
+                            }
                         },
                     )
                 }
@@ -1119,6 +1120,7 @@ class FullDuplexAudioEngine @Inject constructor(
 
             is TogetherSocketFrame.AudioChunk -> {
                 touchActivity()
+                if (!frame.isRawPcm) stopActivePlaybackOnIo()
                 val cleanDisplay = TogetherTextSanitizer.cleanForDisplay(frame.displayText)
                 _state.update { cur ->
                     cur.copy(
@@ -1201,9 +1203,11 @@ class FullDuplexAudioEngine @Inject constructor(
         }
     }
 
-    private fun stopActivePlaybackOnIo() {
+    private fun stopActivePlaybackOnIo(replacingSpeech: Boolean = false) {
         playbackEpoch.incrementAndGet()
-        localTtsPlayer.stop()
+        if (!replacingSpeech) localTtsPlayer.stop(localSpeechSession)
+        // The old completion is now stale, so barge-in and backgrounding must reset the UI here.
+        _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
         val player = activeMediaPlayer
         activeMediaPlayer = null
         if (player != null) {
@@ -1276,7 +1280,6 @@ class FullDuplexAudioEngine @Inject constructor(
         mimeType: String,
         hangupAfterPlayback: Boolean,
     ) {
-        stopActivePlaybackOnIo()
         val epoch = playbackEpoch.get()
         val ext = when {
             mimeType.contains("ogg", ignoreCase = true) -> ".ogg"

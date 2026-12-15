@@ -1,6 +1,7 @@
 package com.companion.space.feature
 
 import android.content.Context
+import com.companion.space.core.audio.AudioDuckingController
 import com.companion.space.core.audio.FullDuplexAudioEngine
 import com.companion.space.core.audio.HoldToTalkBuffer
 import com.companion.space.core.audio.LocalTtsFallbackPlayer
@@ -11,6 +12,7 @@ import com.companion.space.core.model.CallTalkMode
 import com.companion.space.core.model.CallTtsLanguage
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
+import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.network.IoHostValidator
 import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
@@ -20,6 +22,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -238,6 +241,39 @@ class VoiceCallBridgeFixesTest {
     }
 
     @Test
+    fun watchRestoresVolumeOnPlaybackErrorAndIgnoresLateStart() = runBlocking {
+        val context = mockk<Context>()
+        every { context.getSystemService(Context.AUDIO_SERVICE) } returns null
+        val store = mockk<PrivacySettingsStore>()
+        every { store.settings } returns MutableStateFlow(PrivacySettings(watchTogetherAutoDuckAudio = true))
+        val player = mockk<LocalTtsFallbackPlayer>(relaxed = true)
+        val watch = AudioDuckingController(context, socketClient, store, player)
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                serverSockets += webSocket
+                webSocket.send("""{"type":"ready","room":{"id":"fixture","mode":"watch"},"resume_token":"res"}""")
+            }
+        }))
+        watch.connect(server.url("/join/fixture").toString())
+        try {
+            val started = slot<() -> Unit>()
+            val ended = slot<(LocalTtsFallbackPlayer.End) -> Unit>()
+            serverSockets.single().send("""{"type":"tts_fallback","text":"hello","language":"en-US"}""")
+            verify(timeout = 3_000) { player.speak(any(), "hello", "en-US", capture(started), capture(ended)) }
+            started.captured()
+            withTimeout(3_000) { watch.currentDuckVolume.first { it == AudioDuckingController.DUCKED_VOLUME } }
+            ended.captured(LocalTtsFallbackPlayer.End.FAILED)
+            withTimeout(3_000) { watch.currentDuckVolume.first { it == AudioDuckingController.FULL_VOLUME } }
+            assertFalse(watch.isCompanionSpeaking.value)
+            watch.setWatchVisible(false)
+            started.captured()
+            assertFalse(watch.isCompanionSpeaking.value)
+        } finally {
+            watch.disconnect()
+        }
+    }
+
+    @Test
     fun fullDuplexAudioEngine_surfacesErrorNotices_clearsOnTranscript_andSyncsCallLanguage() = runBlocking {
         val mockContext = mockk<Context>(relaxed = true)
         every { mockContext.getSystemService(Context.AUDIO_SERVICE) } returns null
@@ -312,14 +348,33 @@ class VoiceCallBridgeFixesTest {
             ),
         )
         assertNull(engine.state.value.lastErrorMessage)
+        assertFalse(engine.state.value.isCompanionSpeaking)
+        val started = slot<() -> Unit>()
+        val ended = slot<(LocalTtsFallbackPlayer.End) -> Unit>()
         verify {
             mockLocalTts.speak(
+                session = any(),
                 text = "Good morning",
                 languageCode = "en-US",
-                onStart = any(),
-                onComplete = any(),
+                onStart = capture(started),
+                onComplete = capture(ended),
             )
         }
+        started.captured()
+        assertTrue(engine.state.value.isCompanionSpeaking)
+        ended.captured(LocalTtsFallbackPlayer.End.FAILED)
+        assertFalse(engine.state.value.isCompanionSpeaking)
+        assertEquals(0f, engine.state.value.outputLevel)
+
+        engine.handleIncomingFrameOnIo(TogetherSocketFrame.TtsFallback("Next", "下一句", "en-US"))
+        val nextStart = slot<() -> Unit>()
+        verify { mockLocalTts.speak(any(), "Next", "en-US", capture(nextStart), any()) }
+        nextStart.captured()
+        assertTrue(engine.state.value.isCompanionSpeaking)
+        engine.setCallVisible(false)
+        withTimeout(3_000) { engine.state.first { !it.isCompanionSpeaking && it.outputLevel == 0f } }
+        nextStart.captured()
+        assertFalse(engine.state.value.isCompanionSpeaking)
 
         // 6. Manual error dismissal clears both message & code
         engine.handleIncomingFrameOnIo(TogetherSocketFrame.ErrorNotice(message = "测试错误", code = "stt_failed"))
