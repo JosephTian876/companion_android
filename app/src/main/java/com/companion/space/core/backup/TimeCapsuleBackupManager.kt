@@ -1183,99 +1183,100 @@ class TimeCapsuleBackupManager private constructor(
         val decIn = TimeCapsuleCrypto.openV2DecryptingStream(input, passphrase)
         val totalWireBytes: Long
         decIn.use { stream ->
-            val zis = ZipInputStream(stream)
-            val ioBuf = ByteArray(STREAM_BUFFER_BYTES)
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                val name = entry.name
-                if (entry.isDirectory || !archiveEntries.add(name)) {
-                    throw TimeCapsuleFormatException("备份包含重复或无效的文件")
-                }
-                when {
-                    name == ZIP_ENTRY_MANIFEST -> {
-                        val manifestBytes = readBoundedEntryBytes(zis, MAX_MANIFEST_BYTES)
-                        val manifest = json.decodeFromString<TimeCapsuleManifestV2>(
-                            String(manifestBytes, StandardCharsets.UTF_8),
-                        )
-                        if (manifest.schemaVersion > TimeCapsuleCrypto.FORMAT_VERSION_V2) {
-                            throw TimeCapsuleFormatException("该备份由更新版本创建（schema v${manifest.schemaVersion}），请升级应用后恢复")
-                        }
-                        if (manifest.schemaVersion != TimeCapsuleCrypto.FORMAT_VERSION_V2 || manifest.format != "cspace-v2") {
-                            throw TimeCapsuleFormatException("备份清单版本不匹配")
-                        }
-                        inventory = manifest
+            ZipInputStream(stream).use { zis ->
+                val ioBuf = ByteArray(STREAM_BUFFER_BYTES)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val name = entry.name
+                    if (entry.isDirectory || !archiveEntries.add(name)) {
+                        throw TimeCapsuleFormatException("备份包含重复或无效的文件")
                     }
-
-                    name == ZIP_ENTRY_RECORDS -> {
-                        val reader = BufferedReader(InputStreamReader(zis, StandardCharsets.UTF_8))
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val line = readRecordLine(reader) ?: break
-                            budget.consume(line.length)
-                            val trimmed = line.trim()
-                            if (trimmed.isEmpty()) continue
-                            val record = json.decodeFromString<TimeCapsuleNdjsonLine>(trimmed)
-                            if (listOfNotNull(record.diary, record.anniversary, record.gameStats,
-                                    record.localBook, record.savedPlace, record.moment).size != 1
-                            ) throw TimeCapsuleFormatException("备份记录内容不完整")
-                            when (record.kind) {
-                                KIND_DIARY -> diaries += requireNotNull(record.diary)
-                                KIND_ANNIVERSARY -> anniversaries += requireNotNull(record.anniversary)
-                                KIND_GAME_STATS -> gameStats += requireNotNull(record.gameStats)
-                                KIND_LOCAL_BOOK -> localBooks += requireNotNull(record.localBook)
-                                KIND_SAVED_PLACE -> savedPlaces += requireNotNull(record.savedPlace)
-                                KIND_MOMENT -> moments += requireNotNull(record.moment)
-                                else -> throw TimeCapsuleFormatException("备份包含未知类型的记录，请检查应用版本")
+                    when {
+                        name == ZIP_ENTRY_MANIFEST -> {
+                            val manifestBytes = readBoundedEntryBytes(zis, MAX_MANIFEST_BYTES)
+                            val manifest = json.decodeFromString<TimeCapsuleManifestV2>(
+                                String(manifestBytes, StandardCharsets.UTF_8),
+                            )
+                            if (manifest.schemaVersion > TimeCapsuleCrypto.FORMAT_VERSION_V2) {
+                                throw TimeCapsuleFormatException("该备份由更新版本创建（schema v${manifest.schemaVersion}），请升级应用后恢复")
                             }
+                            if (manifest.schemaVersion != TimeCapsuleCrypto.FORMAT_VERSION_V2 || manifest.format != "cspace-v2") {
+                                throw TimeCapsuleFormatException("备份清单版本不匹配")
+                            }
+                            inventory = manifest
                         }
-                    }
 
-                    name.startsWith(ZIP_MEDIA_DIR_PREFIX) -> {
-                        val rawEntryFileName = name.removePrefix(ZIP_MEDIA_DIR_PREFIX)
-                        if (rawEntryFileName.isBlank() || rawEntryFileName.contains('/')) {
-                            throw TimeCapsuleFormatException("备份附件名称无效")
-                        }
-                        val ext = extractSafeExtension(rawEntryFileName)
-                        val tmpFile = File(restoredDir, ".tmp_${UUID.randomUUID()}.part")
-                        var fileBytes = 0L
-                        val digest = MessageDigest.getInstance("SHA-256")
-                        try {
-                            FileOutputStream(tmpFile).use { fos ->
-                                while (true) {
-                                    val read = zis.read(ioBuf)
-                                    if (read == -1) break
-                                    fileBytes += read
-                                    if (fileBytes > MAX_SINGLE_MEDIA_BYTES ||
-                                        totalMediaBytesRestored + fileBytes > MAX_TOTAL_MEDIA_BYTES
-                                    ) {
-                                        throw TimeCapsuleFormatException("备份媒体附件超过安全上限")
-                                    }
-                                    digest.update(ioBuf, 0, read)
-                                    fos.write(ioBuf, 0, read)
+                        name == ZIP_ENTRY_RECORDS -> {
+                            val reader = BufferedReader(InputStreamReader(zis, StandardCharsets.UTF_8))
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val line = readRecordLine(reader) ?: break
+                                budget.consume(line.length)
+                                val trimmed = line.trim()
+                                if (trimmed.isEmpty()) continue
+                                val record = json.decodeFromString<TimeCapsuleNdjsonLine>(trimmed)
+                                if (listOfNotNull(record.diary, record.anniversary, record.gameStats,
+                                        record.localBook, record.savedPlace, record.moment).size != 1
+                                ) throw TimeCapsuleFormatException("备份记录内容不完整")
+                                when (record.kind) {
+                                    KIND_DIARY -> diaries += requireNotNull(record.diary)
+                                    KIND_ANNIVERSARY -> anniversaries += requireNotNull(record.anniversary)
+                                    KIND_GAME_STATS -> gameStats += requireNotNull(record.gameStats)
+                                    KIND_LOCAL_BOOK -> localBooks += requireNotNull(record.localBook)
+                                    KIND_SAVED_PLACE -> savedPlaces += requireNotNull(record.savedPlace)
+                                    KIND_MOMENT -> moments += requireNotNull(record.moment)
+                                    else -> throw TimeCapsuleFormatException("备份包含未知类型的记录，请检查应用版本")
                                 }
                             }
-                            val sha256Hex = bytesToHex(digest.digest())
-                            if (fileBytes <= 0L || rawEntryFileName != "$sha256Hex.$ext") {
-                                throw TimeCapsuleFormatException("备份附件校验失败")
-                            }
-                            val targetFile = installRestoredFile(
-                                restoredDir, tmpFile, sha256Hex, ext,
-                            )
-                            totalMediaBytesRestored += fileBytes
-                            entryNameToRestoredPath["$MEDIA_REF_PREFIX$rawEntryFileName"] = targetFile.absolutePath
-                            restoredMediaCount++
-                        } catch (e: Throwable) {
-                            runCatching { tmpFile.delete() }
-                            throw e
                         }
+
+                        name.startsWith(ZIP_MEDIA_DIR_PREFIX) -> {
+                            val rawEntryFileName = name.removePrefix(ZIP_MEDIA_DIR_PREFIX)
+                            if (rawEntryFileName.isBlank() || rawEntryFileName.contains('/')) {
+                                throw TimeCapsuleFormatException("备份附件名称无效")
+                            }
+                            val ext = extractSafeExtension(rawEntryFileName)
+                            val tmpFile = File(restoredDir, ".tmp_${UUID.randomUUID()}.part")
+                            var fileBytes = 0L
+                            val digest = MessageDigest.getInstance("SHA-256")
+                            try {
+                                FileOutputStream(tmpFile).use { fos ->
+                                    while (true) {
+                                        val read = zis.read(ioBuf)
+                                        if (read == -1) break
+                                        fileBytes += read
+                                        if (fileBytes > MAX_SINGLE_MEDIA_BYTES ||
+                                            totalMediaBytesRestored + fileBytes > MAX_TOTAL_MEDIA_BYTES
+                                        ) {
+                                            throw TimeCapsuleFormatException("备份媒体附件超过安全上限")
+                                        }
+                                        digest.update(ioBuf, 0, read)
+                                        fos.write(ioBuf, 0, read)
+                                    }
+                                }
+                                val sha256Hex = bytesToHex(digest.digest())
+                                if (fileBytes <= 0L || rawEntryFileName != "$sha256Hex.$ext") {
+                                    throw TimeCapsuleFormatException("备份附件校验失败")
+                                }
+                                val targetFile = installRestoredFile(
+                                    restoredDir, tmpFile, sha256Hex, ext,
+                                )
+                                totalMediaBytesRestored += fileBytes
+                                entryNameToRestoredPath["$MEDIA_REF_PREFIX$rawEntryFileName"] = targetFile.absolutePath
+                                restoredMediaCount++
+                            } catch (e: Throwable) {
+                                runCatching { tmpFile.delete() }
+                                throw e
+                            }
+                        }
+                        else -> throw TimeCapsuleFormatException("备份包含未知文件")
                     }
-                    else -> throw TimeCapsuleFormatException("备份包含未知文件")
+                    zis.closeEntry()
                 }
-                zis.closeEntry()
+                // Verify stream reached authenticated FINAL chunk before closing ZipInputStream.
+                stream.verifyAuthenticatedEnd()
+                totalWireBytes = stream.totalWireBytesRead
             }
-            // Verify stream reached authenticated FINAL chunk (catches truncation & trailing tamper)
-            stream.verifyAuthenticatedEnd()
-            totalWireBytes = stream.totalWireBytesRead
         }
 
         val manifest = inventory ?: throw TimeCapsuleFormatException("备份缺少清单")

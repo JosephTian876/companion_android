@@ -22,7 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -393,14 +394,19 @@ private fun MapNavigationRail(
     modifier: Modifier = Modifier,
 ) {
     val colors = BotanicalTheme.colors
+    val railInsets = WindowInsets.systemBars
+        .union(WindowInsets.displayCutout)
+        .only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)
     Surface(
         modifier = modifier
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .windowInsetsPadding(railInsets)
             .width(FloatingNavIslandMetrics.railWidth)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         shape = BotanicalRadius.NavIslandOuterShape,
         color = colors.navIslandBackground,
-        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, colors.hairlineRim),
+        tonalElevation = 0.dp,
+        shadowElevation = if (colors.isDark) 10.dp else 5.dp,
     ) {
         Column(
             modifier = Modifier
@@ -428,7 +434,7 @@ private fun MapNavigationRail(
                                 onSelectTab(tab)
                             }
                         }
-                        .padding(vertical = 2.dp),
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -438,7 +444,16 @@ private fun MapNavigationRail(
                         tint = tint,
                         modifier = Modifier.size(21.dp),
                     )
-                    Text(text = tab.label, style = MaterialTheme.typography.labelMedium, color = tint)
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = tint,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
