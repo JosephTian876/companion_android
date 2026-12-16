@@ -906,4 +906,28 @@ class Beta5MapHardeningTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun retainedMapWebViewHelper_setThemeScriptSyncsSolidAndQuietAccentTokens() {
+        val script = RetainedMapWebViewHelper.buildSetThemeScript(
+            isDark = false,
+            accentHex = "#2D6A4F",
+            accentSoftHex = "#E3F0E8",
+            surfaceHex = "#EEF3EE",
+        )
+        assertTrue(script.contains("'--mc-accent',p.accent"))
+        assertTrue(script.contains("'--mc-accent-solid',p.accent"))
+        assertTrue(script.contains("'--mc-accent-soft',p.accentSoft"))
+        assertTrue(script.contains("'--mc-accent-quiet',p.accentSoft"))
+        assertTrue(script.contains("accent:'#2D6A4F'"))
+        assertTrue(script.contains("accentSoft:'#E3F0E8'"))
+    }
+
+    @Test
+    fun retainedMapWebViewHelper_handleBackJsDismissesOpenMapPlacePopoverFallback() {
+        val js = RetainedMapWebViewHelper.HANDLE_BACK_JS
+        assertTrue(js.contains("window.__MC_HANDLE_BACK__==='function'&&window.__MC_HANDLE_BACK__()"))
+        assertTrue(js.contains("#map-place-popover.is-open"))
+        assertTrue(js.contains("#btn-close-popover"))
+    }
 }

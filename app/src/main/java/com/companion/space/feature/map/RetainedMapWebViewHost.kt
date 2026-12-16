@@ -414,8 +414,8 @@ object RetainedMapWebViewHelper {
         return "(function(m,p){try{" +
             "var r=document.documentElement;" +
             "if(r){r.dataset.theme=m;r.dataset.embedTheme=p.embedTheme||m;" +
-            "if(p.accent)r.style.setProperty('--mc-accent',p.accent);" +
-            "if(p.accentSoft)r.style.setProperty('--mc-accent-soft',p.accentSoft);" +
+            "if(p.accent){r.style.setProperty('--mc-accent',p.accent);r.style.setProperty('--mc-accent-solid',p.accent);}" +
+            "if(p.accentSoft){r.style.setProperty('--mc-accent-soft',p.accentSoft);r.style.setProperty('--mc-accent-quiet',p.accentSoft);}" +
             "if(p.surface)r.style.setProperty('--mc-surface',p.surface);" +
             "if(p.background){r.style.setProperty('--mc-bg',p.background);r.style.setProperty('--mc-canvas',p.background);}" +
             "if(p.textPrimary)r.style.setProperty('--mc-text',p.textPrimary);" +
@@ -429,12 +429,14 @@ object RetainedMapWebViewHelper {
 
     /**
      * Queries the live Map WebView back-stack hook (`window.__MC_HANDLE_BACK__()`), closing any
-     * open lightbox, #7 postcard dialog, tool drawer, or search popover before leaving the screen.
-     * Returns `'1'` when consumed, `'0'` otherwise.
+     * open lightbox, #7 postcard dialog, tool drawer, search popover, or map pin popover before
+     * leaving the screen. Returns `'1'` when consumed, `'0'` otherwise.
      */
     const val HANDLE_BACK_JS: String =
         "(function(){try{" +
-            "if(typeof window.__MC_HANDLE_BACK__==='function'){return window.__MC_HANDLE_BACK__()?'1':'0';}" +
+            "if(typeof window.__MC_HANDLE_BACK__==='function'&&window.__MC_HANDLE_BACK__()){return '1';}" +
+            "var pop=document.querySelector('#map-place-popover.is-open');" +
+            "if(pop){var pc=pop.querySelector('#btn-close-popover,[data-close],.close-btn,button');if(pc){pc.click();return '1';}}" +
             "var lb=document.querySelector('#scene-art-lightbox.is-open,.mc-scene-lightbox.is-open,.mc-postcard-backdrop.is-open');" +
             "if(lb){var c=lb.querySelector('[data-close],.mc-scene-lb-close,.close-btn,button');if(c){c.click();return '1';}}" +
             "return '0';}catch(e){return '0';}})();"
