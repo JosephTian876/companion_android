@@ -399,7 +399,18 @@ class DeviceContextSyncManager @Inject constructor(
             val homeMatched = locationRepository.latestSnapshot.value?.place?.let { place ->
                 place.matched && place.kind.equals("home", ignoreCase = true)
             } == true
-            val isOnHomeWifi = systemContextSignalManager.snapshot.value.wifi.matchedAnchor == "home"
+            val currentWifi = systemContextSignalManager.snapshot.value.wifi
+            val resolvedWifi = if (
+                currentWifi.updatedAtMs == 0L &&
+                currentWifi.matchedAnchor == null &&
+                (settings.homeWifiAnchorHash.isNotBlank() || settings.homeWifiAnchorLabel.isNotBlank())
+            ) {
+                runCatching { systemContextSignalManager.ensureWifiAnchorHydrated(settings) }
+                    .getOrNull() ?: currentWifi
+            } else {
+                currentWifi
+            }
+            val isOnHomeWifi = resolvedWifi.matchedAnchor == "home"
             val screenOffDuration = if (!isScreenOn && screenOffSinceMs > 0L) {
                 (nowMs - screenOffSinceMs).coerceAtLeast(0L)
             } else {

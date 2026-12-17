@@ -109,12 +109,14 @@ object BarometerCabinAnalyzer {
  */
 @Singleton
 class BarometerSensorMonitor @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
 ) {
-    private val sensorManager: SensorManager? =
+    private val sensorManager: SensorManager? by lazy {
         context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private val pressureSensor: Sensor? =
+    }
+    private val pressureSensor: Sensor? by lazy {
         runCatching { sensorManager?.getDefaultSensor(Sensor.TYPE_PRESSURE) }.getOrNull()
+    }
 
     val isAvailable: Boolean
         get() = pressureSensor != null
@@ -209,7 +211,7 @@ class AirplaneModeMonitor @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val started = AtomicBoolean(false)
-    private val _isAirplaneModeOn = MutableStateFlow(readCurrentState())
+    private val _isAirplaneModeOn = MutableStateFlow(false)
     val isAirplaneModeOn: StateFlow<Boolean> = _isAirplaneModeOn.asStateFlow()
 
     private val receiver = object : BroadcastReceiver() {

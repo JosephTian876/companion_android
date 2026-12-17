@@ -30,6 +30,7 @@ import com.companion.space.core.location.RawLocationFix
 import com.companion.space.core.location.SingleFlightCoalescer
 import com.companion.space.core.location.ThreeTierReverseGeocoder
 import com.companion.space.core.travel.TravelCompanionCoordinator
+import dagger.Lazy
 import com.companion.space.core.model.AmapGeoInfo
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.GeofenceTransitionRecord
@@ -83,7 +84,7 @@ class LocationRepositoryImpl private constructor(
     private val geofenceEventDao: GeofenceEventDao,
     private val reverseGeocoder: ThreeTierReverseGeocoder,
     private val motionEngine: MotionGeofenceEngine,
-    private val travelCompanionCoordinator: TravelCompanionCoordinator,
+    private val travelCompanionCoordinator: Lazy<TravelCompanionCoordinator>,
     private val kalmanFilter: LocationKalmanFilter,
     private val networkReconnectMonitor: NetworkReconnectMonitor,
     private val inertialMotionMonitor: InertialMotionMonitor?,
@@ -104,7 +105,7 @@ class LocationRepositoryImpl private constructor(
         geofenceEventDao: GeofenceEventDao,
         reverseGeocoder: ThreeTierReverseGeocoder,
         motionEngine: MotionGeofenceEngine,
-        travelCompanionCoordinator: TravelCompanionCoordinator,
+        travelCompanionCoordinator: Lazy<TravelCompanionCoordinator>,
         kalmanFilter: LocationKalmanFilter,
         networkReconnectMonitor: NetworkReconnectMonitor,
         inertialMotionMonitor: InertialMotionMonitor,
@@ -157,7 +158,7 @@ class LocationRepositoryImpl private constructor(
         geofenceEventDao = geofenceEventDao,
         reverseGeocoder = reverseGeocoder,
         motionEngine = motionEngine,
-        travelCompanionCoordinator = travelCompanionCoordinator,
+        travelCompanionCoordinator = Lazy { travelCompanionCoordinator },
         kalmanFilter = kalmanFilter,
         networkReconnectMonitor = networkReconnectMonitor,
         inertialMotionMonitor = null,
@@ -262,17 +263,26 @@ class LocationRepositoryImpl private constructor(
     @Volatile
     private var lastPersistedGeofenceState: PersistedGeofenceState? = null
 
-    init {
-        travelCompanionCoordinator.registerReconnectFixCallback {
-            runCatching {
-                val anchored = adaptiveLocationEngine.isAnchoredAtHomeOrWorkWifi()
-                uploadCurrentLocationNowInternal(
-                    bypassCoalesceWindow = true,
-                    useHighPrecisionBurst = !anchored,
-                    resetKalmanFilter = !anchored,
-                )
+    private val reconnectCallbackRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun travelCoordinator(): TravelCompanionCoordinator {
+        val coordinator = travelCompanionCoordinator.get()
+        if (reconnectCallbackRegistered.compareAndSet(false, true)) {
+            coordinator.registerReconnectFixCallback {
+                runCatching {
+                    val anchored = adaptiveLocationEngine.isAnchoredAtHomeOrWorkWifi()
+                    uploadCurrentLocationNowInternal(
+                        bypassCoalesceWindow = true,
+                        useHighPrecisionBurst = !anchored,
+                        resetKalmanFilter = !anchored,
+                    )
+                }
             }
         }
+        return coordinator
+    }
+
+    init {
         scope.launch {
             combine(privacySettingsStore.settings, LocationShareService.serviceRunning, foreground) { settings, running, visible ->
                 val eligible = when (settings.effectiveLocationShareMode) {
@@ -282,6 +292,9 @@ class LocationRepositoryImpl private constructor(
                 }
                 eligible to settings.locationPausedUntilEpochMs
             }.collectLatest { (eligible, until) ->
+                if (eligible) {
+                    travelCoordinator()
+                }
                 val remaining = until - System.currentTimeMillis()
                 if (eligible && remaining > 0L) {
                     _isSharingActive.value = false
@@ -366,7 +379,7 @@ class LocationRepositoryImpl private constructor(
         lastConfirmedPlaceKind = "custom"
         lastPersistedGeofenceState = null
         runCatching { geofenceStateStore?.clear() }
-        travelCompanionCoordinator.onLocationRevoked()
+        travelCoordinator().onLocationRevoked()
     }
 
     override suspend fun requestImmediateLocationSync(): GatewayResult<LocationSnapshot> {
@@ -781,7 +794,7 @@ class LocationRepositoryImpl private constructor(
         } else {
             ""
         }
-        val travelEnrichment = travelCompanionCoordinator.onLocationFixEvaluated(
+        val travelEnrichment = travelCoordinator().onLocationFixEvaluated(
             fix = fix,
             decision = decision,
             savedPlaces = places,
@@ -885,7 +898,7 @@ class LocationRepositoryImpl private constructor(
             !active.allowsLocationUpdate(appVisible, manual)
         ) return GatewayResult.Error("位置授权已变更")
         if (!manual && result is GatewayResult.Error && (result.httpCode == 0 || result.httpCode >= 500)) {
-            travelCompanionCoordinator.enqueueFailedLocationUpload(request, original)
+            travelCoordinator().enqueueFailedLocationUpload(request, original)
         }
         if (result is GatewayResult.Success) return commitFix.withLock {
             val serverSnap = result.data
@@ -1067,7 +1080,7 @@ class LocationRepositoryImpl private constructor(
             _latestSnapshot.value = null
         }
         persistGeofenceStateIfChanged()
-        travelCompanionCoordinator.onPlaceRetired(previous)
+        travelCoordinator().onPlaceRetired(previous)
     }
 
     private suspend fun hydrateGeofenceStateIfNeeded(places: List<SavedPlace>) {

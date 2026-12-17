@@ -1,5 +1,10 @@
 package com.companion.space.di
 
+import com.companion.space.core.network.AuthGatewayApi
+import com.companion.space.core.network.CompanionGatewayApi
+import com.companion.space.core.network.GatewayApiClient
+import com.companion.space.core.network.MapGatewayApi
+import com.companion.space.core.network.TogetherGatewayApi
 import com.companion.space.core.security.AuthOriginCaptureInterceptor
 import com.companion.space.core.security.CrossOriginAuthHeaderStripInterceptor
 import com.companion.space.core.security.PrivateCleartextGuardInterceptor
@@ -42,4 +47,20 @@ object NetworkModule {
         .pingInterval(25L, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    @Provides
+    @Singleton
+    fun provideAuthGatewayApi(client: GatewayApiClient): AuthGatewayApi = client.auth
+
+    @Provides
+    @Singleton
+    fun provideCompanionGatewayApi(client: GatewayApiClient): CompanionGatewayApi = client.companion
+
+    @Provides
+    @Singleton
+    fun provideTogetherGatewayApi(client: GatewayApiClient): TogetherGatewayApi = client.together
+
+    @Provides
+    @Singleton
+    fun provideMapGatewayApi(client: GatewayApiClient): MapGatewayApi = client.map
 }

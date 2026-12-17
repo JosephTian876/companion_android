@@ -375,6 +375,16 @@ class SystemContextSignalManager @Inject constructor(
         runCatching { context.unregisterReceiver(systemSignalReceiver) }
     }
 
+    fun ensureWifiAnchorHydrated(settings: PrivacySettings): WifiAnchorSnapshot {
+        val currentWifi = _snapshot.value.wifi
+        if (currentWifi.updatedAtMs > 0L || currentWifi.matchedAnchor != null) {
+            return currentWifi
+        }
+        val hydrated = wifiAnchorDetector.ensureHydrated(settings)
+        _snapshot.value = _snapshot.value.copy(wifi = hydrated)
+        return hydrated
+    }
+
     fun refreshSnapshot(): SystemContextSnapshot {
         val nowMs = System.currentTimeMillis()
         val wifi = wifiAnchorDetector.refreshCurrentWifiNow()
