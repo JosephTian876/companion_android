@@ -1,5 +1,29 @@
 # 陪伴空间 (`com.companion.space`) 发布说明
 
+## v1.0.0-beta.8 (Build 10007) — 息屏语音与一起看前台服务 × 地图 6 主题零重载同步 × 冷启动延迟初始化 × 更新镜像容灾与小屋日程胶囊
+
+本版本在保持**单 APK 架构**与全部桌面图标预设（含 `KazusaCompanionIconAlias`）完好无损的前提下，全面强化息屏后台语音与一起看稳定性、地图规范 6 主题同步、冷启动性能、更新容灾校验与桌面日程胶囊体验。
+
+### 核心升级一览
+- **R8 序列化保活、合规瓦片缓存与发布基建**：补全 `@Serializable` 与 `-keeppackagenames com.companion.space.**` 规则保留可追溯崩溃帧；Esri 瓦片严格内存缓存且禁用 HTTP 磁盘落盘，OSM 迁移至 `dual_city_tiles_v4_osm` 原子落盘并清理旧目录；Nominatim 全局限速无锁休眠；新增 `.debug` 并存包名后缀与单 APK 签名发布工作流（`≤ 5.80 MiB` 门禁）。
+- **息屏语音通话与一起看后台媒体前台服务**：遵循 Android 14–16 前台服务契约（严格 `IMPORTANCE_FOREGROUND` 校验与拒启最小契约收口），保障锁屏点评与远端挂断即时停麦释放 FGS，完整支持蓝牙耳机热拔插、不可恢复断连自动退出重连与音频焦点丢失同步暂停。
+- **地图 WebView 规范 6 主题零重载同步**：对齐 `dawn` / `courtyard` / `dusk` / `night` / `walnut` / `contrast` 规范主题与 9 个 inline token 清理契约，冷启/深色切换/强刷统一 `theme=` 与 `uiMode` 防止浅色闪烁，并移除冗余空闲资源拦截器。
+- **冷启动 `dagger.Lazy` 延迟初始化与网络层拆分**：将重型监控器与仓库移出 `onCreate` 同步路径，首帧后于 `Dispatchers.IO` 统一拉起并保证 Wi-Fi 锚点懒水合；`GatewayApiClient` 按领域拆分为 6 个高内聚子模块并保持 100% 向后兼容。
+- **更新镜像容灾、小屋日程胶囊与全局设置检索门禁**：支持自定义 HTTPS 镜像持久化（`about.custom_update_mirror_url`）与多源回退、修复流读取 EOF 截断与 APK SHA-256 核验；首页与 4×4 小组件接入小屋日程胶囊（跨午夜/离线自动失效、深色高对比、紧凑防裁剪与一键开关）；实现 DataStore 全量双向搜索门禁、内部键精准无泄露匹配与拼音缺字补齐。
+
+---
+## v1.0.0-beta.8 (Build 10007) — 息屏语音与一起看前台服务 × 地图 6 主题零重载同步 × 冷启动延迟初始化 × 更新镜像容灾与小屋日程胶囊
+
+本版本在保持**单 APK 架构**与全部桌面图标预设（含 `KazusaCompanionIconAlias`）完好无损的前提下，全面强化息屏后台语音与一起看稳定性、地图规范 6 主题同步、冷启动性能、更新容灾校验与桌面日程胶囊体验。
+
+### 核心升级一览
+- **R8 序列化保活、合规瓦片缓存与发布基建**：补全 `@Serializable` 与 `-keeppackagenames com.companion.space.**` 规则保留可追溯崩溃帧；Esri 瓦片严格内存缓存且禁用 HTTP 磁盘落盘，OSM 迁移至 `dual_city_tiles_v4_osm` 原子落盘并清理旧目录；Nominatim 全局限速无锁休眠；新增 `.debug` 并存包名后缀与单 APK 签名发布工作流（`≤ 5.80 MiB` 门禁）。
+- **息屏语音通话与一起看后台媒体前台服务**：遵循 Android 14–16 前台服务契约（严格 `IMPORTANCE_FOREGROUND` 校验与拒启最小契约收口），保障锁屏点评与远端挂断即时停麦释放 FGS，完整支持蓝牙耳机热拔插、不可恢复断连自动退出重连与音频焦点丢失同步暂停。
+- **地图 WebView 规范 6 主题零重载同步**：对齐 `dawn` / `courtyard` / `dusk` / `night` / `walnut` / `contrast` 规范主题与 9 个 inline token 清理契约，冷启/深色切换/强刷统一 `theme=` 与 `uiMode` 防止浅色闪烁，并移除冗余空闲资源拦截器。
+- **冷启动 `dagger.Lazy` 延迟初始化与网络层拆分**：将重型监控器与仓库移出 `onCreate` 同步路径，首帧后于 `Dispatchers.IO` 统一拉起并保证 Wi-Fi 锚点懒水合；`GatewayApiClient` 按领域拆分为 6 个高内聚子模块并保持 100% 向后兼容。
+- **更新镜像容灾、小屋日程胶囊与全局设置检索门禁**：支持自定义 HTTPS 镜像持久化（`about.custom_update_mirror_url`）与多源回退、修复流读取 EOF 截断与 APK SHA-256 核验；首页与 4×4 小组件接入小屋日程胶囊（跨午夜/离线自动失效、深色高对比、紧凑防裁剪与一键开关）；实现 DataStore 全量双向搜索门禁、内部键精准无泄露匹配与拼音缺字补齐。
+
+---
 ## v1.0.0-beta.6 (Build 10005) — 安全与 3D 地图冷启加固 × Android 14–16 后台/健康/全双工语音打磨 × CEP v2 生态协同与 Compose 性能重构
 
 本版本为 `v1.0.0-beta.1 ~ beta.5` 的**同签名无损覆盖升级版**，系统性加固安全边界、冷启动与弱网韧性、Android 14–16 后台与健康/语音/WebView 稳定性，全面对齐陪伴地图 `v1.0.0` 与 CEP v2 生态协议，并对核心 Compose 页面完成模块化拆分与绘制性能优化（全部桌面图标预设与视觉样式完整保留）。
