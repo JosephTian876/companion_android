@@ -28,7 +28,6 @@ import com.companion.space.core.model.TravelLiveSnapshot
 import com.companion.space.core.model.TravelReactionMode
 import com.companion.space.core.model.TripPlan
 import com.companion.space.core.network.CompanionPushEvent
-import com.companion.space.core.network.SafeWebViewResourceInterceptor
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.LocationRepository
@@ -46,7 +45,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
@@ -169,29 +167,12 @@ class MapStageViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val hapticEngine: HapticFeedbackEngine,
     private val systemPermissionChecker: SystemPermissionChecker,
-    okHttpClient: OkHttpClient,
     val tileLoader: DualCityTileLoader,
     private val travelCompanionController: TravelCompanionController = NoOpTravelCompanionController,
 ) : ViewModel() {
 
     @Volatile
     private var cachedBearerToken: String? = null
-
-    val webResourceInterceptor: SafeWebViewResourceInterceptor = SafeWebViewResourceInterceptor(
-        okHttpClient = okHttpClient,
-        bearerTokenProvider = { cachedBearerToken },
-        cookieHeaderProvider = { url ->
-            runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()
-        },
-        onSetCookieHeader = { url, setCookie ->
-            runCatching {
-                val cm = android.webkit.CookieManager.getInstance()
-                cm.setAcceptCookie(true)
-                cm.setCookie(url, setCookie)
-                cm.flush()
-            }
-        },
-    )
 
     private val internal = MutableStateFlow(MapInternalState())
 

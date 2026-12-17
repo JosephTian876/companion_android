@@ -281,19 +281,25 @@ class P2EcosystemAndUiPolicyTest {
             backgroundHex = "#0C1613",
             textPrimaryHex = "#E4EFE9",
             textSecondaryHex = "#A3B8AE",
-            embedTheme = "dark",
+            embedTheme = "night",
+            textFaintHex = "#93ABA1",
         )
-        assertTrue(darkScript.contains("embedTheme:'dark'"))
-        assertTrue(darkScript.contains("dataset.embedTheme=p.embedTheme||m"))
-        assertTrue(darkScript.contains("--mc-bg"))
+        assertTrue(darkScript.contains("embedTheme:'night'"))
+        assertTrue(darkScript.contains("scheme:'dark'"))
+        assertTrue(darkScript.contains("dataset.embedTheme=p.scheme"))
+        assertFalse("Wrong non-canonical --mc-bg must be removed", darkScript.contains("--mc-bg"))
         assertTrue(darkScript.contains("--mc-canvas"))
         assertTrue(darkScript.contains("#0C1613"))
         assertTrue(darkScript.contains("--mc-surface"))
         assertTrue(darkScript.contains("#152520"))
         assertTrue(darkScript.contains("--mc-text"))
         assertTrue(darkScript.contains("#E4EFE9"))
-        assertTrue(darkScript.contains("--mc-text-muted"))
+        assertFalse("Wrong non-canonical --mc-text-muted must be removed", darkScript.contains("--mc-text-muted"))
+        assertTrue(darkScript.contains("--mc-text-soft"))
         assertTrue(darkScript.contains("#A3B8AE"))
+        assertTrue(darkScript.contains("--mc-text-faint"))
+        assertTrue(darkScript.contains("#93ABA1"))
+        assertTrue(darkScript.contains("mcOverlayActive==='true'"))
         assertTrue(darkScript.contains("__MC_SET_THEME__"))
     }
 

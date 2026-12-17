@@ -323,14 +323,38 @@ object SafeWebViewProxyHelper {
      * into reverse-proxy access logs, WebView history, and `Referer` headers. Authentication is
      * delivered strictly via primed HttpOnly `mc_map_sid` cookies and same-origin request headers.
      */
+    private val CANONICAL_EMBED_THEMES = setOf("dawn", "courtyard", "dusk", "night", "walnut", "contrast")
+
     fun buildEmbeddedMapUrl(
         baseUrl: String,
         @Suppress("UNUSED_PARAMETER") encodedToken: String = "",
         isDarkTheme: Boolean,
+        canonicalTheme: String? = null,
     ): String {
         val cleanBase = baseUrl.trim().trimEnd('/')
-        val theme = if (isDarkTheme) "dark" else "light"
+        val theme = canonicalTheme?.trim()?.lowercase()?.takeIf { it in CANONICAL_EMBED_THEMES }
+            ?: if (isDarkTheme) "night" else "courtyard"
         return normalizeMapProxyUrl("$cleanBase/map/?embed=android&theme=$theme")
+    }
+
+    fun withEmbedTheme(rawUrl: String, canonicalTheme: String): String {
+        val clean = rawUrl.trim()
+        if (clean.isEmpty()) return clean
+        val theme = canonicalTheme.trim().lowercase().takeIf { it in CANONICAL_EMBED_THEMES } ?: "courtyard"
+        val replaced = Regex("([?&])theme=[^&#]*").replace(clean, "$1theme=$theme")
+        return if (replaced != clean) {
+            replaced
+        } else {
+            val sep = if ('?' in clean) '&' else '?'
+            "$clean${sep}theme=$theme"
+        }
+    }
+
+    fun hasExpectedEmbedTheme(rawUrl: String?, canonicalTheme: String): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val theme = canonicalTheme.trim().lowercase().takeIf { it in CANONICAL_EMBED_THEMES } ?: return false
+        return Regex("(?:[?&])theme=([^&#]*)").find(rawUrl)?.groupValues?.getOrNull(1)
+            ?.equals(theme, ignoreCase = true) == true
     }
 
     const val STYLESHEET_SANITY_PROBE_JS =

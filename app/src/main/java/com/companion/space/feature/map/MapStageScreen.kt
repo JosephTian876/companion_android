@@ -213,12 +213,27 @@ fun MapStageScreen(
 
     fun requestLocationPermission() = requestLocation(LocationAction.UploadOnce)
 
+    val canonicalMapTheme = remember(colors.isDark) {
+        RetainedMapWebViewHelper.resolveCanonicalMapTheme(isDark = colors.isDark)
+    }
+    androidx.compose.runtime.SideEffect {
+        viewModel.updateLastDarkTheme(colors.isDark)
+    }
+
     fun forceRefreshLiveEarth() {
         val url = state.authenticatedMapUrl
+        viewModel.updateLastDarkTheme(colors.isDark)
         if (retainedWebHost != null && !url.isNullOrBlank()) {
-            viewModel.openLiveEarthWebMap()
-            retainedWebHost.manualRecoverRenderer(
+            val themedUrl = com.companion.space.core.network.SafeWebViewProxyHelper.withEmbedTheme(
                 rawUrl = url,
+                canonicalTheme = canonicalMapTheme,
+            )
+            viewModel.openLiveEarthWebMap()
+            if (themedUrl != url) {
+                viewModel.refreshMapUrl(colors.isDark)
+            }
+            retainedWebHost.manualRecoverRenderer(
+                rawUrl = themedUrl,
                 validateUrlOnIo = viewModel::validateRoomUrlOnIo,
                 primeCookiesOnIo = viewModel::primeMapSessionCookies,
             )
@@ -326,22 +341,17 @@ fun MapStageScreen(
     }
 
     // Zero-reload live dark/light & OKLCH accent palette sync (never destroys WebGL2 context!).
-    // Passes full botanical dark/light background, surface & text tokens so dark #0C1613 aligns smoothly.
+    // Sends canonical Map WebUI theme IDs (`courtyard` light / `night` dark) plus accent tokens only,
+    // clearing stale inline canvas/text tokens so all 6 frontend themes retain their authentic palettes.
     val accentHex = remember(colors.accentPrimary) { colorToHexRgb(colors.accentPrimary) }
     val accentSoftHex = remember(colors.accentSoft) { colorToHexRgb(colors.accentSoft) }
-    val surfaceHex = remember(colors.surface) { colorToHexRgb(colors.surface) }
-    val backgroundHex = remember(colors.background) { colorToHexRgb(colors.background) }
-    val textPrimaryHex = remember(colors.textPrimary) { colorToHexRgb(colors.textPrimary) }
-    val textSecondaryHex = remember(colors.textSecondary) { colorToHexRgb(colors.textSecondary) }
     LaunchedEffect(
         colors.isDark,
+        canonicalMapTheme,
         accentHex,
         accentSoftHex,
-        surfaceHex,
-        backgroundHex,
-        textPrimaryHex,
-        textSecondaryHex,
         retainedWebState.isMapReady,
+        state.authenticatedMapUrl,
     ) {
         if (retainedWebHost != null && retainedWebState.isMapReady) {
             viewModel.updateLastDarkTheme(colors.isDark)
@@ -349,13 +359,15 @@ fun MapStageScreen(
                 isDark = colors.isDark,
                 accentHex = accentHex,
                 accentSoftHex = accentSoftHex,
-                surfaceHex = surfaceHex,
-                backgroundHex = backgroundHex,
-                textPrimaryHex = textPrimaryHex,
-                textSecondaryHex = textSecondaryHex,
-                embedTheme = if (colors.isDark) "dark" else "light",
+                embedTheme = canonicalMapTheme,
             )
-        } else if (state.authenticatedMapUrl.isNullOrBlank()) {
+        } else if (
+            state.authenticatedMapUrl.isNullOrBlank() ||
+            !com.companion.space.core.network.SafeWebViewProxyHelper.hasExpectedEmbedTheme(
+                state.authenticatedMapUrl,
+                canonicalMapTheme,
+            )
+        ) {
             viewModel.refreshMapUrl(colors.isDark)
         } else {
             viewModel.updateLastDarkTheme(colors.isDark)
