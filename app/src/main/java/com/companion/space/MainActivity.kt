@@ -46,6 +46,7 @@ import com.companion.space.ui.theme.rememberAvatarSeedColor
 import com.companion.space.ui.theme.rememberBotanicalGlassBackdropState
 import com.companion.space.ui.theme.resolveSystemBarAppearance
 import com.companion.space.widget.WidgetStateStore
+import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,9 +66,9 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var privacySettingsRepository: PrivacySettingsRepository
     @Inject lateinit var companionRepository: CompanionRepository
     @Inject lateinit var togetherRepository: TogetherRepository
-    @Inject lateinit var locationRepository: LocationRepository
-    @Inject lateinit var healthTelemetryRepository: HealthTelemetryRepository
-    @Inject lateinit var deviceContextSyncManager: DeviceContextSyncManager
+    @Inject lateinit var locationRepository: Lazy<LocationRepository>
+    @Inject lateinit var healthTelemetryRepository: Lazy<HealthTelemetryRepository>
+    @Inject lateinit var deviceContextSyncManager: Lazy<DeviceContextSyncManager>
     @Inject lateinit var hapticEngine: HapticFeedbackEngine
     @Inject lateinit var okHttpClient: OkHttpClient
     @Inject lateinit var authRepository: AuthRepository
@@ -229,25 +230,30 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        locationRepository.setAppVisible(true)
         if (::retainedMapWebViewHost.isInitialized) {
             retainedMapWebViewHost.resumeFromBackground()
         }
         companionRepository.startRealtimePush()
-        deviceContextSyncManager.onAppForegrounded()
+        lifecycleScope.launch(Dispatchers.IO) {
+            locationRepository.get().setAppVisible(true)
+            deviceContextSyncManager.get().onAppForegrounded()
+        }
         lifecycleScope.launch {
             val settings = privacySettingsRepository.currentSettings()
-            locationRepository.recoverSharing(settings.locationGrantId)
+            val locRepo = withContext(Dispatchers.IO) { locationRepository.get() }
+            locRepo.recoverSharing(settings.locationGrantId)
             if (shouldTriggerForegroundLocationSync(
                     mode = settings.effectiveLocationShareMode,
                     isStealthActive = settings.isLocationStealthActive(),
-                    lastSuccessfulUploadAtMs = locationRepository.lastSuccessfulUploadAtMs.value,
+                    lastSuccessfulUploadAtMs = locRepo.lastSuccessfulUploadAtMs.value,
                 )
             ) {
-                runCatching { locationRepository.uploadCurrentLocationNow() }
+                runCatching { locRepo.uploadCurrentLocationNow() }
             }
             if (settings.healthConnectEnabled) {
-                runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
+                runCatching {
+                    withContext(Dispatchers.IO) { healthTelemetryRepository.get() }.syncHealthIfEnabled()
+                }
             }
             if (settings.nowPlayingEnabled || settings.lifeSignalsEnabled) {
                 NowPlayingListenerService.requestRebindSafely(this@MainActivity)
@@ -257,13 +263,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        locationRepository.setAppVisible(false)
+        lifecycleScope.launch(Dispatchers.IO) {
+            locationRepository.get().setAppVisible(false)
+        }
         if (!isInPictureInPictureMode) {
             if (::retainedMapWebViewHost.isInitialized) {
                 retainedMapWebViewHost.pauseForBackground()
             }
             companionRepository.stopRealtimePush()
-            deviceContextSyncManager.onAppBackgrounded()
+            lifecycleScope.launch(Dispatchers.IO) {
+                deviceContextSyncManager.get().onAppBackgrounded()
+            }
         }
     }
 

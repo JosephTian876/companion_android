@@ -386,6 +386,13 @@ class WifiAnchorDetector @Inject constructor(
         }
     }
 
+    fun ensureHydrated(settings: PrivacySettings): WifiAnchorSnapshot {
+        latestSettings = settings
+        val existing = _snapshot.value
+        if (existing.updatedAtMs > 0L) return existing
+        return refreshCurrentWifiNow()
+    }
+
     fun refreshCurrentWifiNow(): WifiAnchorSnapshot {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val activeNetwork = runCatching { cm?.activeNetwork }.getOrNull()
