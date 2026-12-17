@@ -217,6 +217,7 @@ class PrivacySettingsStore(
         prefs[KEY_DAY_WALLPAPER_PATH] = updated.dayWallpaperPath
         prefs[KEY_NIGHT_WALLPAPER_PATH] = updated.nightWallpaperPath
         prefs[KEY_ATMOSPHERE_PARTICLES_ENABLED] = updated.atmosphereParticlesEnabled
+        prefs[KEY_SHOW_COTTAGE_SCHEDULE_CAPSULE] = updated.showCottageScheduleCapsule
         prefs[KEY_HAPTIC_INTENSITY] = updated.hapticIntensity.name
         prefs[KEY_LIVE_UPDATES_ENABLED] = updated.liveUpdatesEnabled
 
@@ -246,6 +247,7 @@ class PrivacySettingsStore(
             .joinToString("\n")
         prefs[KEY_DEVICE_NAME] = updated.deviceName
         prefs[KEY_CUSTOM_ROLE_ALIAS] = updated.customRoleAlias
+        prefs[KEY_CUSTOM_UPDATE_MIRROR_URL] = updated.customUpdateMirrorUrl.trim()
     }
 
     private fun mapPreferences(prefs: Preferences): PrivacySettings {
@@ -363,6 +365,7 @@ class PrivacySettingsStore(
             dayWallpaperPath = prefs[KEY_DAY_WALLPAPER_PATH] ?: "",
             nightWallpaperPath = prefs[KEY_NIGHT_WALLPAPER_PATH] ?: "",
             atmosphereParticlesEnabled = prefs[KEY_ATMOSPHERE_PARTICLES_ENABLED] ?: true,
+            showCottageScheduleCapsule = prefs[KEY_SHOW_COTTAGE_SCHEDULE_CAPSULE] ?: true,
             hapticIntensity = parseEnum(prefs[KEY_HAPTIC_INTENSITY], HapticIntensity.STANDARD),
             liveUpdatesEnabled = prefs[KEY_LIVE_UPDATES_ENABLED] ?: true,
 
@@ -386,6 +389,7 @@ class PrivacySettingsStore(
             trustedCleartextHosts = trustedCleartextHosts,
             deviceName = prefs[KEY_DEVICE_NAME] ?: "",
             customRoleAlias = prefs[KEY_CUSTOM_ROLE_ALIAS] ?: "",
+            customUpdateMirrorUrl = prefs[KEY_CUSTOM_UPDATE_MIRROR_URL] ?: "",
         )
     }
 
@@ -451,6 +455,7 @@ class PrivacySettingsStore(
         private val KEY_DAY_WALLPAPER_PATH = stringPreferencesKey("day_wallpaper_path")
         private val KEY_NIGHT_WALLPAPER_PATH = stringPreferencesKey("night_wallpaper_path")
         private val KEY_ATMOSPHERE_PARTICLES_ENABLED = booleanPreferencesKey("atmosphere_particles_enabled")
+        private val KEY_SHOW_COTTAGE_SCHEDULE_CAPSULE = booleanPreferencesKey("home.show_cottage_schedule_capsule")
         private val KEY_HAPTIC_INTENSITY = stringPreferencesKey("haptic_intensity")
         private val KEY_LIVE_UPDATES_ENABLED = booleanPreferencesKey("live_updates_enabled")
 
@@ -472,5 +477,6 @@ class PrivacySettingsStore(
         private val KEY_TRUSTED_CLEARTEXT_HOSTS = stringPreferencesKey("trusted_cleartext_hosts")
         private val KEY_DEVICE_NAME = stringPreferencesKey("device_name")
         private val KEY_CUSTOM_ROLE_ALIAS = stringPreferencesKey("custom_role_alias")
+        private val KEY_CUSTOM_UPDATE_MIRROR_URL = stringPreferencesKey("about.custom_update_mirror_url")
     }
 }

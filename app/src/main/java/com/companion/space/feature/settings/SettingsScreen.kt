@@ -473,6 +473,7 @@ fun SettingsScreen(
                 },
                 onClearIconFeedback = iconViewModel::clearFeedback,
                 onSetAtmosphereParticlesEnabled = viewModel::setAtmosphereParticlesEnabled,
+                onSetShowCottageScheduleCapsule = viewModel::setShowCottageScheduleCapsule,
                 onSetHapticIntensity = viewModel::setHapticIntensity,
                 onSetLiveUpdatesEnabled = viewModel::setLiveUpdatesEnabled,
                 resetAvatarAction = {

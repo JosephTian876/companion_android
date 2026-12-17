@@ -28,6 +28,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.companion.space.core.media.AppearanceImage
 import com.companion.space.core.network.CompanionAvatarSyncer
+import com.companion.space.ui.theme.CottageScheduleCapsuleResolver
+import com.companion.space.ui.theme.CottageScheduleCapsuleState
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalTime
@@ -72,7 +74,22 @@ data class WidgetDisplaySnapshot(
     val avatarVersion: String = "",
     val mapEnabled: Boolean = false,
     val todayLifeMoment: String = "",
+    val showCottageScheduleCapsule: Boolean = true,
+    val cottageScheduleTitle: String = "",
+    val cottageScheduleTimeRange: String = "",
+    val cottageScheduleProgress: String = "",
+    val cottageCanonicalTheme: String = "",
+    val cottageScheduleDateIso: String = "",
+    val cottageScheduleEndEpochMs: Long? = null,
+    val cottageScheduleIsExplicit: Boolean = false,
+    val cottageScheduleStatus: String = "",
 ) {
+    data class EffectiveScheduleCapsule(
+        val title: String,
+        val timeRange: String,
+        val progress: String,
+        val badgeLabel: String,
+    )
     fun formattedUserTime(): String =
         LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
 
@@ -140,6 +157,47 @@ data class WidgetDisplaySnapshot(
         if (stepsDateIso.isNotBlank() && stepsDateIso != todayIso) return null
         return todaySteps
     }
+
+    /**
+     * Returns an active, non-expired explicit Cottage schedule for the 4x4 desktop widget.
+     * Automatically hides non-explicit activity fallbacks (avoiding header duplication / fake
+     * "进行中" badges), completed/cancelled entries, and schedules expired past midnight or end time.
+     */
+    fun effectiveCottageSchedule(
+        todayIso: String = LocalDate.now().toString(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): EffectiveScheduleCapsule? {
+        if (!showCottageScheduleCapsule) return null
+        val title = cottageScheduleTitle.trim()
+        if (title.isBlank()) return null
+        if (!cottageScheduleIsExplicit) return null
+
+        val status = cottageScheduleStatus.trim().lowercase()
+        if (status in CottageScheduleCapsuleResolver.TERMINAL_SCHEDULE_STATUSES) return null
+
+        val endMs = cottageScheduleEndEpochMs
+        if (endMs != null && nowMs >= endMs) return null
+        if (cottageScheduleDateIso.isNotBlank() && cottageScheduleDateIso != todayIso) {
+            if (endMs == null || nowMs >= endMs) return null
+        }
+        val isOffline = lastAttemptMs > updatedAtMs
+        if (isOffline && endMs == null && updatedAtMs > 0L &&
+            (nowMs - updatedAtMs) > CottageScheduleCapsuleResolver.OFFLINE_OPEN_SCHEDULE_MAX_AGE_MS
+        ) {
+            return null
+        }
+
+        val badge = CottageScheduleCapsuleState.resolveBadgeLabel(
+            isExplicitSchedule = true,
+            status = status,
+        )
+        return EffectiveScheduleCapsule(
+            title = title,
+            timeRange = cottageScheduleTimeRange.trim(),
+            progress = cottageScheduleProgress.trim(),
+            badgeLabel = badge,
+        )
+    }
 }
 
 /**
@@ -205,6 +263,7 @@ object WidgetStateStore {
         dynamicSeedArgb: Long? = current.dynamicSeedArgb,
         cachedAvatarLocalPath: String? = null,
         mapEnabled: Boolean? = null,
+        showCottageScheduleCapsule: Boolean? = null,
         nowMs: Long = System.currentTimeMillis(),
     ): WidgetDisplaySnapshot = current.copy(
         accentPaletteName = accentPalette?.name ?: current.accentPaletteName,
@@ -212,6 +271,7 @@ object WidgetStateStore {
         dynamicSeedArgb = dynamicSeedArgb,
         cachedAvatarLocalPath = cachedAvatarLocalPath ?: current.cachedAvatarLocalPath,
         mapEnabled = mapEnabled ?: current.mapEnabled,
+        showCottageScheduleCapsule = showCottageScheduleCapsule ?: current.showCottageScheduleCapsule,
         updatedAtMs = nowMs,
     )
 
@@ -235,6 +295,7 @@ object WidgetStateStore {
                 dynamicSeedArgb = previous.dynamicSeedArgb.takeIf { previous.customAvatar },
                 accentPaletteName = previous.accentPaletteName,
                 themeModeName = previous.themeModeName,
+                showCottageScheduleCapsule = previous.showCottageScheduleCapsule,
             ),
         )
     }
@@ -245,12 +306,30 @@ object WidgetStateStore {
         val parsed = runCatching { json.decodeFromString<WidgetDisplaySnapshot>(raw) }
             .getOrDefault(WidgetDisplaySnapshot())
         val todayIso = LocalDate.now().toString()
+        val nowMs = System.currentTimeMillis()
         val withSteps = if (parsed.stepsDateIso.isNotBlank() && parsed.stepsDateIso != todayIso) {
             parsed.copy(todaySteps = null, stepsDateIso = todayIso)
         } else {
             parsed
         }
-        return backfillAvatarIfCached(context, withSteps)
+        val withFreshSchedule = if (
+            withSteps.cottageScheduleTitle.isNotBlank() &&
+            withSteps.showCottageScheduleCapsule &&
+            withSteps.effectiveCottageSchedule(todayIso = todayIso, nowMs = nowMs) == null
+        ) {
+            withSteps.copy(
+                cottageScheduleTitle = "",
+                cottageScheduleTimeRange = "",
+                cottageScheduleProgress = "",
+                cottageScheduleDateIso = "",
+                cottageScheduleEndEpochMs = null,
+                cottageScheduleIsExplicit = false,
+                cottageScheduleStatus = "",
+            )
+        } else {
+            withSteps
+        }
+        return backfillAvatarIfCached(context, withFreshSchedule)
     }
 
     private fun backfillAvatarIfCached(
@@ -382,6 +461,13 @@ object WidgetStateStore {
         val needsAvatar = !current.customAvatar && pairedPath.isNotBlank() && pairedPath == presence.avatarUrl &&
             (current.avatarVersion != version || current.cachedAvatarLocalPath.isBlank())
         val nextAvatar = if (needsAvatar) prepareWidgetAvatarCache(context, pairedPath) else ""
+        val resolvedSchedule = CottageScheduleCapsuleResolver.resolveFromPresence(
+            presence = presence,
+            enabled = true,
+            accentPalette = BotanicalGlanceThemeResolver.parsePreset(current.accentPaletteName),
+            isDark = presence.weather.isNight == true,
+        )
+        val explicitSchedule = resolvedSchedule?.takeIf { it.isExplicitSchedule }
         val updated = withSteps.copy(
             roleName = presence.roleName.ifBlank { "伙伴" },
             moodEmoji = presence.moodEmoji.ifBlank { "🌿" },
@@ -398,6 +484,16 @@ object WidgetStateStore {
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
                 .ifBlank { current.roomAndActivity },
+            cottageScheduleTitle = explicitSchedule?.title.orEmpty(),
+            cottageScheduleTimeRange = explicitSchedule?.timeRange.orEmpty(),
+            cottageScheduleProgress = explicitSchedule?.progressLabel.orEmpty(),
+            cottageScheduleDateIso = explicitSchedule?.dateIso.orEmpty(),
+            cottageScheduleEndEpochMs = explicitSchedule?.endEpochMs,
+            cottageScheduleIsExplicit = explicitSchedule != null,
+            cottageScheduleStatus = explicitSchedule?.status.orEmpty(),
+            cottageCanonicalTheme = presence.cottageTheme.trim().ifBlank {
+                resolvedSchedule?.canonicalThemeId ?: current.cottageCanonicalTheme
+            },
             userCity = presence.userCity.ifBlank { current.userCity },
             distanceKm = presence.distanceKm ?: current.distanceKm,
             cachedAvatarLocalPath = nextAvatar.ifBlank { current.cachedAvatarLocalPath },
@@ -415,6 +511,7 @@ object WidgetStateStore {
         dynamicSeedArgb: Long? = null,
         clearDynamicSeed: Boolean = false,
         mapEnabled: Boolean? = null,
+        showCottageScheduleCapsule: Boolean? = null,
     ): Boolean {
         var refreshed = false
         updateWidget {
@@ -443,6 +540,7 @@ object WidgetStateStore {
                 dynamicSeedArgb = nextSeed,
                 cachedAvatarLocalPath = nextAvatarPath,
                 mapEnabled = mapEnabled,
+                showCottageScheduleCapsule = showCottageScheduleCapsule,
             ).copy(
                 customAvatar = customAvatarPath?.isNotBlank() ?: current.customAvatar,
                 avatarVersion = version,
@@ -451,6 +549,15 @@ object WidgetStateStore {
             refreshed = persistAndRefresh(context, updated)
         }
         return refreshed
+    }
+
+    suspend fun updateShowCottageScheduleCapsule(
+        context: Context,
+        show: Boolean,
+    ) = updateWidget {
+        val current = readSnapshot(context)
+        if (current.showCottageScheduleCapsule == show) return@updateWidget
+        persistAndRefresh(context, current.copy(showCottageScheduleCapsule = show))
     }
 
     suspend fun updateMapEnabled(

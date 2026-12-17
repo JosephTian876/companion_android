@@ -1,6 +1,8 @@
 package com.companion.space.core
 
 import com.companion.space.core.model.GameDescriptor
+import com.companion.space.core.preferences.GameFeatureMode
+import com.companion.space.core.preferences.MapFeatureMode
 import com.companion.space.core.search.CompanionPinyinTable
 import com.companion.space.core.search.InlineToggleBinding
 import com.companion.space.core.search.InlineToggleTier
@@ -16,6 +18,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * Six automated SSOT quality & safety guards for [SettingSearchRegistry]:
@@ -32,8 +35,8 @@ class SettingSearchRegistryGuardTest {
     fun guard1_uniquenessAndFullCoverageOfAnchorsGamesAndDataStoreKeys() {
         val entries = SettingSearchRegistry.entries
 
-        // Exact 103 static entries (75 settings + 14 cross-page + 14 global quick; 0 hardcoded games!)
-        assertEquals("Expected exact 103 SSOT static search entries", 103, entries.size)
+        // Exact 107 static entries (79 settings + 14 cross-page + 14 global quick; 0 hardcoded games!)
+        assertEquals("Expected exact 107 SSOT static search entries", 107, entries.size)
 
         // Global ID uniqueness
         val idSet = entries.map { it.id }.toSet()
@@ -102,6 +105,7 @@ class SettingSearchRegistryGuardTest {
             Regex("(?<![A-Za-z])API(?![A-Za-z])", RegexOption.IGNORE_CASE),
         )
 
+        val internalKeyRegex = Regex("""[a-z][a-z0-9_]*\.[a-z0-9_]+|[a-z]+_[a-z0-9_]+""")
         val allEntries = SettingSearchRegistry.entries + SettingSearchRegistry.PURE_MODE_MAP_GUIDE_ENTRY
         val violations = mutableListOf<String>()
 
@@ -115,6 +119,11 @@ class SettingSearchRegistryGuardTest {
             forbiddenWordRegexes.forEach { regex ->
                 if (regex.containsMatchIn(visible)) {
                     violations += "${entry.id}: forbidden acronym '${regex.pattern}' in \"$visible\""
+                }
+            }
+            entry.synonyms.forEach { syn ->
+                if (internalKeyRegex.containsMatchIn(syn)) {
+                    violations += "${entry.id}: internal key/identifier '$syn' leaked into user-visible synonyms"
                 }
             }
         }
@@ -140,16 +149,23 @@ class SettingSearchRegistryGuardTest {
                 entry.synonyms.count { it.isNotBlank() } >= 2,
             )
 
-            // Every Hanzi character used in catalog titles must be indexed by CompanionPinyinTable
-            entry.title.forEach { ch ->
-                if (ch.code in 0x4E00..0x9FFF && CompanionPinyinTable.readingsOf(ch).isEmpty()) {
-                    missingPinyinChars += ch
+            // Every Hanzi character used in catalog titles, subtitles, and synonyms must be indexed by CompanionPinyinTable
+            val indexedTexts = buildList {
+                add(entry.title)
+                add(entry.subtitle)
+                addAll(entry.synonyms)
+            }
+            indexedTexts.forEach { text ->
+                text.forEach { ch ->
+                    if (ch.code in 0x4E00..0x9FFF && CompanionPinyinTable.readingsOf(ch).isEmpty()) {
+                        missingPinyinChars += ch
+                    }
                 }
             }
         }
 
         assertTrue(
-            "Catalog title Hanzi missing from CompanionPinyinTable: $missingPinyinChars",
+            "Catalog Hanzi (title/subtitle/synonyms) missing from CompanionPinyinTable: $missingPinyinChars",
             missingPinyinChars.isEmpty(),
         )
     }
@@ -269,14 +285,14 @@ class SettingSearchRegistryGuardTest {
     fun guard5_safetyTieredInlineTogglesAndZeroInlineOnSensitiveOrDestructiveItems() {
         val entriesById = SettingSearchRegistry.entries.associateBy { it.id }
 
-        // Exact 12 Tier 1 + 6 Tier 2 = 18 inline toggles
+        // Exact 13 Tier 1 + 6 Tier 2 = 19 inline toggles
         val tier1Bindings = InlineToggleBinding.entries.filter { it.tier == InlineToggleTier.TIER_1_LOCAL }
         val tier2Bindings = InlineToggleBinding.entries.filter { it.tier == InlineToggleTier.TIER_2_PERMISSION_AWARE }
-        assertEquals("Expected exact 12 Tier 1 local inline toggles", 12, tier1Bindings.size)
+        assertEquals("Expected exact 13 Tier 1 local inline toggles", 13, tier1Bindings.size)
         assertEquals("Expected exact 6 Tier 2 permission-aware inline toggles", 6, tier2Bindings.size)
 
         val wiredBindings = SettingSearchRegistry.entries.mapNotNull { it.inlineToggle }
-        assertEquals("Every InlineToggleBinding must be wired exactly once", 18, wiredBindings.size)
+        assertEquals("Every InlineToggleBinding must be wired exactly once", 19, wiredBindings.size)
         assertEquals(InlineToggleBinding.entries.toSet(), wiredBindings.toSet())
 
         // High-risk, destructive, map-mode, and 5 sensitive opt-in categories MUST strictly forbid inline toggles
@@ -346,6 +362,19 @@ class SettingSearchRegistryGuardTest {
             "锁屏通话" to setOf("together_background_voice_fgs"),
             "息屏不断麦" to setOf("together_background_voice_fgs"),
             "后台语音" to setOf("together_background_voice_fgs"),
+            "桌面日程" to setOf("app_home_cottage_schedule_capsule"),
+            "进行中活动" to setOf("app_home_cottage_schedule_capsule"),
+            "小组件日程" to setOf("app_home_cottage_schedule_capsule"),
+            "平均心率" to setOf("life_health_average_rate"),
+            "运动明细" to setOf("life_health_workout_details"),
+            "后台健康" to setOf("life_health_background"),
+            // P3-3 pinyin regression for newly added Hanzi: 昵 / 驿 / 聆 / 馨
+            "nicheng" to setOf("conn_role_alias"),
+            "yizhan" to setOf("life_cat_parcel_delivery"),
+            "cxlt" to setOf("call_talk_mode"),
+            // PC-01 copied Cottage WebUI desktop schedule key & voice FGS key compatibility
+            "home.show_cottage_schedule_capsule" to setOf("app_home_cottage_schedule_capsule"),
+            "together.background_voice_fgs_enabled" to setOf("together_background_voice_fgs"),
         )
 
         val dynamicSampleGames = BuiltInGamesCatalog.all.map {
@@ -385,5 +414,198 @@ class SettingSearchRegistryGuardTest {
             "Golden Top-3 regression failures (${failures.size}/${goldenCases.size}):\n${failures.joinToString("\n")}",
             failures.isEmpty(),
         )
+    }
+
+    /**
+     * Gate E · Bidirectional Android DataStore full-coverage audit:
+     * Automatically scans every static `*PreferencesKey(...)` across `app/src/main/java` and asserts:
+     * `ALL_DATASTORE_KEYS == REGISTRY_COVERED_DATASTORE_KEYS.keys U INTERNAL_RUNTIME_DATASTORE_KEYS.keys`
+     * with zero overlap and zero missed user-facing settings (including `health_background_enabled`,
+     * `health_average_rate_enabled`, `health_workout_details_enabled`, `together.background_voice_fgs_enabled`,
+     * and `home.show_cottage_schedule_capsule`).
+     */
+    @Test
+    fun guard7_gateE_dataStoreBidirectionalFullCoverageAudit() {
+        val mainJavaDir = resolveAppMainJavaDir()
+        val discoveredKeys = scanStaticDataStorePreferenceKeys(mainJavaDir)
+        assertTrue(
+            "Expected at least 75 DataStore PreferencesKeys across app/src/main/java, found ${discoveredKeys.size}",
+            discoveredKeys.size >= 75,
+        )
+
+        val coveredKeys = SettingSearchRegistry.REGISTRY_COVERED_DATASTORE_KEYS.keys
+        val internalKeys = SettingSearchRegistry.INTERNAL_RUNTIME_DATASTORE_KEYS.keys
+
+        // 1. Disjointness: a key cannot be both user-facing and internal runtime state
+        val overlap = coveredKeys.intersect(internalKeys)
+        assertTrue(
+            "DataStore keys listed in BOTH REGISTRY_COVERED_DATASTORE_KEYS and INTERNAL_RUNTIME_DATASTORE_KEYS: $overlap",
+            overlap.isEmpty(),
+        )
+
+        // 2. Every internal runtime allowlist entry must carry an explicit human rationale comment
+        SettingSearchRegistry.INTERNAL_RUNTIME_DATASTORE_KEYS.forEach { (key, rationale) ->
+            assertTrue(
+                "Internal DataStore allowlist key '$key' must document an explicit rationale (>= 12 chars)",
+                rationale.trim().length >= 12,
+            )
+        }
+
+        // 3. Bidirectional exact set equality: zero missed keys & zero stale/dead audit entries
+        val auditedUnion = coveredKeys + internalKeys
+        val missingFromAudit = (discoveredKeys - auditedUnion).sorted()
+        val staleInAudit = (auditedUnion - discoveredKeys).sorted()
+        assertTrue(
+            "Gate E failed — unregistered DataStore preference keys found in app/src/main/java: $missingFromAudit.\n" +
+                "Register user-facing settings in SettingSearchRegistry.REGISTRY_COVERED_DATASTORE_KEYS (plus SettingAnchorKey & .settingAnchor), " +
+                "or document strictly internal runtime keys in INTERNAL_RUNTIME_DATASTORE_KEYS.",
+            missingFromAudit.isEmpty(),
+        )
+        assertTrue(
+            "Gate E failed — stale DataStore keys in audit maps no longer exist in app/src/main/java: $staleInAudit",
+            staleInAudit.isEmpty(),
+        )
+
+        // 4. Explicit regression checks on previously missed & Wave 1/2 user-facing settings
+        val requiredUserFacingKeys = listOf(
+            "health_background_enabled" to "life_health_background",
+            "health_average_rate_enabled" to "life_health_average_rate",
+            "health_workout_details_enabled" to "life_health_workout_details",
+            "together.background_voice_fgs_enabled" to "together_background_voice_fgs",
+            "home.show_cottage_schedule_capsule" to "app_home_cottage_schedule_capsule",
+        )
+        val entryIds = SettingSearchRegistry.entries.map { it.id }.toSet()
+        requiredUserFacingKeys.forEach { (prefKey, expectedEntryId) ->
+            assertEquals(
+                "User-facing DataStore key '$prefKey' must map to '$expectedEntryId'",
+                expectedEntryId,
+                SettingSearchRegistry.REGISTRY_COVERED_DATASTORE_KEYS[prefKey],
+            )
+            assertTrue("Missing SSOT search entry '$expectedEntryId'", expectedEntryId in entryIds)
+        }
+    }
+
+    /**
+     * Gate C · UI anchor zero-dead-link guard:
+     * Verifies every [SettingAnchorKey] with a non-null [SettingsHubCategory] is actually bound
+     * in Compose UI under `com.companion.space.feature` (zero dead search anchors).
+     */
+    @Test
+    fun guard8_gateC_allSettingsHubAnchorsAreBoundInComposeUi() {
+        val featureDir = File(resolveAppMainJavaDir(), "com/companion/space/feature")
+        assertTrue("Expected feature directory at ${featureDir.absolutePath}", featureDir.isDirectory)
+
+        val anchorRefRegex = Regex("""SettingAnchorKey\.([A-Z0-9_]+)""")
+        val boundAnchorNames = linkedSetOf<String>()
+        featureDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { file ->
+                val text = file.readText(Charsets.UTF_8)
+                anchorRefRegex.findAll(text).forEach { match ->
+                    boundAnchorNames += match.groupValues[1]
+                }
+            }
+
+        val hubAnchors = SettingAnchorKey.entries.filter { it.category != null }
+        val unboundHubAnchors = hubAnchors.map { it.name }.filterNot { it in boundAnchorNames }.sorted()
+        assertTrue(
+            "Gate C failed — SettingAnchorKey entries with a SettingsHubCategory are NOT bound in feature UI: $unboundHubAnchors",
+            unboundHubAnchors.isEmpty(),
+        )
+
+        val aboutOnlyAnchors = SettingAnchorKey.entries.filter { it.category == null }.map { it.name }.toSet()
+        assertEquals(
+            "Only About-page route anchors should have category == null",
+            setOf("PRIV_CHECK_UPDATE", "PRIV_OPEN_SOURCE_REPO", "PRIV_LICENSES_PRIVACY"),
+            aboutOnlyAnchors,
+        )
+    }
+
+    @Test
+    fun redteamFixes_p3SearchNoRawKeyMatchReasonMultiHopParentAndPinyinAndPc01() {
+        // P3-1 & PC-01: Pasting internal keys hits Top-1 without leaking raw key string into matchReason
+        val schedHits = SettingSearchRegistry.searchStatic("home.show_cottage_schedule_capsule", effectiveMapEnabled = false, limit = 3)
+        assertTrue(schedHits.isNotEmpty())
+        assertEquals("app_home_cottage_schedule_capsule", schedHits.first().document.id)
+        assertFalse(
+            "matchReason must never leak raw internal DataStore key",
+            schedHits.first().matchReason.orEmpty().contains("home.show_cottage_schedule_capsule"),
+        )
+
+        val fgsHits = SettingSearchRegistry.searchStatic("together.background_voice_fgs_enabled", effectiveMapEnabled = false, limit = 3)
+        assertTrue(fgsHits.isNotEmpty())
+        assertEquals("together_background_voice_fgs", fgsHits.first().document.id)
+        assertFalse(
+            "matchReason must never leak together.background_voice_fgs_enabled",
+            fgsHits.first().matchReason.orEmpty().contains("together.background_voice_fgs_enabled"),
+        )
+
+        // Searching "fgs" / "together" / "background" must never leak the raw key in any hit's matchReason
+        for (q in listOf("fgs", "together", "background")) {
+            val hits = SettingSearchRegistry.searchStatic(q, effectiveMapEnabled = true, limit = 10)
+            hits.forEach { hit ->
+                assertFalse(
+                    "Query '$q' leaked internal key in matchReason: ${hit.matchReason}",
+                    hit.matchReason.orEmpty().contains("together.background_voice_fgs_enabled"),
+                )
+            }
+        }
+
+        // P3-2: LIFE_HEALTH_WORKOUT_DETAILS parent points to LIFE_HEALTH_EXERCISE with 2-hop chain up to LIFE_HEALTH_MASTER
+        assertEquals(
+            SettingAnchorKey.LIFE_HEALTH_EXERCISE,
+            SettingAnchorKey.LIFE_HEALTH_WORKOUT_DETAILS.parentMasterAnchor,
+        )
+        assertEquals(
+            listOf(SettingAnchorKey.LIFE_HEALTH_EXERCISE, SettingAnchorKey.LIFE_HEALTH_MASTER),
+            com.companion.space.core.search.SettingsFocusCoordinator.resolveParentAnchorChain(
+                SettingAnchorKey.LIFE_HEALTH_WORKOUT_DETAILS,
+            ),
+        )
+
+        // P3-3: All 4 newly added Hanzi have valid pinyin readings
+        assertTrue("ni" in CompanionPinyinTable.readingsOf('昵'))
+        assertTrue("yi" in CompanionPinyinTable.readingsOf('驿'))
+        assertTrue("ling" in CompanionPinyinTable.readingsOf('聆'))
+        assertTrue("xin" in CompanionPinyinTable.readingsOf('馨'))
+    }
+
+    private fun scanStaticDataStorePreferenceKeys(mainJavaDir: File): Set<String> {
+        val literalKeyRegex = Regex(
+            """(?:boolean|int|long|float|double|string|stringSet)PreferencesKey\(\s*"([^"$]+)"\s*\)""",
+        )
+        val constantRefRegex = Regex(
+            """(?:boolean|int|long|float|double|string|stringSet)PreferencesKey\(\s*([A-Za-z0-9_]+\.[A-Za-z0-9_]+)\s*\)""",
+        )
+        val knownConstantKeys = mapOf(
+            "MapFeatureMode.PREF_KEY" to MapFeatureMode.PREF_KEY,
+            "GameFeatureMode.PREF_KEY" to GameFeatureMode.PREF_KEY,
+        )
+
+        val discovered = linkedSetOf<String>()
+        mainJavaDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { file ->
+                val text = file.readText(Charsets.UTF_8)
+                literalKeyRegex.findAll(text).forEach { match ->
+                    discovered += match.groupValues[1]
+                }
+                constantRefRegex.findAll(text).forEach { match ->
+                    val ref = match.groupValues[1]
+                    val resolved = knownConstantKeys[ref]
+                        ?: error("Unrecognized constant PreferencesKey reference '$ref' in ${file.name}; add to Gate E resolver")
+                    discovered += resolved
+                }
+            }
+        return discovered
+    }
+
+    private fun resolveAppMainJavaDir(): File {
+        val cwd = File(System.getProperty("user.dir") ?: ".")
+        val direct = File(cwd, "src/main/java")
+        if (direct.isDirectory) return direct
+        val nested = File(cwd, "app/src/main/java")
+        if (nested.isDirectory) return nested
+        throw IllegalStateException("Unable to locate app/src/main/java from ${cwd.absolutePath}")
     }
 }

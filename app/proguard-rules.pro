@@ -1,5 +1,5 @@
 # ProGuard / R8 rules for Companion Space (com.companion.space)
-# Surgically tuned for release & releaseLite (<= 5.0 MB) builds:
+# Surgically tuned for release & releaseLite (<= 5.8 MiB single-APK) builds:
 # protects all reflection/serialization/DI/bridge entry points without blocking R8 shrinking.
 
 -keepattributes *Annotation*, InnerClasses, Signature, SourceFile, LineNumberTable

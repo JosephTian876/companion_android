@@ -79,6 +79,7 @@ internal fun SettingsAppearanceSectionCard(
     onPinCompanionAvatar: (displayName: String, preferredAvatarUrl: String) -> Unit,
     onClearIconFeedback: () -> Unit,
     onSetAtmosphereParticlesEnabled: (Boolean) -> Unit,
+    onSetShowCottageScheduleCapsule: (Boolean) -> Unit,
     onSetHapticIntensity: (HapticIntensity) -> Unit,
     onSetLiveUpdatesEnabled: (Boolean) -> Unit,
     resetAvatarAction: @Composable () -> Unit,
@@ -511,6 +512,16 @@ internal fun SettingsAppearanceSectionCard(
             checked = state.settings.atmosphereParticlesEnabled,
             onCheckedChange = onSetAtmosphereParticlesEnabled,
             modifier = Modifier.settingAnchor(SettingAnchorKey.APP_ATMOSPHERE_PARTICLES, focusCoordinator),
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        SimpleToggleRow(
+            title = "首页与小组件显示小屋日程",
+            subtitle = "在首页卡片与桌面大号小组件展示陪伴小屋今日进行中日程胶囊",
+            checked = state.settings.showCottageScheduleCapsule,
+            onCheckedChange = onSetShowCottageScheduleCapsule,
+            modifier = Modifier.settingAnchor(SettingAnchorKey.APP_HOME_COTTAGE_SCHEDULE_CAPSULE, focusCoordinator),
         )
 
         HorizontalDivider(

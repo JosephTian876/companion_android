@@ -94,6 +94,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.companion.space.core.location.LocationLiveTelemetry
+import com.companion.space.core.model.AccentPalettePreset
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.ConnectionState
 import com.companion.space.core.model.DiaryEntry
@@ -125,6 +126,8 @@ import com.companion.space.ui.theme.BotanicalAtmosphereCanvas
 import com.companion.space.ui.theme.BotanicalMotion
 import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
+import com.companion.space.ui.theme.CottageScheduleCapsuleResolver
+import com.companion.space.ui.theme.CottageScheduleCapsuleState
 import com.companion.space.ui.theme.rememberBreathingPulseScale
 import java.io.File
 import java.text.SimpleDateFormat
@@ -281,6 +284,8 @@ fun HomeScreen(
                         presence = state.presence.copy(avatarUrl = effectiveAvatarUrl),
                         connectionState = state.authState.connectionState,
                         particlesEnabled = state.settings.atmosphereParticlesEnabled,
+                        showCottageScheduleCapsule = state.settings.showCottageScheduleCapsule,
+                        accentPalette = state.settings.accentPalette,
                         effectiveMapEnabled = effectiveMapEnabled,
                         nearestAnniversary = state.nearestAnniversary,
                         nowPlaying = state.nowPlaying,
@@ -585,6 +590,8 @@ private fun LivingCharacterHeroCard(
     presence: CompanionPresence,
     connectionState: ConnectionState,
     particlesEnabled: Boolean,
+    showCottageScheduleCapsule: Boolean,
+    accentPalette: AccentPalettePreset,
     effectiveMapEnabled: Boolean,
     nearestAnniversary: AnniversaryCountdown?,
     nowPlaying: NowPlayingInfo?,
@@ -797,28 +804,53 @@ private fun LivingCharacterHeroCard(
                         )
                     }
                 } else {
-                    val roomAndActivity = listOf(presence.room, presence.activity)
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() }
-                        .joinToString(" · ")
-                    if (roomAndActivity.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.warmLamp),
-                            )
-                            Text(
-                                text = roomAndActivity,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = colors.textPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    val currentDay by com.companion.space.ui.LocalDay.today.collectAsStateWithLifecycle()
+                    val scheduleCapsule = remember(
+                        presence,
+                        showCottageScheduleCapsule,
+                        accentPalette,
+                        colors.isDark,
+                        isOnline,
+                        currentDay,
+                    ) {
+                        CottageScheduleCapsuleResolver.resolveFromPresence(
+                            presence = presence,
+                            enabled = showCottageScheduleCapsule,
+                            accentPalette = accentPalette,
+                            isDark = colors.isDark,
+                            isOnline = isOnline,
+                        )
+                    }
+                    if (scheduleCapsule != null) {
+                        CottageScheduleCapsuleBar(
+                            capsule = scheduleCapsule,
+                            preferDark = colors.isDark,
+                            isOnline = isOnline,
+                        )
+                    } else {
+                        val roomAndActivity = listOf(presence.room, presence.activity)
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · ")
+                        if (roomAndActivity.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.warmLamp),
+                                )
+                                Text(
+                                    text = roomAndActivity,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
 
@@ -864,6 +896,85 @@ private fun LivingCharacterHeroCard(
                         isPaired = isPaired,
                         isOnline = isOnline,
                         onClick = onDistanceClick,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CottageScheduleCapsuleBar(
+    capsule: CottageScheduleCapsuleState,
+    preferDark: Boolean,
+    isOnline: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = remember(capsule.canonicalThemeId, preferDark) {
+        CottageScheduleCapsuleResolver.tokensForCanonicalTheme(
+            themeId = capsule.canonicalThemeId,
+            preferDark = preferDark,
+        )
+    }
+    val metaLine = remember(capsule) { capsule.formattedMetadataLine() }
+    val shape = MaterialTheme.shapes.medium
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = tokens.container,
+        border = BorderStroke(1.dp, tokens.border),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = tokens.badgeBg,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (isOnline) tokens.badgeInk else tokens.badgeInk.copy(alpha = 0.65f)),
+                    )
+                    Text(
+                        text = capsule.badgeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.badgeInk,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = capsule.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.primaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (metaLine.isNotBlank()) {
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.secondaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

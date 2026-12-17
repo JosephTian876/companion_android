@@ -318,6 +318,7 @@ class GlobalSearchViewModel private constructor(
     fun isInlineToggleChecked(binding: InlineToggleBinding, settings: PrivacySettings): Boolean = when (binding) {
         InlineToggleBinding.DYNAMIC_AVATAR_THEME -> settings.dynamicAvatarThemeEnabled
         InlineToggleBinding.ATMOSPHERE_PARTICLES -> settings.atmosphereParticlesEnabled
+        InlineToggleBinding.HOME_COTTAGE_SCHEDULE_CAPSULE -> settings.showCottageScheduleCapsule
         InlineToggleBinding.LIVE_UPDATES -> settings.liveUpdatesEnabled
         InlineToggleBinding.GENTLE_ROUTINE -> settings.gentleRoutineEnabled
         InlineToggleBinding.ACTIVITY_PRIVACY -> settings.activityPrivacyMode
@@ -363,6 +364,20 @@ class GlobalSearchViewModel private constructor(
                 InlineToggleBinding.ATMOSPHERE_PARTICLES -> {
                     privacySettingsRepository.update { it.copy(atmosphereParticlesEnabled = enabled) }
                     showInlineFeedback(if (enabled) "已开启天气与窗灯氛围粒子" else "已关闭氛围粒子，更轻盈省电")
+                }
+
+                InlineToggleBinding.HOME_COTTAGE_SCHEDULE_CAPSULE -> {
+                    privacySettingsRepository.update { it.copy(showCottageScheduleCapsule = enabled) }
+                    appContext?.let { ctx ->
+                        runCatching { WidgetStateStore.updateShowCottageScheduleCapsule(ctx, enabled) }
+                    }
+                    showInlineFeedback(
+                        if (enabled) {
+                            "已在首页与桌面小组件显示陪伴小屋进行中日程"
+                        } else {
+                            "已隐藏首页与桌面小组件的小屋日程胶囊"
+                        },
+                    )
                 }
 
                 InlineToggleBinding.LIVE_UPDATES -> {

@@ -244,6 +244,18 @@ data class MapServiceStatus(
 )
 
 @Serializable
+data class CottageScheduleItem(
+    val title: String = "",
+    @SerialName("time_range") val timeRange: String = "",
+    @SerialName("start_time") val startTime: String = "",
+    @SerialName("end_time") val endTime: String = "",
+    val room: String = "",
+    val status: String = "ongoing",
+    @SerialName("completed_count") val completedCount: Int? = null,
+    @SerialName("total_count") val totalCount: Int? = null,
+)
+
+@Serializable
 data class CompanionPresence(
     @SerialName("role_name") val roleName: String = "伙伴",
     @SerialName("avatar_url") val avatarUrl: String = "",
@@ -268,6 +280,12 @@ data class CompanionPresence(
     @SerialName("room_available") val roomAvailable: Boolean = false,
     @SerialName("stay_mode") val stayMode: String = "",
     @SerialName("user_home_city") val userHomeCity: String = "",
+    @SerialName("current_schedule") val currentSchedule: CottageScheduleItem? = null,
+    @SerialName("schedule_title") val scheduleTitle: String = "",
+    @SerialName("schedule_time_range") val scheduleTimeRange: String = "",
+    @SerialName("schedule_completed_count") val scheduleCompletedCount: Int? = null,
+    @SerialName("schedule_total_count") val scheduleTotalCount: Int? = null,
+    @SerialName("cottage_theme") val cottageTheme: String = "",
     @SerialName("updated_at") val updatedAt: Double = 0.0,
     val source: String = "fallback",
 ) {

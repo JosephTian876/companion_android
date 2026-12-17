@@ -30,6 +30,7 @@ import com.companion.space.core.model.ThemeMode
 import com.companion.space.tile.MomentSnapTileService
 import com.companion.space.ui.theme.AtmosphereWeatherKind
 import com.companion.space.ui.theme.BotanicalPalette
+import com.companion.space.ui.theme.CottageScheduleCapsuleResolver
 import com.companion.space.ui.theme.classifyAtmosphereWeatherCode
 import com.companion.space.ui.theme.classifyAtmosphereWeatherCondition
 import kotlin.math.roundToInt
@@ -85,6 +86,16 @@ data class BotanicalGlancePalette(
     val primaryInk: ColorProvider,
     val secondaryInk: ColorProvider,
     val accentInk: ColorProvider,
+)
+
+data class WidgetScheduleCapsulePalette(
+    val canonicalDayTheme: String,
+    val canonicalNightTheme: String,
+    val containerBg: ColorProvider,
+    val badgeBg: ColorProvider,
+    val badgeInk: ColorProvider,
+    val primaryInk: ColorProvider,
+    val secondaryInk: ColorProvider,
 )
 
 data class WidgetQuickActionSpec(
@@ -245,6 +256,39 @@ object BotanicalGlanceThemeResolver {
             primaryInk = ink(baseLight.textPrimary, baseDark.textPrimary),
             secondaryInk = ink(baseLight.textSecondary, baseDark.textSecondary),
             accentInk = ink(lightAccent, darkAccent),
+        )
+    }
+
+    /**
+     * Resolves 6-canonical-theme aligned capsule tokens (`courtyard` / `dawn` / `dusk` /
+     * `night` / `walnut` / `contrast`) for the 4x4 widget's Cottage ongoing schedule capsule.
+     */
+    fun resolveScheduleCapsulePalette(
+        snapshot: WidgetDisplaySnapshot,
+        resolvedThemeMode: ThemeMode = parseThemeMode(snapshot.themeModeName),
+    ): WidgetScheduleCapsulePalette {
+        val preset = parsePreset(snapshot.accentPaletteName)
+        val hint = snapshot.cottageCanonicalTheme.trim().takeIf { it.isNotBlank() }
+        val dayThemeId = CottageScheduleCapsuleResolver.resolveCanonicalThemeId(
+            cottageThemeHint = hint?.takeUnless { it == "night" || it == "walnut" },
+            accentPalette = preset,
+            isDark = false,
+        )
+        val nightThemeId = CottageScheduleCapsuleResolver.resolveCanonicalThemeId(
+            cottageThemeHint = hint?.takeIf { it == "night" || it == "walnut" || it == "contrast" },
+            accentPalette = preset,
+            isDark = true,
+        )
+        val dayTokens = CottageScheduleCapsuleResolver.tokensForCanonicalTheme(dayThemeId, preferDark = false)
+        val nightTokens = CottageScheduleCapsuleResolver.tokensForCanonicalTheme(nightThemeId, preferDark = true)
+        return WidgetScheduleCapsulePalette(
+            canonicalDayTheme = dayThemeId,
+            canonicalNightTheme = nightThemeId,
+            containerBg = GlanceColorPair(dayTokens.container, nightTokens.container).toColorProvider(resolvedThemeMode),
+            badgeBg = GlanceColorPair(dayTokens.badgeBg, nightTokens.badgeBg).toColorProvider(resolvedThemeMode),
+            badgeInk = GlanceColorPair(dayTokens.badgeInk, nightTokens.badgeInk).toColorProvider(resolvedThemeMode),
+            primaryInk = GlanceColorPair(dayTokens.primaryInk, nightTokens.primaryInk).toColorProvider(resolvedThemeMode),
+            secondaryInk = GlanceColorPair(dayTokens.secondaryInk, nightTokens.secondaryInk).toColorProvider(resolvedThemeMode),
         )
     }
 

@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,18 +85,23 @@ import com.companion.space.core.icon.AppIconPreset
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.network.AboutMetadata
+import com.companion.space.core.network.ApkSha256VerificationResult
 import com.companion.space.core.network.AppUpdateCheckResult
 import com.companion.space.core.network.AppUpdateChecker
 import com.companion.space.core.search.AboutFocusTarget
+import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.InputStream
 import javax.inject.Inject
 
 object AboutCopy {
@@ -121,9 +131,18 @@ sealed interface UpdateCheckUiState {
     data class Ready(val result: AppUpdateCheckResult) : UpdateCheckUiState
 }
 
+sealed interface ApkVerificationUiState {
+    data object Idle : ApkVerificationUiState
+    data object Verifying : ApkVerificationUiState
+    data class Verified(val result: ApkSha256VerificationResult) : ApkVerificationUiState
+    data class Failed(val message: String) : ApkVerificationUiState
+}
+
 data class AboutUiState(
     val activeIconPreset: AppIconPreset = AppIconPreset.DEFAULT,
     val updateState: UpdateCheckUiState = UpdateCheckUiState.Idle,
+    val customMirrorBaseUrl: String = "",
+    val apkVerificationState: ApkVerificationUiState = ApkVerificationUiState.Idle,
 )
 
 @HiltViewModel
@@ -131,6 +150,7 @@ class AboutViewModel @Inject constructor(
     private val appUpdateChecker: AppUpdateChecker,
     private val appIconManager: AppIconManager,
     private val hapticEngine: HapticFeedbackEngine,
+    private val privacySettingsRepository: PrivacySettingsRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -141,12 +161,62 @@ class AboutViewModel @Inject constructor(
     )
     val uiState: StateFlow<AboutUiState> = _uiState.asStateFlow()
 
+    private var hasLocalMirrorEdit = false
+    private var mirrorSaveJob: kotlinx.coroutines.Job? = null
+    private val persistScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
+
+    init {
+        viewModelScope.launch {
+            val savedMirror = runCatching {
+                privacySettingsRepository.currentSettings().customUpdateMirrorUrl.trim()
+            }.getOrDefault("")
+            if (!hasLocalMirrorEdit && savedMirror.isNotEmpty()) {
+                _uiState.update { it.copy(customMirrorBaseUrl = savedMirror) }
+            }
+        }
+    }
+
+    fun updateCustomMirrorBaseUrl(url: String) {
+        hasLocalMirrorEdit = true
+        _uiState.update { it.copy(customMirrorBaseUrl = url) }
+        mirrorSaveJob?.cancel()
+        val trimmed = url.trim()
+        mirrorSaveJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(300L)
+            persistMirrorUrl(trimmed)
+        }
+    }
+
+    private suspend fun persistMirrorUrl(trimmed: String) {
+        val toStore = if (trimmed.isEmpty()) {
+            ""
+        } else {
+            AppUpdateChecker.normalizeSafeMirrorPrefix(trimmed) ?: trimmed
+        }
+        runCatching {
+            privacySettingsRepository.update { it.copy(customUpdateMirrorUrl = toStore) }
+        }
+    }
+
     fun checkForUpdates(currentVersionName: String = BuildConfig.VERSION_NAME) {
         if (_uiState.value.updateState is UpdateCheckUiState.Checking) return
+        val mirrorUrl = _uiState.value.customMirrorBaseUrl.trim().takeIf { it.isNotBlank() }
+        mirrorSaveJob?.cancel()
         hapticEngine.perform(HapticEmotion.TAB_TICK)
-        _uiState.update { it.copy(updateState = UpdateCheckUiState.Checking) }
+        _uiState.update {
+            it.copy(
+                updateState = UpdateCheckUiState.Checking,
+                apkVerificationState = ApkVerificationUiState.Idle,
+            )
+        }
         viewModelScope.launch {
-            val result = appUpdateChecker.checkLatestRelease(currentVersionName)
+            persistMirrorUrl(mirrorUrl.orEmpty())
+            val result = appUpdateChecker.checkLatestRelease(
+                currentVersionName = currentVersionName,
+                customMirrorBaseUrl = mirrorUrl,
+            )
             when (result) {
                 is AppUpdateCheckResult.UpdateAvailable -> hapticEngine.perform(HapticEmotion.MOMENT_SENT)
                 is AppUpdateCheckResult.NetworkError -> hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
@@ -155,6 +225,47 @@ class AboutViewModel @Inject constructor(
                 -> hapticEngine.perform(HapticEmotion.TAB_TICK)
             }
             _uiState.update { it.copy(updateState = UpdateCheckUiState.Ready(result)) }
+        }
+    }
+
+    override fun onCleared() {
+        if (hasLocalMirrorEdit) {
+            val latest = _uiState.value.customMirrorBaseUrl.trim()
+            mirrorSaveJob?.cancel()
+            persistScope.launch {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    persistMirrorUrl(latest)
+                }
+            }
+        }
+        super.onCleared()
+    }
+
+    fun verifyDownloadedApk(
+        expectedSha256: String,
+        openStream: () -> InputStream?,
+    ) {
+        if (_uiState.value.apkVerificationState is ApkVerificationUiState.Verifying) return
+        _uiState.update { it.copy(apkVerificationState = ApkVerificationUiState.Verifying) }
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    openStream()?.use { input ->
+                        AppUpdateChecker.verifyApkSha256(input, expectedSha256)
+                    }
+                }.getOrNull()
+            }
+            if (outcome == null) {
+                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
+                _uiState.update {
+                    it.copy(apkVerificationState = ApkVerificationUiState.Failed("未能读取所选安装包，请重试"))
+                }
+            } else {
+                hapticEngine.perform(if (outcome.matched) HapticEmotion.MOMENT_SENT else HapticEmotion.GENTLE_ALERT)
+                _uiState.update {
+                    it.copy(apkVerificationState = ApkVerificationUiState.Verified(outcome))
+                }
+            }
         }
     }
 
@@ -180,6 +291,19 @@ fun AboutScreen(
     var pendingUrl by remember { mutableStateOf<String?>(null) }
     var copyFeedback by remember { mutableStateOf<String?>(null) }
     var isCopyFeedbackError by remember { mutableStateOf(false) }
+    var pendingVerifyExpectedSha256 by remember { mutableStateOf<String?>(null) }
+
+    val apkPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val expected = pendingVerifyExpectedSha256
+        pendingVerifyExpectedSha256 = null
+        if (uri != null && !expected.isNullOrBlank()) {
+            viewModel.verifyDownloadedApk(expectedSha256 = expected) {
+                context.contentResolver.openInputStream(uri)
+            }
+        }
+    }
 
     LaunchedEffect(focusTargetSignal) {
         val target = focusTargetSignal?.second ?: return@LaunchedEffect
@@ -336,8 +460,29 @@ fun AboutScreen(
             item(key = "about_update") {
                 UpdateCheckCard(
                     updateState = state.updateState,
+                    customMirrorBaseUrl = state.customMirrorBaseUrl,
+                    apkVerificationState = state.apkVerificationState,
+                    onMirrorUrlChange = viewModel::updateCustomMirrorBaseUrl,
                     onCheckUpdates = { viewModel.checkForUpdates(BuildConfig.VERSION_NAME) },
                     onOpenUrl = ::openExternalLink,
+                    onCopySha256 = { sha ->
+                        if (copyUrl(sha)) {
+                            viewModel.performCopyHaptic()
+                            isCopyFeedbackError = false
+                            copyFeedback = "已复制安装包 SHA-256 校验值"
+                        } else {
+                            isCopyFeedbackError = true
+                            copyFeedback = "复制失败，请稍后重试"
+                        }
+                    },
+                    onPickApkForSha256 = { expectedSha ->
+                        pendingVerifyExpectedSha256 = expectedSha
+                        runCatching {
+                            apkPickerLauncher.launch(
+                                arrayOf("application/vnd.android.package-archive", "*/*"),
+                            )
+                        }
+                    },
                 )
             }
 
@@ -752,13 +897,29 @@ fun AboutScreen(
 @Composable
 private fun UpdateCheckCard(
     updateState: UpdateCheckUiState,
+    customMirrorBaseUrl: String,
+    apkVerificationState: ApkVerificationUiState,
+    onMirrorUrlChange: (String) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onCopySha256: (String) -> Unit,
+    onPickApkForSha256: (String) -> Unit,
 ) {
     val colors = BotanicalTheme.colors
     val emeraldContainer = if (colors.isDark) Color(0xFF1B3A2E) else Color(0xFFEAF2EC)
     val emeraldContent = if (colors.isDark) Color(0xFF7FD19E) else Color(0xFF246A4C)
     val emeraldBorder = if (colors.isDark) Color(0xFF2D5947) else Color(0xFFB9D8C6)
+    var showMirrorEditor by remember { mutableStateOf(false) }
+
+    val sourceBadgeLabel = when (updateState) {
+        is UpdateCheckUiState.Ready -> when (val r = updateState.result) {
+            is AppUpdateCheckResult.UpdateAvailable -> r.sourceLabel
+            is AppUpdateCheckResult.UpToDate -> r.sourceLabel
+            is AppUpdateCheckResult.NoPublishedRelease -> r.sourceLabel
+            is AppUpdateCheckResult.NetworkError -> if (r.isRateLimited) "触发限流" else "GitHub Releases"
+        }
+        else -> "GitHub Releases"
+    }
 
     GlassCard {
         Row(
@@ -788,7 +949,7 @@ private fun UpdateCheckCard(
                 border = BorderStroke(1.dp, colors.hairlineRim),
             ) {
                 Text(
-                    text = "GitHub Releases",
+                    text = sourceBadgeLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textSecondary,
                     maxLines = 1,
@@ -803,7 +964,7 @@ private fun UpdateCheckCard(
         when (updateState) {
             is UpdateCheckUiState.Idle -> {
                 Text(
-                    text = "点击匿名查询 GitHub 官方最新版本，不附带任何账号信息或追踪标识。",
+                    text = "点击匿名查询 GitHub 官方最新版本，支持可选镜像加速源兜底与安装包 SHA-256 核对，不附带任何账号信息。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -829,7 +990,11 @@ private fun UpdateCheckCard(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "正在连接 GitHub 检查最新版本…",
+                            text = if (customMirrorBaseUrl.isNotBlank()) {
+                                "正在检查最新版本（含可选镜像兜底）…"
+                            } else {
+                                "正在连接 GitHub 检查最新版本…"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
@@ -875,6 +1040,135 @@ private fun UpdateCheckCard(
                                     color = colors.textSecondary,
                                 )
 
+                                // SHA-256 checksum card & local APK integrity check
+                                if (!result.expectedSha256.isNullOrBlank() || !result.checksumsAssetUrl.isNullOrBlank()) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = colors.frostedCard,
+                                        border = BorderStroke(1.dp, colors.hairlineRim),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.VerifiedUser,
+                                                        contentDescription = null,
+                                                        tint = colors.accentPrimary,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Text(
+                                                        text = "安装包 SHA-256 核对",
+                                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = colors.textPrimary,
+                                                    )
+                                                }
+                                                result.expectedSha256?.let { sha ->
+                                                    TextButton(
+                                                        onClick = { onCopySha256(sha) },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.ContentCopy,
+                                                            contentDescription = null,
+                                                            tint = colors.accentPrimary,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            text = "复制",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = colors.accentPrimary,
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            if (!result.expectedSha256.isNullOrBlank()) {
+                                                Text(
+                                                    text = AppUpdateChecker.formatShortSha256(result.expectedSha256),
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+
+                                                when (apkVerificationState) {
+                                                    is ApkVerificationUiState.Verifying -> {
+                                                        Text(
+                                                            text = "正在计算已下载安装包摘要…",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.textSecondary,
+                                                        )
+                                                    }
+                                                    is ApkVerificationUiState.Verified -> {
+                                                        val matched = apkVerificationState.result.matched
+                                                        Text(
+                                                            text = if (matched) {
+                                                                "校验通过：本地安装包 SHA-256 与官方发布完全一致"
+                                                            } else {
+                                                                "校验不一致：实际 ${AppUpdateChecker.formatShortSha256(apkVerificationState.result.actualSha256)}，请勿安装并重新下载"
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                            color = if (matched) emeraldContent else colors.coralAlert,
+                                                        )
+                                                    }
+                                                    is ApkVerificationUiState.Failed -> {
+                                                        Text(
+                                                            text = apkVerificationState.message,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.coralAlert,
+                                                        )
+                                                    }
+                                                    is ApkVerificationUiState.Idle -> Unit
+                                                }
+
+                                                OutlinedButton(
+                                                    onClick = { onPickApkForSha256(result.expectedSha256) },
+                                                    enabled = apkVerificationState !is ApkVerificationUiState.Verifying,
+                                                    shape = MaterialTheme.shapes.small,
+                                                    border = BorderStroke(1.dp, colors.hairlineRim),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(38.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "选择已下载 APK 核对完整性",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            } else if (!result.checksumsAssetUrl.isNullOrBlank()) {
+                                                TextButton(
+                                                    onClick = { onOpenUrl(result.checksumsAssetUrl) },
+                                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "查看官方 SHA256SUMS.txt 校验清单",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.accentPrimary,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Button(
                                     onClick = { onOpenUrl(result.downloadUrl) },
                                     shape = MaterialTheme.shapes.small,
@@ -898,6 +1192,25 @@ private fun UpdateCheckCard(
                                         maxLines = 1,
                                         softWrap = false,
                                     )
+                                }
+
+                                if (!result.mirrorDownloadUrl.isNullOrBlank()) {
+                                    OutlinedButton(
+                                        onClick = { onOpenUrl(result.mirrorDownloadUrl) },
+                                        shape = MaterialTheme.shapes.small,
+                                        border = BorderStroke(1.dp, colors.accentBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp),
+                                    ) {
+                                        Text(
+                                            text = "通过镜像加速源下载安装包",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.accentPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
 
                                 if (result.hasDirectApkAsset && result.downloadUrl != result.releasePageUrl) {
@@ -1008,7 +1321,7 @@ private fun UpdateCheckCard(
                                             .size(19.dp),
                                     )
                                     Text(
-                                        text = AboutCopy.UPDATE_NETWORK_ERROR,
+                                        text = result.userMessage.ifBlank { AboutCopy.UPDATE_NETWORK_ERROR },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textPrimary,
                                     )
@@ -1044,7 +1357,55 @@ private fun UpdateCheckCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+
+        TextButton(
+            onClick = { showMirrorEditor = !showMirrorEditor },
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+        ) {
+            Text(
+                text = if (showMirrorEditor) {
+                    "收起镜像 / 代理源设置"
+                } else if (customMirrorBaseUrl.isNotBlank()) {
+                    "已配置可选镜像加速源 · 点击调整"
+                } else {
+                    "直连受限？配置可选 HTTPS 镜像/代理源兜底"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.accentPrimary,
+            )
+        }
+
+        AnimatedVisibility(visible = showMirrorEditor) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedTextField(
+                    value = customMirrorBaseUrl,
+                    onValueChange = onMirrorUrlChange,
+                    label = { Text("可选 HTTPS 镜像/代理前缀") },
+                    placeholder = { Text("例如 https://your-mirror.example.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val invalidMirror = customMirrorBaseUrl.isNotBlank() &&
+                    AppUpdateChecker.normalizeSafeMirrorPrefix(customMirrorBaseUrl) == null
+                Text(
+                    text = if (invalidMirror) {
+                        "仅支持标准 https:// 地址且不含账号信息，当前输入将被忽略"
+                    } else {
+                        "仅在官方 GitHub 直连超时或限流时自动切换，下载前仍可核对官方 SHA-256。"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (invalidMirror) colors.coralAlert else colors.textTertiary,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         val isChecking = updateState is UpdateCheckUiState.Checking
         val hasPrimaryCtaInsideCard =

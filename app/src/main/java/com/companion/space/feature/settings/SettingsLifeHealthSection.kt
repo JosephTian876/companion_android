@@ -207,6 +207,7 @@ internal fun SettingsLifeHealthSectionCard(
                     subtitle = "单独读取常规心率，仅同步平均值",
                     checked = state.settings.healthAverageRateEnabled,
                     onCheckedChange = onSetAverageRate,
+                    modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_HEALTH_AVERAGE_RATE, focusCoordinator),
                 )
                 SimpleToggleRow(
                     title = "血压记录",
@@ -228,6 +229,7 @@ internal fun SettingsLifeHealthSectionCard(
                         subtitle = "包含最近 20 次运动的类型、开始时间和时长",
                         checked = state.settings.healthWorkoutDetailsEnabled,
                         onCheckedChange = onSetWorkoutDetails,
+                        modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_HEALTH_WORKOUT_DETAILS, focusCoordinator),
                     )
                 }
                 SimpleToggleRow(
@@ -235,6 +237,7 @@ internal fun SettingsLifeHealthSectionCard(
                     subtitle = "允许退出页面后读取上面勾选的项目，仍需系统授权",
                     checked = state.settings.healthBackgroundEnabled,
                     onCheckedChange = onSetHealthBackground,
+                    modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_HEALTH_BACKGROUND, focusCoordinator),
                 )
 
                 Spacer(modifier = Modifier.height(2.dp))
