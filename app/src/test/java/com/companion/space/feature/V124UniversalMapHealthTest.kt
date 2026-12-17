@@ -527,7 +527,7 @@ class V124UniversalMapHealthTest {
             encodedToken = "tok_123",
             isDarkTheme = true,
         )
-        assertEquals("http://192.168.1.20:6322/map/?embed=android&theme=dark", baseMapUrl)
+        assertEquals("http://192.168.1.20:6322/map/?embed=android&theme=night", baseMapUrl)
         assertFalse("Embedded map URL must NOT leak token in query string", baseMapUrl.contains("token="))
 
         // MapLibre mutates window.location.hash to #lat=...&lng=...&z=... -> MUST NOT reload!
@@ -541,12 +541,13 @@ class V124UniversalMapHealthTest {
             ),
         )
 
-        // Switching theme from dark -> light IS a genuine URL change -> MUST reload!
+        // Switching theme from dark (night) -> light (courtyard) IS a genuine URL change -> MUST reload!
         val lightMapUrl = SafeWebViewProxyHelper.buildEmbeddedMapUrl(
             baseUrl = "http://192.168.1.20:6322",
             encodedToken = "tok_123",
             isDarkTheme = false,
         )
+        assertEquals("http://192.168.1.20:6322/map/?embed=android&theme=courtyard", lightMapUrl)
         assertTrue(
             SafeWebViewProxyHelper.shouldReloadWebView(
                 lastLoadedUrl = baseMapUrl,

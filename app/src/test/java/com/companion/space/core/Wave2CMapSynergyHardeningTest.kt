@@ -318,7 +318,6 @@ class Wave2CMapSynergyHardeningTest {
                 override fun perform(emotion: HapticEmotion) = Unit
             },
             systemPermissionChecker = NoOpSystemPermissionChecker,
-            okHttpClient = OkHttpClient(),
             tileLoader = mockk<DualCityTileLoader>(relaxed = true),
         )
         val collectJob = backgroundScope.launch { vm.uiState.collect {} }

@@ -83,7 +83,7 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:supportsPictureInPicture="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize">
             <!-- QR / Deep-link pairing: companion://pair?url=...&code=... -->
             <intent-filter>

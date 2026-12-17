@@ -377,12 +377,65 @@ object RetainedMapWebViewHelper {
         return (nowMs - lastPrimedAtMs) >= COOKIE_REPRIME_INTERVAL_MS
     }
 
+    val CANONICAL_MAP_THEMES: Set<String> = setOf(
+        "dawn",
+        "courtyard",
+        "dusk",
+        "night",
+        "walnut",
+        "contrast",
+    )
+
+    private val DARK_CANONICAL_THEMES: Set<String> = setOf("night", "walnut")
+
+    /**
+     * Resolves an Android light/dark mode or explicit theme hint onto one of the 6 canonical
+     * Cottage/Map WebUI theme IDs (`dawn`, `courtyard`, `dusk`, `night`, `walnut`, `contrast`).
+     *
+     * Maps Android light mode cleanly to `courtyard` (botanical sage) instead of legacy `"light"`
+     * (which the map CSS mapped to warm brown `dawn`), and dark mode to `night`.
+     */
+    fun resolveCanonicalMapTheme(
+        isDark: Boolean,
+        requestedTheme: String? = null,
+    ): String {
+        val clean = requestedTheme?.trim()?.lowercase().orEmpty()
+        if (clean in CANONICAL_MAP_THEMES) return clean
+        return when (clean) {
+            "light", "courtyard_sage", "moss_courtyard", "grove" -> "courtyard"
+            "dark", "starlight_blueprint", "midnight_ink" -> "night"
+            "muji_paper", "warm_cream", "mist", "classical_copper" -> "dawn"
+            "dusk_amber", "amber_dusk", "coral" -> "dusk"
+            "walnut_study" -> "walnut"
+            "high_contrast", "hc" -> "contrast"
+            else -> if (isDark) "night" else "courtyard"
+        }
+    }
+
+    fun isDarkCanonicalTheme(themeId: String): Boolean =
+        themeId.trim().lowercase() in DARK_CANONICAL_THEMES
+
     /**
      * Zero-reload theme & OKLCH accent palette sync script for the live Map WebView:
-     * invokes `window.__MC_SET_THEME__(mode, palette)`, updates `data-theme` + `--mc-accent*`,
-     * and dispatches both `companion:theme-changed` and `companion:theme-change` CustomEvents
-     * without ever tearing down the MapLibre WebGL2 context!
+     * invokes `window.__MC_SET_THEME__(theme, palette)` with one of the 6 canonical theme IDs
+     * (`courtyard` / `night` / `dawn` / `dusk` / `walnut` / `contrast`), updates canonical
+     * `--mc-canvas` / `--mc-text-soft` / `--mc-text-faint` / `--mc-accent*` CSS variables,
+     * respects map-side `mcOverlayActive` (zero 500ms flash back to `dawn`), and dispatches
+     * both `companion:theme-changed` and `companion:theme-change` CustomEvents without tearing
+     * down the MapLibre WebGL2 context.
      */
+    val NATIVE_INLINE_THEME_TOKENS: List<String> = listOf(
+        "--mc-accent",
+        "--mc-accent-solid",
+        "--mc-accent-soft",
+        "--mc-accent-quiet",
+        "--mc-surface",
+        "--mc-canvas",
+        "--mc-text",
+        "--mc-text-soft",
+        "--mc-text-faint",
+    )
+
     fun buildSetThemeScript(
         isDark: Boolean,
         accentHex: String? = null,
@@ -392,15 +445,20 @@ object RetainedMapWebViewHelper {
         textPrimaryHex: String? = null,
         textSecondaryHex: String? = null,
         embedTheme: String? = null,
+        textFaintHex: String? = null,
     ): String {
-        val mode = if (isDark) "dark" else "light"
+        val canonicalTheme = resolveCanonicalMapTheme(
+            isDark = isDark,
+            requestedTheme = embedTheme,
+        )
+        val scheme = if (isDarkCanonicalTheme(canonicalTheme)) "dark" else "light"
         val safeAccent = accentHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeSoft = accentSoftHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeSurface = surfaceHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeBackground = backgroundHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeTextPrimary = textPrimaryHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeTextSecondary = textSecondaryHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
-        val safeEmbedTheme = embedTheme?.trim()?.lowercase()?.takeIf { SAFE_EVENT_TYPE_REGEX.matches(it) } ?: mode
+        val safeTextFaint = textFaintHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val paletteParts = buildList {
             safeAccent?.let { add("accent:'$it'") }
             safeSoft?.let { add("accentSoft:'$it'") }
@@ -408,23 +466,35 @@ object RetainedMapWebViewHelper {
             safeBackground?.let { add("background:'$it'") }
             safeTextPrimary?.let { add("textPrimary:'$it'") }
             safeTextSecondary?.let { add("textSecondary:'$it'") }
-            add("embedTheme:'$safeEmbedTheme'")
+            safeTextFaint?.let { add("textFaint:'$it'") }
+            add("theme:'$canonicalTheme'")
+            add("scheme:'$scheme'")
+            add("embedTheme:'$canonicalTheme'")
         }
         val paletteObj = "{${paletteParts.joinToString(",")}}"
         return "(function(m,p){try{" +
             "var r=document.documentElement;" +
-            "if(r){r.dataset.theme=m;r.dataset.embedTheme=p.embedTheme||m;" +
+            "var ov=Boolean(r&&r.dataset&&r.dataset.mcOverlayActive==='true');" +
+            "window.__MC_ANDROID_LOCKED_THEME__=m;" +
+            "if(ov){" +
+            "r.dataset.mcPreOverlayTheme=m;" +
+            "r.dataset.embedTheme=p.scheme;" +
+            "}else{" +
+            "if(r){['--mc-accent','--mc-accent-solid','--mc-accent-soft','--mc-accent-quiet','--mc-surface','--mc-canvas','--mc-text','--mc-text-soft','--mc-text-faint'].forEach(function(k){r.style.removeProperty(k);});}" +
+            "if(typeof window.__MC_SET_THEME__==='function'){window.__MC_SET_THEME__(m,p);}" +
+            "if(r){r.dataset.theme=m;r.dataset.embedTheme=p.scheme;" +
+            "if('mcPreOverlayTheme' in r.dataset){delete r.dataset.mcPreOverlayTheme;}" +
             "if(p.accent){r.style.setProperty('--mc-accent',p.accent);r.style.setProperty('--mc-accent-solid',p.accent);}" +
             "if(p.accentSoft){r.style.setProperty('--mc-accent-soft',p.accentSoft);r.style.setProperty('--mc-accent-quiet',p.accentSoft);}" +
             "if(p.surface)r.style.setProperty('--mc-surface',p.surface);" +
-            "if(p.background){r.style.setProperty('--mc-bg',p.background);r.style.setProperty('--mc-canvas',p.background);}" +
+            "if(p.background)r.style.setProperty('--mc-canvas',p.background);" +
             "if(p.textPrimary)r.style.setProperty('--mc-text',p.textPrimary);" +
-            "if(p.textSecondary)r.style.setProperty('--mc-text-muted',p.textSecondary);}" +
-            "if(typeof window.__MC_SET_THEME__==='function'){window.__MC_SET_THEME__(m,p);}" +
-            "var d={theme:m,dark:(m==='dark'),embedTheme:(p.embedTheme||m),palette:p};" +
+            "if(p.textSecondary)r.style.setProperty('--mc-text-soft',p.textSecondary);" +
+            "if(p.textFaint)r.style.setProperty('--mc-text-faint',p.textFaint);}}" +
+            "var d={theme:m,dark:(p.scheme==='dark'),scheme:p.scheme,embedTheme:m,palette:p};" +
             "window.dispatchEvent(new CustomEvent('companion:theme-changed',{detail:d}));" +
             "window.dispatchEvent(new CustomEvent('companion:theme-change',{detail:d}));" +
-            "}catch(e){}})('$mode',$paletteObj);"
+            "}catch(e){}})('$canonicalTheme',$paletteObj);"
     }
 
     /**
@@ -708,6 +778,7 @@ class RetainedMapWebViewHost(
         textPrimaryHex: String? = null,
         textSecondaryHex: String? = null,
         embedTheme: String? = null,
+        textFaintHex: String? = null,
     ) {
         val wv = webView ?: return
         val script = RetainedMapWebViewHelper.buildSetThemeScript(
@@ -719,6 +790,7 @@ class RetainedMapWebViewHost(
             textPrimaryHex = textPrimaryHex,
             textSecondaryHex = textSecondaryHex,
             embedTheme = embedTheme,
+            textFaintHex = textFaintHex,
         )
         runCatching { wv.evaluateJavascript(script, null) }
     }
