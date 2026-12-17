@@ -1,5 +1,9 @@
 package com.companion.space.feature.map
 
+import java.net.URI
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.acos
 import kotlin.math.asin
@@ -36,6 +40,17 @@ data class VisibleMapTile(
     val drawSizePx: Float,
 )
 
+enum class TileCacheStorage {
+    MEMORY_ONLY,
+    MEMORY_AND_DISK,
+}
+
+data class TileCachePolicy(
+    val attribution: String,
+    val storage: TileCacheStorage,
+    val ttlMs: Long,
+)
+
 /**
  * Pure JVM-testable Web Mercator tile-math & geodesic great-circle projection helpers
  * backing [DualCityTileMapCanvas].
@@ -46,6 +61,8 @@ object DualCityTileMapMath {
     const val MIN_ZOOM = 1
     const val MAX_ZOOM = 14
     const val MAX_MERCATOR_LAT = 85.05112878
+    const val ESRI_MEMORY_TTL_MS = 30L * 60L * 1000L
+    const val OSM_DISK_TTL_MS = 7L * 24L * 60L * 60L * 1000L
 
     fun clampLat(lat: Double): Double = lat.coerceIn(-MAX_MERCATOR_LAT, MAX_MERCATOR_LAT)
 
@@ -310,6 +327,89 @@ object DualCityTileMapMath {
                 add(osmUrl)
             }
         }
+    }
+
+    /**
+     * Identifies Esri ArcGIS tile sources (direct `server.arcgisonline.com` or gateway `/esri_satellite/`),
+     * which MUST remain strictly memory-only per Esri Master Agreement.
+     */
+    fun isEsriTileUrl(url: String): Boolean {
+        val normalized = url.trim().lowercase(Locale.US)
+        if (normalized.isEmpty()) return false
+        val uri = runCatching { URI(normalized) }.getOrNull()
+        val host = uri?.host.orEmpty()
+        val path = uri?.path.orEmpty()
+        return host == "server.arcgisonline.com" ||
+            host.endsWith(".arcgisonline.com") ||
+            host == "arcgisonline.com" ||
+            host.endsWith(".arcgis.com") ||
+            path.contains("/esri_satellite/") ||
+            normalized.contains("/esri_satellite/")
+    }
+
+    /**
+     * Resolves provider-compliant tile storage & TTL policy:
+     * - Esri (`server.arcgisonline.com` / `/esri_satellite/`): memory-only, TTL <= 30 min (0 disk writes).
+     * - OpenStreetMap / open tiles: memory + disk cache with TTL <= 7 days.
+     */
+    fun resolveTileCachePolicy(url: String): TileCachePolicy =
+        if (isEsriTileUrl(url)) {
+            TileCachePolicy(
+                attribution = "© Esri",
+                storage = TileCacheStorage.MEMORY_ONLY,
+                ttlMs = ESRI_MEMORY_TTL_MS,
+            )
+        } else {
+            TileCachePolicy(
+                attribution = "© OpenStreetMap contributors",
+                storage = TileCacheStorage.MEMORY_AND_DISK,
+                ttlMs = OSM_DISK_TTL_MS,
+            )
+        }
+
+    /**
+     * Computes effective TTL respecting server `Cache-Control` / `Expires` while never exceeding [policy.ttlMs].
+     * Returns `0L` when `Cache-Control: no-store` or `max-age=0` forbids caching.
+     */
+    fun resolveEffectiveTileTtlMs(
+        policy: TileCachePolicy,
+        cacheControlHeader: String?,
+        expiresHeader: String?,
+        nowMs: Long,
+    ): Long {
+        val maxPolicyTtl = policy.ttlMs.coerceAtLeast(0L)
+        if (maxPolicyTtl == 0L) return 0L
+
+        val directives = cacheControlHeader
+            ?.split(',')
+            ?.map { it.trim().lowercase(Locale.US) }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        if (directives.any { it == "no-store" }) return 0L
+
+        val maxAgeSec = directives
+            .firstOrNull { it.startsWith("max-age=") }
+            ?.substringAfter("max-age=")
+            ?.trim()
+            ?.trim('"')
+            ?.toLongOrNull()
+        if (maxAgeSec != null) {
+            if (maxAgeSec <= 0L) return 0L
+            val maxAgeMs = if (maxAgeSec > Long.MAX_VALUE / 1000L) Long.MAX_VALUE else maxAgeSec * 1000L
+            return min(maxPolicyTtl, maxAgeMs)
+        }
+
+        val expiresRaw = expiresHeader?.trim().orEmpty()
+        if (expiresRaw.isNotEmpty()) {
+            val expiresMs = runCatching {
+                ZonedDateTime.parse(expiresRaw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+            }.getOrNull()
+            if (expiresMs != null) {
+                val deltaMs = (expiresMs - nowMs).coerceAtLeast(0L)
+                return min(maxPolicyTtl, deltaMs)
+            }
+        }
+        return maxPolicyTtl
     }
 
     /**

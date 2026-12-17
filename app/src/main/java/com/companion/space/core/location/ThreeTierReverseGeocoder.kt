@@ -4,11 +4,14 @@ import android.content.Context
 import android.location.Address
 import android.location.Geocoder
 import android.os.Build
+import com.companion.space.BuildConfig
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.SavedPlace
+import com.companion.space.core.network.AboutMetadata
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -16,8 +19,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,6 +37,98 @@ import kotlin.math.cos
 import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+/**
+ * Process-wide Nominatim usage-policy rate limiter:
+ * - Enforces >=1100ms spacing between consecutive Nominatim reverse-geocode calls.
+ * - Applies exponential backoff on HTTP 429 / 403 (honoring numeric `Retry-After` if larger).
+ */
+internal class NominatimRateLimiter(
+    private val minIntervalMs: Long = ThreeTierReverseGeocoder.NOMINATIM_MIN_INTERVAL_MS,
+    private val initialBackoffMs: Long = ThreeTierReverseGeocoder.NOMINATIM_INITIAL_BACKOFF_MS,
+    private val maxBackoffMs: Long = ThreeTierReverseGeocoder.NOMINATIM_MAX_BACKOFF_MS,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val sleepFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+) {
+    private val gate = Mutex()
+    private var hasPreviousRequest: Boolean = false
+    private var nextAllowedAtMs: Long = 0L
+    private var hasActiveBackoff: Boolean = false
+    private var backoffUntilMs: Long = 0L
+    private var consecutiveBlockedCount: Int = 0
+
+    suspend fun acquirePermit(): Boolean {
+        val targetAtMs = gate.withLock {
+            val now = clockMs()
+            if (hasActiveBackoff) {
+                if (now < backoffUntilMs) return false
+                hasActiveBackoff = false
+            }
+            val reservedAtMs = if (hasPreviousRequest && now < nextAllowedAtMs) nextAllowedAtMs else now
+            hasPreviousRequest = true
+            nextAllowedAtMs = reservedAtMs + minIntervalMs
+            reservedAtMs
+        }
+
+        // Sleep strictly OUTSIDE `gate` so concurrent HTTP 429/403 backoff updates never block
+        // behind a sleeping coroutine and are observed immediately on wake.
+        var now = clockMs()
+        while (now < targetAtMs) {
+            val waitMs = targetAtMs - now
+            sleepFn(waitMs)
+            val updated = clockMs()
+            if (updated <= now) break
+            now = updated
+            val blockedByBackoff = gate.withLock { hasActiveBackoff && now < backoffUntilMs }
+            if (blockedByBackoff) return false
+        }
+
+        return gate.withLock {
+            val finalNow = clockMs()
+            if (hasActiveBackoff) {
+                if (finalNow < backoffUntilMs) return@withLock false
+                hasActiveBackoff = false
+            }
+            val minNext = finalNow + minIntervalMs
+            if (minNext > nextAllowedAtMs) {
+                nextAllowedAtMs = minNext
+            }
+            true
+        }
+    }
+
+    suspend fun recordSuccess() = gate.withLock {
+        consecutiveBlockedCount = 0
+        hasActiveBackoff = false
+    }
+
+    suspend fun recordRateLimitedOrForbidden(retryAfterSeconds: Long? = null): Long = gate.withLock {
+        consecutiveBlockedCount = (consecutiveBlockedCount + 1).coerceAtMost(8)
+        val shift = (consecutiveBlockedCount - 1).coerceIn(0, 6)
+        val exponentialMs = (initialBackoffMs shl shift).coerceAtMost(maxBackoffMs)
+        val headerMs = retryAfterSeconds
+            ?.takeIf { it > 0L }
+            ?.let { secs -> if (secs > Long.MAX_VALUE / 1000L) maxBackoffMs else (secs * 1000L).coerceAtMost(maxBackoffMs) }
+            ?: 0L
+        val appliedMs = maxOf(exponentialMs, headerMs)
+        val now = clockMs()
+        hasActiveBackoff = true
+        backoffUntilMs = now + appliedMs
+        if (!hasPreviousRequest || backoffUntilMs > nextAllowedAtMs) {
+            hasPreviousRequest = true
+            nextAllowedAtMs = backoffUntilMs
+        }
+        appliedMs
+    }
+
+    suspend fun resetForTest() = gate.withLock {
+        hasPreviousRequest = false
+        nextAllowedAtMs = 0L
+        hasActiveBackoff = false
+        backoffUntilMs = 0L
+        consecutiveBlockedCount = 0
+    }
+}
 
 data class ReverseGeocodeResult(
     val displayLabel: String,
@@ -80,7 +179,7 @@ class ThreeTierReverseGeocoder(
             fetchAndroidGeocoder(context, lat, lng)
         },
         tier3NominatimLookup = { lat, lng ->
-            fetchNominatimReverseGeocode(okHttpClient, json, lat, lng)
+            fetchNominatimReverseGeocode(okHttpClient, json, lat, lng, GLOBAL_NOMINATIM_RATE_LIMITER)
         },
         ioDispatcher = Dispatchers.IO,
     )
@@ -127,6 +226,17 @@ class ThreeTierReverseGeocoder(
 
     companion object {
         const val UNRESOLVED_FALLBACK_SUBTITLE = "离线或暂未解析地名，联网后自动补全"
+        internal const val NOMINATIM_BASE_URL = "https://nominatim.openstreetmap.org"
+        internal const val NOMINATIM_MIN_INTERVAL_MS = 1_100L
+        internal const val NOMINATIM_INITIAL_BACKOFF_MS = 5_000L
+        internal const val NOMINATIM_MAX_BACKOFF_MS = 300_000L
+        internal val GLOBAL_NOMINATIM_RATE_LIMITER = NominatimRateLimiter()
+
+        internal fun buildNominatimUserAgent(): String =
+            "CompanionSpace-Android/${BuildConfig.VERSION_NAME} (${AboutMetadata.GITHUB_REPO_URL})"
+
+        internal fun parseRetryAfterSeconds(headerValue: String?): Long? =
+            headerValue?.trim()?.toLongOrNull()?.takeIf { it > 0L }
 
         /**
          * ~100m grid bucket key (`0.001°` ~= 111m latitude).
@@ -315,15 +425,19 @@ class ThreeTierReverseGeocoder(
             )
         }
 
-        private fun fetchNominatimReverseGeocode(
+        internal suspend fun fetchNominatimReverseGeocode(
             okHttpClient: OkHttpClient,
             json: Json,
             lat: Double,
             lng: Double,
+            rateLimiter: NominatimRateLimiter = GLOBAL_NOMINATIM_RATE_LIMITER,
+            baseUrl: String = NOMINATIM_BASE_URL,
         ): ReverseGeocodeResult? {
+            if (!rateLimiter.acquirePermit()) return null
             val url = String.format(
                 Locale.US,
-                "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.6f&lon=%.6f&accept-language=zh-CN",
+                "%s/reverse?format=jsonv2&lat=%.6f&lon=%.6f&accept-language=zh-CN",
+                baseUrl.trimEnd('/'),
                 lat,
                 lng,
             )
@@ -333,18 +447,52 @@ class ThreeTierReverseGeocoder(
                 .build()
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "CompanionSpace-Android/1.2.1 (reverse-geocode)")
+                .header("User-Agent", buildNominatimUserAgent())
                 .header("Accept-Language", "zh-CN,zh;q=0.9")
                 .get()
                 .build()
-            return runCatching {
-                quickClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty()
-                    if (body.isBlank()) return@use null
-                    parseReverseGeocodeJson(json, body, tier = 3)
+            val outcome = executeNominatimRequest(quickClient, req) ?: return null
+            if (outcome.code == 429 || outcome.code == 403) {
+                rateLimiter.recordRateLimitedOrForbidden(parseRetryAfterSeconds(outcome.retryAfter))
+                return null
+            }
+            if (!outcome.isSuccessful || outcome.body.isBlank()) return null
+            rateLimiter.recordSuccess()
+            return parseReverseGeocodeJson(json, outcome.body, tier = 3)
+        }
+
+        private data class NominatimHttpOutcome(
+            val code: Int,
+            val isSuccessful: Boolean,
+            val retryAfter: String?,
+            val body: String,
+        )
+
+        private suspend fun executeNominatimRequest(
+            client: OkHttpClient,
+            request: Request,
+        ): NominatimHttpOutcome? = suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resume(null)
                 }
-            }.getOrNull()
+
+                override fun onResponse(call: Call, response: Response) {
+                    val outcome = runCatching {
+                        response.use { resp ->
+                            NominatimHttpOutcome(
+                                code = resp.code,
+                                isSuccessful = resp.isSuccessful,
+                                retryAfter = resp.header("Retry-After"),
+                                body = if (resp.isSuccessful) resp.body?.string().orEmpty() else "",
+                            )
+                        }
+                    }.getOrNull()
+                    if (continuation.isActive) continuation.resume(outcome)
+                }
+            })
         }
     }
 }

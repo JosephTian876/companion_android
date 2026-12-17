@@ -102,7 +102,8 @@ class V130RobolectricMigrationAndQueueTest {
     @Test
     fun migration3To4_preservesAllExistingV3TablesAndCreatesPendingTravelEventsQueue() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "test_migration_v3_to_v4_${System.currentTimeMillis()}.db"
+        // Keep filename compact so Robolectric temp paths stay below Windows MAX_PATH with `.debug` suffix.
+        val dbName = "m34.db"
         context.deleteDatabase(dbName)
         context.getDatabasePath(dbName).parentFile?.mkdirs()
 
