@@ -1,0 +1,165 @@
+name: Android Signed Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional version label for manual dispatch (defaults to git ref name)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  signed-release:
+    name: Signed Single-APK Release & Size Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check signing secrets availability
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release signing secrets are not configured; skipping signed release build gracefully."
+          fi
+
+      - name: Checkout repository
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        if: steps.signing.outputs.ready == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        if: steps.signing.outputs.ready == 'true'
+        run: chmod +x ./gradlew
+
+      - name: Decode release keystore to runner temp
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "RELEASE_STORE_FILE=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+
+      - name: Run unit tests before signed build
+        if: steps.signing.outputs.ready == 'true'
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=4 --stacktrace
+
+      - name: Assemble signed single-APK releaseLite
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleReleaseLite --no-daemon --max-workers=4 --stacktrace
+
+      - name: Enforce <= 5.0 MB APK size gate, stage artifacts & generate SHA256SUMS.txt
+        if: steps.signing.outputs.ready == 'true'
+        id: package
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG_LABEL="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          SAFE_LABEL="${TAG_LABEL#v}"
+          APK_SRC="app/build/outputs/apk/releaseLite/app-releaseLite.apk"
+          MAPPING_SRC="app/build/outputs/mapping/releaseLite/mapping.txt"
+
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Expected signed releaseLite APK at $APK_SRC"
+            exit 1
+          fi
+          if [ ! -f "$MAPPING_SRC" ]; then
+            echo "::error::Expected R8 mapping file at $MAPPING_SRC"
+            exit 1
+          fi
+
+          MAX_BYTES=5242880
+          ACTUAL_BYTES=$(stat -c%s "$APK_SRC")
+          ACTUAL_MB=$(awk "BEGIN { printf \"%.2f\", $ACTUAL_BYTES / 1048576 }")
+          echo "Signed releaseLite APK size: ${ACTUAL_BYTES} bytes (${ACTUAL_MB} MiB / limit 5.00 MiB)"
+          if [ "$ACTUAL_BYTES" -gt "$MAX_BYTES" ]; then
+            echo "::error::APK size gate failed: ${ACTUAL_BYTES} bytes exceeds 5.0 MiB (${MAX_BYTES} bytes)"
+            exit 1
+          fi
+
+          mkdir -p dist/release dist/mapping
+          APK_NAME="companion_android-${SAFE_LABEL}.apk"
+          cp "$APK_SRC" "dist/release/${APK_NAME}"
+          cp "$MAPPING_SRC" "dist/mapping/mapping-${SAFE_LABEL}-releaseLite.txt"
+
+          (
+            cd dist/release
+            sha256sum "${APK_NAME}" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+          echo "tag_label=${TAG_LABEL}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_bytes=${ACTUAL_BYTES}" >> "$GITHUB_OUTPUT"
+
+      - name: Archive R8 mapping.txt (workflow artifact)
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping-${{ steps.package.outputs.tag_label }}
+          path: dist/mapping/mapping-*.txt
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload signed APK & SHA256SUMS.txt
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apk-${{ steps.package.outputs.tag_label }}
+          path: |
+            dist/release/*.apk
+            dist/release/SHA256SUMS.txt
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag push
+        if: steps.signing.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/release/*.apk dist/release/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/release/*.apk dist/release/SHA256SUMS.txt \
+              --title "Companion Space ${TAG}" \
+              --generate-notes
+          fi
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.keystore"

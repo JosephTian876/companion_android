@@ -79,7 +79,7 @@ android {
 
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ""
+            applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
         release {

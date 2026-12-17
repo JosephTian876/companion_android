@@ -2,10 +2,11 @@
 # Surgically tuned for release & releaseLite (<= 5.0 MB) builds:
 # protects all reflection/serialization/DI/bridge entry points without blocking R8 shrinking.
 
--keepattributes *Annotation*, InnerClasses, SourceFile, LineNumberTable
+-keepattributes *Annotation*, InnerClasses, Signature, SourceFile, LineNumberTable
+-keeppackagenames com.companion.space.**
 
 # -------------------------------------------------------------------------
-# 1. kotlinx.serialization (exact @Serializable models & serializers only)
+# 1. kotlinx.serialization (annotation-driven keep across all app packages)
 # -------------------------------------------------------------------------
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
@@ -14,29 +15,24 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+# Protect every @Serializable model (including private/internal classes such as
+# DiaryDelivery's QueuedMoment & TripPlanJournal's LocalTripPlan), its Companion,
+# generated $$serializer, enum entry helpers, and custom KSerializer objects.
+-keep,includedescriptorclasses @kotlinx.serialization.Serializable class com.companion.space.** {
+    *** Companion;
+}
+-keepclassmembers @kotlinx.serialization.Serializable class com.companion.space.** {
+    *** Companion;
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
 -keep,includedescriptorclasses class com.companion.space.**$$serializer { *; }
--keepclasseswithmembers class com.companion.space.** {
+-keepclasseswithmembers,includedescriptorclasses class com.companion.space.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.companion.space.core.model.**$$serializer { *; }
--keepclassmembers class com.companion.space.core.model.** {
-    *** Companion;
-}
--keep,includedescriptorclasses class com.companion.space.core.security.VaultTokens { *; }
--keepclassmembers class com.companion.space.core.security.VaultTokens {
-    *** Companion;
-}
--keep,includedescriptorclasses class com.companion.space.core.network.PersonaInfo { *; }
--keepclassmembers class com.companion.space.core.network.PersonaInfo {
-    *** Companion;
-}
--keep,includedescriptorclasses class com.companion.space.widget.WidgetDisplaySnapshot { *; }
--keepclassmembers class com.companion.space.widget.WidgetDisplaySnapshot {
-    *** Companion;
-}
--keep,includedescriptorclasses class com.companion.space.core.backup.**$$serializer { *; }
--keepclassmembers class com.companion.space.core.backup.** {
-    *** Companion;
+-keep class com.companion.space.** implements kotlinx.serialization.KSerializer {
+    public static final ** INSTANCE;
+    public <init>(...);
 }
 
 # -------------------------------------------------------------------------
