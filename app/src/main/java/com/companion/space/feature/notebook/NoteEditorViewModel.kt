@@ -7,12 +7,14 @@ import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.NoteSyncStatus
+import com.companion.space.core.model.LocationShareMode
+import com.companion.space.core.model.MomentLocationPayload
+import com.companion.space.core.model.asSharePreview
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.LocalJournalRepository
 import com.companion.space.data.repository.LocationRepository
 import com.companion.space.data.repository.MomentRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
-import com.companion.space.feature.moment.MomentFallbackPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -32,12 +34,16 @@ data class NoteEditorUiState(
     val noteId: Long = 0L,
     val isLoaded: Boolean = false,
     val roleName: String = "伙伴",
+    val pairingId: String = "",
     val title: String = "",
     val content: String = "",
     val moodEmoji: String = "🌿",
     val tags: List<String> = emptyList(),
     val weatherLabel: String = "",
     val locationLabel: String = "",
+    val preview: MomentLocationPayload? = null,
+    val shareLocation: Boolean = false,
+    val locationGrantId: String = "",
     val imageUri: String = "",
     val audioUri: String = "",
     val isPinned: Boolean = false,
@@ -81,30 +87,50 @@ class NoteEditorViewModel @Inject constructor(
     private val saveMutex = Mutex()
     private var autoSaveJob: Job? = null
     private var loadedForId: Long? = null
+    private var savedNote: DiaryEntry? = null
+    private var editVersion = 0L
+    private var savedVersion = 0L
+    private var loadJob: Job? = null
 
     fun loadNote(rawNoteId: Long) {
         if (loadedForId == rawNoteId && _uiState.value.isLoaded) return
         loadedForId = rawNoteId
-        viewModelScope.launch {
+        loadJob?.cancel()
+        autoSaveJob?.cancel()
+        savedNote = null
+        editVersion = 0L
+        savedVersion = 0L
+        _uiState.value = NoteEditorUiState()
+        loadJob = viewModelScope.launch {
             val settings = runCatching { privacySettingsRepository.settings.first() }.getOrNull()
             val presence = companionRepository.presence.value
             val role = settings?.customRoleAlias?.trim().orEmpty()
                 .ifBlank { presence.roleName.trim() }
                 .ifBlank { "伙伴" }
 
+            val preview = locationRepository.latestSnapshot.value?.takeIf {
+                settings != null && settings.effectiveLocationShareMode != LocationShareMode.OFF &&
+                    !settings.isLocationStealthActive()
+            }?.asSharePreview()
+
             if (rawNoteId > 0L) {
-                val existing = localJournalRepository.getById(rawNoteId)
+                val existing = runCatching { localJournalRepository.getById(rawNoteId) }.getOrNull()
+                if (loadedForId != rawNoteId) return@launch
                 if (existing != null) {
+                    savedNote = existing
                     _uiState.value = NoteEditorUiState(
                         noteId = existing.id,
                         isLoaded = true,
                         roleName = role,
+                        pairingId = settings?.pairingId.orEmpty(),
                         title = existing.title,
                         content = existing.content,
                         moodEmoji = existing.moodEmoji.ifBlank { "🌿" },
                         tags = existing.tags,
                         weatherLabel = existing.weatherLabel,
                         locationLabel = existing.locationLabel,
+                        preview = preview,
+                        locationGrantId = settings?.locationGrantId.orEmpty(),
                         imageUri = existing.imageUri,
                         audioUri = existing.audioUri,
                         isPinned = existing.isPinned,
@@ -113,10 +139,12 @@ class NoteEditorViewModel @Inject constructor(
                         updatedAtMs = existing.effectiveUpdatedAtMs,
                         syncedAtMs = existing.syncedAtMs,
                         syncMomentId = existing.syncMomentId,
-                        saveStatusText = existing.syncStatus.label,
+                        saveStatusText = existing.deliveryLabel,
                     )
                     return@launch
                 }
+                _uiState.update { it.copy(feedbackMessage = "没有读到这篇手记，请返回后重试") }
+                return@launch
             }
 
             // New note: auto-attach current weather & city context cleanly (zero hardcoded cities!)
@@ -140,10 +168,13 @@ class NoteEditorViewModel @Inject constructor(
                 noteId = 0L,
                 isLoaded = true,
                 roleName = role,
+                pairingId = settings?.pairingId.orEmpty(),
                 createdAtMs = now,
                 updatedAtMs = now,
                 weatherLabel = weatherChip,
                 locationLabel = locationChip,
+                preview = preview,
+                locationGrantId = settings?.locationGrantId.orEmpty(),
                 isDraft = true,
                 saveStatusText = "自动保存已就绪",
             )
@@ -194,48 +225,41 @@ class NoteEditorViewModel @Inject constructor(
         scheduleDebouncedDraftSave()
     }
 
+    fun selectLocation(selected: Boolean) {
+        _uiState.update { it.copy(shareLocation = selected && it.preview != null) }
+    }
+
     fun clearLocationLabel() {
-        _uiState.update { it.copy(locationLabel = "") }
+        _uiState.update { it.copy(locationLabel = "", shareLocation = false, preview = null) }
         scheduleDebouncedDraftSave()
     }
 
     fun attachImage(localPath: String) {
         if (localPath.isBlank()) return
-        val oldPath = _uiState.value.imageUri
-        if (oldPath.isNotBlank() && oldPath != localPath) {
-            NotebookMediaStorage.deleteLocalFileSafely(oldPath)
-        }
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         _uiState.update { it.copy(imageUri = localPath, saveStatusText = "已添加图片") }
         scheduleDebouncedDraftSave()
     }
 
     fun removeImage() {
-        val oldPath = _uiState.value.imageUri
-        if (oldPath.isNotBlank()) NotebookMediaStorage.deleteLocalFileSafely(oldPath)
         _uiState.update { it.copy(imageUri = "") }
         scheduleDebouncedDraftSave()
     }
 
     fun attachAudio(localPath: String) {
         if (localPath.isBlank()) return
-        val oldPath = _uiState.value.audioUri
-        if (oldPath.isNotBlank() && oldPath != localPath) {
-            NotebookMediaStorage.deleteLocalFileSafely(oldPath)
-        }
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         _uiState.update { it.copy(audioUri = localPath, saveStatusText = "已添加语音备忘") }
         scheduleDebouncedDraftSave()
     }
 
     fun removeAudio() {
-        val oldPath = _uiState.value.audioUri
-        if (oldPath.isNotBlank()) NotebookMediaStorage.deleteLocalFileSafely(oldPath)
         _uiState.update { it.copy(audioUri = "") }
         scheduleDebouncedDraftSave()
     }
 
     private fun scheduleDebouncedDraftSave() {
+        editVersion++
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
             delay(AUTO_DRAFT_DEBOUNCE_MS)
@@ -257,7 +281,12 @@ class NoteEditorViewModel @Inject constructor(
 
     internal suspend fun persistNow(markAsFinal: Boolean): DiaryEntry? = saveMutex.withLock {
         val cur = _uiState.value
-        if (cur.isDeleted || !cur.hasMeaningfulContent) return@withLock null
+        if (!cur.isLoaded || cur.isDeleted || !cur.hasMeaningfulContent) return@withLock null
+        val previous = savedNote
+        val revision = editVersion
+        if (previous != null && revision == savedVersion && (!markAsFinal || !previous.isDraft)) {
+            return@withLock previous
+        }
         val now = System.currentTimeMillis()
         val resolvedTitle = cur.title.trim().ifBlank {
             cur.content.trim().lineSequence().firstOrNull()?.take(24)?.trim().orEmpty().ifBlank { "随手一记" }
@@ -267,9 +296,9 @@ class NoteEditorViewModel @Inject constructor(
             title = resolvedTitle,
             content = cur.content,
             moodEmoji = cur.moodEmoji.ifBlank { "🌿" },
-            authorRole = cur.roleName,
+            authorRole = previous?.authorRole ?: cur.roleName,
             createdAtMs = cur.createdAtMs.takeIf { it > 0L } ?: now,
-            updatedAtMs = now,
+            updatedAtMs = previous?.updatedAtMs ?: now,
             tagsCsv = cur.tags.joinToString(","),
             weatherLabel = cur.weatherLabel,
             locationLabel = cur.locationLabel,
@@ -279,14 +308,30 @@ class NoteEditorViewModel @Inject constructor(
             isDraft = if (markAsFinal) false else cur.isDraft && cur.syncedAtMs == 0L,
             syncedAtMs = cur.syncedAtMs,
             syncMomentId = cur.syncMomentId,
+            stableId = previous?.stableId ?: java.util.UUID.randomUUID().toString(),
+            delivery = previous?.delivery.orEmpty(),
         )
-        val savedId = localJournalRepository.upsert(entry)
+        if (entry == previous) return@withLock previous
+        val changed = entry.copy(
+            updatedAtMs = now,
+            syncedAtMs = 0L,
+            syncMomentId = "",
+            delivery = if (previous != null && previous.syncedAtMs > 0L) "modified" else "",
+        )
+        val savedId = runCatching { localJournalRepository.upsert(changed) }.getOrElse {
+            _uiState.update { it.copy(feedbackMessage = "保存失败，已保留当前内容，请重试") }
+            return@withLock null
+        }
         val finalId = if (savedId > 0L) savedId else cur.noteId
-        val savedEntry = entry.copy(id = finalId)
+        val savedEntry = changed.copy(id = finalId)
+        savedNote = savedEntry
+        savedVersion = revision
         _uiState.update {
             it.copy(
                 noteId = finalId,
                 updatedAtMs = now,
+                syncedAtMs = savedEntry.syncedAtMs,
+                syncMomentId = savedEntry.syncMomentId,
                 isDraft = savedEntry.isDraft,
                 saveStatusText = when (savedEntry.syncStatus) {
                     NoteSyncStatus.SYNCED -> "已分享 · 已保存"
@@ -298,107 +343,118 @@ class NoteEditorViewModel @Inject constructor(
         savedEntry
     }
 
-    /**
-     * 1-tap 「分享给伙伴」:
-     * Saves the note locally, attempts to send via [MomentRepository.sendMoment],
-     * marks synced on success, or marks `pendingSync` cleanly when offline!
-     */
     fun shareToCompanion() {
-        val cur = _uiState.value
-        if (cur.isSharing) return
-        if (!cur.hasMeaningfulContent) {
+        val current = _uiState.value
+        if (!current.isLoaded || current.isSharing || current.isDeleted) return
+        if (!current.hasMeaningfulContent) {
             _uiState.update { it.copy(feedbackMessage = "先写点什么或添张照片再分享吧") }
             return
         }
+        if (current.imageUri.isNotBlank() && current.audioUri.isNotBlank()) {
+            _uiState.update { it.copy(feedbackMessage = "小屋一次可接收一个附件，请选择照片或语音后再分享") }
+            return
+        }
+        autoSaveJob?.cancel()
+        _uiState.update { it.copy(isSharing = true, feedbackMessage = null) }
+        val revision = editVersion
+        viewModelScope.launch {
+            try {
+                val note = persistNow(markAsFinal = true) ?: return@launch
+                val result = if (note.syncStatus == NoteSyncStatus.PENDING_SYNC) {
+                    momentRepository.retryDiary(note.id)
+                } else {
+                    val attachment = NotebookMediaStorage.encodeAttachmentForMoment(note.imageUri, note.audioUri)
+                    if (attachment == null && (note.imageUri.isNotBlank() || note.audioUri.isNotBlank())) {
+                        _uiState.update { it.copy(feedbackMessage = "附件无法读取或超过 3 MB，已保留手记") }
+                        return@launch
+                    }
+                    if (revision != editVersion || _uiState.value.isDeleted) {
+                        _uiState.update { it.copy(feedbackMessage = "手记已变更，请重新确认分享") }
+                        return@launch
+                    }
+                    val request = NotebookFormatter.buildMomentRequest(
+                        entry = note, mediaBase64 = attachment?.first, mimeType = attachment?.second,
+                        locationSnapshot = null,
+                    ).copy(
+                        pairingId = current.pairingId,
+                        weatherHint = "",
+                        locationGrantId = current.locationGrantId,
+                        location = current.preview?.takeIf {
+                            current.shareLocation && current.locationLabel.isNotBlank() && it.isRecent()
+                        },
+                    )
+                    if (request.caption.length > 1500) {
+                        _uiState.update { it.copy(feedbackMessage = "分享内容超过 1500 字，请精简后再发送，原手记已保留") }
+                        return@launch
+                    }
+                    momentRepository.sendDiary(note, request)
+                }
+                val status = when (result) {
+                    is GatewayResult.Error -> result.message
+                    is GatewayResult.Success -> result.data.receiptLabel()
+                }
+                val delivered = result is GatewayResult.Success && result.data.confirmedChat
+                hapticEngine.perform(if (delivered) HapticEmotion.MOMENT_SENT else HapticEmotion.TAB_TICK)
+                val stored = localJournalRepository.getById(note.id)
+                if (stored != null && revision == editVersion && stored.stableId == note.stableId) {
+                    savedNote = stored
+                    _uiState.update {
+                        it.copy(
+                            syncedAtMs = stored.syncedAtMs, syncMomentId = stored.syncMomentId,
+                            saveStatusText = stored.deliveryLabel, feedbackMessage = status,
+                        )
+                    }
+                } else _uiState.update { it.copy(feedbackMessage = "上一个版本 · $status") }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                _uiState.update { it.copy(feedbackMessage = "暂时无法确认分享结果，请先核对手记") }
+            } finally {
+                _uiState.update { it.copy(isSharing = false, shareLocation = false) }
+            }
+        }
+    }
+
+    fun stopRetrying() {
+        val id = _uiState.value.noteId
+        viewModelScope.launch {
+            val stopped = momentRepository.cancelDiary(id)
+            val note = localJournalRepository.getById(id) ?: return@launch
+            if (_uiState.value.noteId != id) return@launch
+            savedNote = note
+            _uiState.update {
+                it.copy(
+                    syncedAtMs = note.syncedAtMs, syncMomentId = note.syncMomentId,
+                    saveStatusText = note.deliveryLabel,
+                    feedbackMessage = if (stopped) "已停止重试，已发出的内容无法撤回" else "发送状态已更新，请核对回执",
+                )
+            }
+        }
+    }
+
+    fun saveAndLeave(onSaved: () -> Unit) {
         autoSaveJob?.cancel()
         viewModelScope.launch {
-            _uiState.update { it.copy(isSharing = true, feedbackMessage = null) }
-            val saved = persistNow(markAsFinal = true)
-            if (saved == null || saved.id <= 0L) {
-                _uiState.update {
-                    it.copy(isSharing = false, feedbackMessage = "保存手记失败，请稍后重试")
-                }
-                return@launch
-            }
-            val attachment = NotebookMediaStorage.encodeAttachmentForMoment(
-                imagePath = saved.imageUri,
-                audioPath = saved.audioUri,
-            )
-            val request = NotebookFormatter.buildMomentRequest(
-                entry = saved,
-                mediaBase64 = attachment?.first,
-                mimeType = attachment?.second,
-                locationSnapshot = locationRepository.latestSnapshot.value,
-            )
-            when (val res = momentRepository.sendMoment(request)) {
-                is GatewayResult.Success -> {
-                    if (res.data.isSavedLocalOnly) {
-                        hapticEngine.perform(HapticEmotion.TAB_TICK)
-                        _uiState.update {
-                            it.copy(
-                                isSharing = false,
-                                isDraft = false,
-                                saveStatusText = "已保存在本机",
-                                feedbackMessage = "当前电脑端暂不支持此刻直传，这篇手记已安全保存在本机「时光」中",
-                            )
-                        }
-                    } else {
-                        val now = System.currentTimeMillis()
-                        val momentId = res.data.momentId.ifBlank { "mom_$now" }
-                        localJournalRepository.markSynced(saved.id, momentId, now)
-                        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                        _uiState.update {
-                            it.copy(
-                                isSharing = false,
-                                isDraft = false,
-                                syncedAtMs = now,
-                                syncMomentId = momentId,
-                                saveStatusText = "已分享给${it.roleName}",
-                                feedbackMessage = "已将这篇手记分享给${it.roleName}",
-                            )
-                        }
-                    }
-                }
-                is GatewayResult.Error -> {
-                    val now = System.currentTimeMillis()
-                    if (MomentFallbackPolicy.isServerMomentUnsupported(res)) {
-                        hapticEngine.perform(HapticEmotion.TAB_TICK)
-                        _uiState.update {
-                            it.copy(
-                                isSharing = false,
-                                isDraft = false,
-                                saveStatusText = "已保存在本机",
-                                feedbackMessage = "当前电脑端暂不支持此刻直传，这篇手记已安全保存在本机「时光」中",
-                            )
-                        }
-                    } else {
-                        localJournalRepository.markPendingSync(saved.id, now)
-                        hapticEngine.perform(HapticEmotion.TAB_TICK)
-                        _uiState.update {
-                            it.copy(
-                                isSharing = false,
-                                isDraft = false,
-                                syncedAtMs = 0L,
-                                syncMomentId = DiaryEntry.PENDING_SYNC_MARKER,
-                                saveStatusText = "待联网发送",
-                                feedbackMessage = "当前暂未连通伙伴空间，已保存至本机并加入「待联网发送」队列",
-                            )
-                        }
-                    }
-                }
+            val state = _uiState.value
+            if (!state.isLoaded || state.isDeleted || !state.hasMeaningfulContent || persistNow(false) != null) {
+                onSaved()
             }
         }
     }
 
     fun deleteCurrentNote(onDeleted: () -> Unit) {
         autoSaveJob?.cancel()
-        val cur = _uiState.value
         _uiState.update { it.copy(isDeleted = true) }
         viewModelScope.launch {
-            NotebookMediaStorage.deleteLocalFileSafely(cur.imageUri)
-            NotebookMediaStorage.deleteLocalFileSafely(cur.audioUri)
-            if (cur.noteId > 0L) {
-                localJournalRepository.deleteById(cur.noteId)
+            val deleted = runCatching {
+                saveMutex.withLock {
+                    val id = _uiState.value.noteId
+                    if (id > 0L) localJournalRepository.deleteById(id)
+                }
+            }
+            if (deleted.isFailure) {
+                _uiState.update { it.copy(isDeleted = false, feedbackMessage = "删除失败，原手记已保留") }
+                return@launch
             }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             onDeleted()

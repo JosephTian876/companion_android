@@ -1,5 +1,12 @@
 package com.companion.space.core
 
+import com.companion.space.core.sync.DiaryDelivery
+import com.companion.space.core.sync.TravelReplay
+import com.companion.space.core.model.ConnectionState
+import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.MomentUploadRequest
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import android.Manifest
 import android.app.Application
 import android.content.Context
@@ -69,6 +76,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -279,6 +287,15 @@ class V150GpsPrecisionAndInstantPushTest {
         )
 
         // 4. Extras inspection: explicit satellites / coord_type / networkLocationType
+        assertEquals(
+            "wgs84",
+            CoordinateSystemDetector.detectCoordSystem(
+                latitude = wgsLat, longitude = wgsLon - 0.0045,
+                provider = "fused", vendorChinaNlp = true,
+                recentHardwareGpsFix = recentGpsRef, fixTimestampMs = nowMs,
+                satellitesUsed = 12, accuracyMeters = 6f,
+            ),
+        )
         val wgsBundle = Bundle().apply {
             putString("coord_type", "wgs84")
             putInt("satellites", 14)
@@ -385,6 +402,42 @@ class V150GpsPrecisionAndInstantPushTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun sameTransportHandoverUsesNetworkIdentityAndIgnoresLateCallbacks() = runBlocking {
+        val monitor = NetworkReconnectMonitor(ApplicationProvider.getApplicationContext())
+        monitor.startMonitoring()
+        val observed = mutableListOf<NetworkTransitionEvent>()
+        val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            monitor.transitions.collect { observed += it }
+        }
+        try {
+            val a = org.robolectric.shadows.ShadowNetwork.newInstance(641)
+            val b = org.robolectric.shadows.ShadowNetwork.newInstance(642)
+            val vpn = org.robolectric.shadows.ShadowNetwork.newInstance(643)
+            val wifi = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+            org.robolectric.Shadows.shadowOf(wifi).addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+            monitor.networkCallback.onAvailable(a)
+            monitor.networkCallback.onCapabilitiesChanged(a, wifi)
+            monitor.networkCallback.onCapabilitiesChanged(a, wifi)
+            monitor.networkCallback.onAvailable(b)
+            monitor.networkCallback.onCapabilitiesChanged(b, wifi)
+            monitor.networkCallback.onCapabilitiesChanged(a, wifi)
+            monitor.networkCallback.onLost(a)
+            monitor.vpnNetworkCallback.onAvailable(vpn)
+            monitor.vpnNetworkCallback.onAvailable(vpn)
+            monitor.vpnNetworkCallback.onLost(vpn)
+            monitor.vpnNetworkCallback.onLost(vpn)
+            kotlinx.coroutines.yield()
+            assertEquals(4, observed.size)
+            assertTrue(observed.take(2).all { it.transport == NetworkTransportKind.WIFI && it.isOnline })
+            assertTrue(observed[2].vpnAttached)
+            assertTrue(observed[3].vpnDetached)
+        } finally {
+            collector.cancel()
+            monitor.stopMonitoring()
+        }
+    }
+
+    @Test
     fun networkReconnectMonitorAndCoordinator_triggerImmediateUploadAndDrainOnVpnAttachWithout30MinGate() = runBlocking {
         // 1. Verify VPN NetworkRequest carries TRANSPORT_VPN and omits NET_CAPABILITY_NOT_VPN
         val vpnReq = NetworkReconnectMonitor.buildVpnNetworkRequest()
@@ -433,6 +486,7 @@ class V150GpsPrecisionAndInstantPushTest {
         val settingsStore = PrivacySettingsStore(dataStore)
         settingsStore.update {
             it.copy(
+                pairingId = "pair-a",
                 locationSharingEnabled = true,
                 locationShareMode = LocationShareMode.CONTINUOUS_BACKGROUND,
                 locationPausedUntilEpochMs = 0L,
@@ -448,8 +502,10 @@ class V150GpsPrecisionAndInstantPushTest {
                 return when {
                     path.startsWith("/travel/event") || path.startsWith("/location/travel-event") ->
                         MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"accepted":true}}""")
-                    path.startsWith("/moment") ->
-                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"moment_id":"mom_vpn_1","kind":"text"}}""")
+                    path.startsWith("/moment") -> {
+                        val key = json.parseToJsonElement(request.body.readUtf8()).jsonObject["idempotency_key"]!!.jsonPrimitive.content
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"idempotency_key":"$key","moment_id":"mom_vpn_1","delivered_to_chat":true,"kind":"text"}}""")
+                    }
                     else -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"data":{"available":true}}""")
                 }
             }
@@ -470,19 +526,28 @@ class V150GpsPrecisionAndInstantPushTest {
             val authRepo = StaticAuthRepo(baseUrl)
             val okHttp = OkHttpClient.Builder().addInterceptor(PrivateCleartextGuardInterceptor()).build()
             val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO)
-            val drainer = OfflineOutboxDrainer(
-                authRepository = authRepo,
-                apiClient = apiClient,
-                pendingTravelEventDao = db.pendingTravelEventDao(),
-                diaryEntryDao = db.diaryEntryDao(),
-                momentHistoryDao = db.momentHistoryDao(),
-                json = json,
+            val delivery = DiaryDelivery(
+                authRepo, apiClient, db.diaryEntryDao(), db.momentHistoryDao(), settingsStore, mockk(), json,
             )
+            val drainer = OfflineOutboxDrainer(
+                authRepo, db.pendingTravelEventDao(), db.diaryEntryDao(), delivery,
+                TravelReplay(authRepo, apiClient, db.pendingTravelEventDao(), settingsStore, json),
+            )
+            suspend fun prepare(id: Long): String {
+                val note = db.diaryEntryDao().getById(id)!!.toDomain()
+                return delivery.prepare(
+                    note, MomentUploadRequest(
+                        kind = "text", caption = note.content, capturedAt = note.createdAtMs / 1000.0, pairingId = "pair-a",
+                    ),
+                )!!
+            }
+            val grant = settingsStore.currentSettings().locationGrantId
 
             // Seed 1 pending travel event + 1 pending offline diary entry
             val nowMs = 1_775_000_000_000L
             db.pendingTravelEventDao().enqueue(
                 PendingTravelEventEntity(
+                    pairingId = "pair-a", grantId = grant,
                     eventId = "utrv_vpn_attach_1",
                     eventKind = PendingTravelEventEntity.KIND_TRAVEL_EVENT,
                     eventType = "departed",
@@ -497,7 +562,7 @@ class V150GpsPrecisionAndInstantPushTest {
                     createdAtMs = nowMs - 30_000L,
                 ),
             )
-            db.diaryEntryDao().upsert(
+            val noteId = db.diaryEntryDao().upsert(
                 DiaryEntryEntity(
                     title = "连上私网自动同步",
                     content = "测试 VPN 重连即刻清空离线队列。",
@@ -507,6 +572,7 @@ class V150GpsPrecisionAndInstantPushTest {
                     syncMomentId = DiaryEntry.PENDING_SYNC_MARKER,
                 ),
             )
+            prepare(noteId)
             assertTrue(drainer.hasPendingWork())
 
             val coordinator = TravelCompanionCoordinator(
@@ -589,6 +655,16 @@ class V150GpsPrecisionAndInstantPushTest {
         // Manual tap within 4s window with bypassCoalesceWindow = true MUST NOT be swallowed!
         assertEquals("run_2", coalescer.execute(bypassCoalesceWindow = true) { "run_${execCount.incrementAndGet()}" })
         assertEquals(2, execCount.get())
+        assertEquals("different_grant", coalescer.execute(key = "other") { "different_grant" })
+        val released = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            coalescer.execute(key = "old") { released.await(); "old" }
+        }
+        coalescer.invalidateCache()
+        assertEquals("new", coalescer.execute(key = "old") { "new" })
+        released.complete(Unit)
+        assertEquals("old", pending.await())
+        assertEquals("new", coalescer.execute(key = "old") { "wrong" })
 
         // 2. MainActivity onStart 60s staleness check in CONTINUOUS_BACKGROUND mode
         assertTrue(
@@ -1347,7 +1423,7 @@ class V150GpsPrecisionAndInstantPushTest {
     }
 
     private class StaticAuthRepo(private val baseUrl: String) : AuthRepository {
-        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(baseUrl = baseUrl))
+        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, baseUrl = baseUrl, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true))
         override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? = null
         override suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String) =
             GatewayResult.Error("unused")

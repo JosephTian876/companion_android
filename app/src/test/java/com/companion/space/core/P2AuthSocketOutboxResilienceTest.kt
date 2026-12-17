@@ -1,5 +1,11 @@
 package com.companion.space.core
 
+import com.companion.space.core.sync.DiaryDelivery
+import com.companion.space.core.sync.TravelReplay
+import com.companion.space.core.model.LocationShareMode
+import com.companion.space.core.model.MomentUploadRequest
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import com.companion.space.core.database.DiaryEntryDao
 import com.companion.space.core.database.DiaryEntryEntity
 import com.companion.space.core.database.MomentHistoryDao
@@ -7,6 +13,10 @@ import com.companion.space.core.database.PendingTravelEventDao
 import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.discovery.LanMdnsDiscovery
 import com.companion.space.core.model.AuthSessionData
+import com.companion.space.core.model.AuthState
+import com.companion.space.core.model.ConnectionState
+import io.mockk.every
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.network.CompanionEventsSocket
@@ -156,6 +166,8 @@ class P2AuthSocketOutboxResilienceTest {
     fun executeWithAutoAuthRetry_reReadsUpdatedBaseUrlAfterFailoverOn401() = runBlocking {
         var currentBase = "http://192.168.1.99:6322"
         val authRepo = mockk<AuthRepository>(relaxed = true)
+        val owner = MutableStateFlow(AuthState(ConnectionState.CONNECTED_V2, pairingId = "a"))
+        every { authRepo.authState } returns owner
         coEvery { authRepo.getGatewayBaseUrl() } answers { currentBase }
         coEvery { authRepo.getActiveSessionToken() } returns "old_tok"
         coEvery { authRepo.refreshOrRecoverSession("old_tok") } coAnswers {
@@ -179,6 +191,14 @@ class P2AuthSocketOutboxResilienceTest {
             listOf("http://192.168.1.99:6322|old_tok", "http://100.64.10.2:6322|fresh_tok"),
             attemptedUrls,
         )
+        var attempts = 0
+        val stale = authRepo.executeWithAutoAuthRetry { _, _ ->
+            attempts++
+            owner.value = owner.value.copy(pairingId = "b")
+            GatewayResult.Error("expired", httpCode = 401)
+        }
+        assertEquals(1, attempts)
+        assertEquals("pairing_changed", (stale as GatewayResult.Error).errorCode)
     }
 
     @Test
@@ -213,7 +233,8 @@ class P2AuthSocketOutboxResilienceTest {
             randomSource = { 0.5 },
         )
         try {
-            socket.start(baseUrl = "http://127.0.0.1:6322") { "tok" }
+            // Hold the token lookup so the race is strictly between timers and route callbacks.
+            socket.start(baseUrl = "http://127.0.0.1:6322") { kotlinx.coroutines.awaitCancellation() }
             socket.scheduleReconnectForTest()
             assertTrue(socket.isWaitingForBackoff())
             val retryBefore = socket.currentRetryCount()
@@ -238,6 +259,15 @@ class P2AuthSocketOutboxResilienceTest {
             assertTrue(socket.onCapabilitiesChangedForTest(networkId = "net-200", hasRoute = true, transportMask = 2))
             assertEquals(wakesAfterFirst + 1, socket.wakeCount())
             assertEquals(0, socket.currentRetryCount())
+            repeat(80) {
+                val network = "synthetic-$it"
+                socket.scheduleReconnectForTest()
+                assertTrue(socket.onCapabilitiesChangedForTest(network, true, 2))
+                socket.scheduleReconnectForTest()
+                assertFalse(socket.onCapabilitiesChangedForTest(network, true, 2))
+                assertTrue(socket.isWaitingForBackoff())
+                assertEquals(1, socket.currentRetryCount())
+            }
         } finally {
             socket.stop()
         }
@@ -246,6 +276,8 @@ class P2AuthSocketOutboxResilienceTest {
     @Test
     fun offlineOutboxDrainer_clearsPermanent4xxDiaryEntryInsteadOfInfiniteRetryLoop() = runBlocking {
         val authRepo = mockk<AuthRepository>(relaxed = true)
+        val state = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true))
+        every { authRepo.authState } returns state
         coEvery { authRepo.getGatewayBaseUrl() } returns "http://127.0.0.1:6322"
         coEvery { authRepo.getActiveSessionToken() } returns "tok_ok"
 
@@ -253,7 +285,7 @@ class P2AuthSocketOutboxResilienceTest {
         coEvery { apiClient.uploadMoment(any(), any(), any()) } returns GatewayResult.Error("Payload Too Large", httpCode = 413)
 
         val travelDao = mockk<PendingTravelEventDao>(relaxed = true)
-        coEvery { travelDao.getPending(any()) } returns emptyList()
+        coEvery { travelDao.pendingForPairing(any(), any()) } returns emptyList()
 
         val diaryEntity = DiaryEntryEntity(
             id = 42L,
@@ -265,20 +297,26 @@ class P2AuthSocketOutboxResilienceTest {
             syncedAtMs = 0L,
         )
         val diaryDao = mockk<DiaryEntryDao>(relaxed = true)
-        coEvery { diaryDao.getPendingSync() } returns listOf(diaryEntity)
-        val momentDao = mockk<MomentHistoryDao>(relaxed = true)
-
-        val drainer = OfflineOutboxDrainer(
-            authRepository = authRepo,
-            apiClient = apiClient,
-            pendingTravelEventDao = travelDao,
-            diaryEntryDao = diaryDao,
-            momentHistoryDao = momentDao,
-            json = json,
-        )
+        val prefs = mockk<PrivacySettingsStore>()
+        coEvery { prefs.currentSettings() } returns PrivacySettings(pairingId = "pair-a")
+        val delivery = DiaryDelivery(authRepo, apiClient, diaryDao, mockk(relaxed = true), prefs, mockk(), json)
+        val drainer = OfflineOutboxDrainer(authRepo, travelDao, diaryDao, delivery, TravelReplay(authRepo, apiClient, travelDao, prefs, json))
+        var queued = diaryEntity
+        coEvery { diaryDao.queueShare(any(), any(), any(), any(), any(), any()) } answers {
+            queued = diaryEntity.copy(shareId = arg(4), sharePairing = arg(3), sharePayload = arg(5), delivery = "queued")
+            1
+        }
+        coEvery { diaryDao.getById(42L) } answers { queued }
+        coEvery { diaryDao.pendingIds("pair-a", 0L, 40) } returns listOf(42L)
+        coEvery { diaryDao.setDelivery(42L, any(), "checking") } returns 1
+        delivery.prepare(diaryEntity.toDomain(), MomentUploadRequest("text", capturedAt = 1.0, pairingId = "pair-a"))
+        state.value = state.value.copy(pairingId = "pair-b")
+        assertTrue(delivery.retry(42L) is GatewayResult.Error)
+        coVerify(exactly = 0) { apiClient.uploadMoment(any(), any(), any()) }
+        state.value = state.value.copy(pairingId = "pair-a")
         val report = drainer.drainAll(nowMs = 1_700_000_600_000L)
         assertEquals(0, report.transientFailures)
         assertEquals(1, report.droppedExpired)
-        coVerify(exactly = 1) { diaryDao.clearPendingSync(42L, 1_700_000_600_000L) }
+        coVerify(exactly = 1) { diaryDao.finishShare(42L, queued.shareId, "paused", "", 0L) }
     }
 }

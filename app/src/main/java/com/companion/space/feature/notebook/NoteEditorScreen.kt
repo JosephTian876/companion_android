@@ -1,6 +1,7 @@
 package com.companion.space.feature.notebook
 
 import android.Manifest
+import com.companion.space.core.model.NoteSyncStatus
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -25,7 +26,10 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -77,6 +81,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,6 +121,12 @@ fun NoteEditorScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = BotanicalTheme.colors
     val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current
+    val compactActions = config.screenWidthDp / density.fontScale < 390
+    val shortViewport = config.screenHeightDp / density.fontScale < 460
+    val focusWriting = shortViewport && WindowInsets.ime.getBottom(density) > 0
+    val wordCount = remember(state.title, state.content) { state.wordCount }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
@@ -195,8 +207,11 @@ fun NoteEditorScreen(
         }
         voiceController.stopPlayback()
         isPlayingAudio = false
-        viewModel.flushDraftNow(markAsFinal = false)
-        onNavigateBack()
+        if (state.noteId > 0L && !state.hasMeaningfulContent) {
+            showDeleteConfirm = true
+        } else {
+            viewModel.saveAndLeave(onNavigateBack)
+        }
     }
 
     val backVisualState = rememberPredictiveBackState()
@@ -239,8 +254,8 @@ fun NoteEditorScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // Editorial Top Action Bar
-        Row(
+        // While the IME covers a short landscape window, let the text field use the full height.
+        if (!focusWriting || !state.isLoaded) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -254,8 +269,11 @@ fun NoteEditorScreen(
                     tint = colors.textPrimary,
                 )
             }
-            Column(modifier = Modifier.weight(1f)) {
+            if (compactActions) {
+                Spacer(Modifier.weight(1f))
+            } else {
                 Text(
+                    modifier = Modifier.weight(1f),
                     text = state.saveStatusText,
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                     color = colors.textSecondary,
@@ -283,14 +301,14 @@ fun NoteEditorScreen(
             }
             Button(
                 onClick = viewModel::shareToCompanion,
-                enabled = !state.isSharing && state.hasMeaningfulContent,
+                enabled = !isRecording && !state.isSharing && state.hasMeaningfulContent,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,
                 ),
                 contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
-                modifier = Modifier.height(36.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 if (state.isSharing) {
                     CircularProgressIndicator(
@@ -306,43 +324,16 @@ fun NoteEditorScreen(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "分享给伙伴",
+                        text = when {
+                            state.syncStatus == NoteSyncStatus.PENDING_SYNC && compactActions -> "核对"
+                            state.syncStatus == NoteSyncStatus.PENDING_SYNC -> "核对送达"
+                            compactActions -> "分享"
+                            else -> "分享给伙伴"
+                        },
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                         softWrap = false,
                     )
-                }
-            }
-        }
-
-        state.feedbackMessage?.let { msg ->
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = MaterialTheme.shapes.small,
-                color = colors.accentSoft,
-                border = BorderStroke(1.dp, colors.accentBorder),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = viewModel::clearFeedback,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) {
-                        Text("知道了", maxLines = 1, softWrap = false)
-                    }
                 }
             }
         }
@@ -355,7 +346,60 @@ fun NoteEditorScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        ) canvas@{
+            if (compactActions) {
+                Text(
+                    text = state.saveStatusText,
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            if (state.syncStatus == NoteSyncStatus.PENDING_SYNC) {
+                TextButton(onClick = viewModel::stopRetrying, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text("停止重试，保留本机手记")
+                }
+            }
+            state.feedbackMessage?.let { msg ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.accentSoft,
+                    border = BorderStroke(1.dp, colors.accentBorder),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = viewModel::clearFeedback,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text("知道了", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            if (!state.isLoaded) {
+                if (state.feedbackMessage == null) {
+                    Text("正在打开手记…", modifier = Modifier.padding(20.dp), color = colors.textSecondary)
+                } else {
+                    TextButton(onClick = { viewModel.loadNote(noteId) }) { Text("重新读取") }
+                }
+                return@canvas
+            }
+
             // Date + Weather + City + Tags Meta Row
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -386,6 +430,25 @@ fun NoteEditorScreen(
                         icon = Icons.Rounded.Tag,
                         label = tag,
                         onRemove = { viewModel.removeTag(tag) },
+                    )
+                }
+            }
+
+            if (state.locationLabel.isNotBlank() && state.preview != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "本次分享附带当前位置 · " + state.preview?.label.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    com.companion.space.ui.components.CompanionSwitch(
+                        checked = state.shareLocation,
+                        onCheckedChange = viewModel::selectLocation,
                     )
                 }
             }
@@ -567,7 +630,7 @@ fun NoteEditorScreen(
                                     isPlayingAudio = false
                                     viewModel.removeAudio()
                                 },
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -584,7 +647,7 @@ fun NoteEditorScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
-        // Keyboard-Docked Botanical Writing Toolbar
+        if (!state.isLoaded || (focusWriting && !isRecording)) return@Column
         HorizontalDivider(color = colors.hairlineRim, thickness = 0.75.dp)
         Column(
             modifier = Modifier
@@ -593,7 +656,7 @@ fun NoteEditorScreen(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
+            if (!focusWriting) Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
@@ -635,7 +698,7 @@ fun NoteEditorScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
                         },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.AddPhotoAlternate,
@@ -662,7 +725,7 @@ fun NoteEditorScreen(
                                 }
                             }
                         },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
@@ -676,7 +739,7 @@ fun NoteEditorScreen(
                             newTagInput = ""
                             showAddTagDialog = true
                         },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tag,
@@ -688,7 +751,7 @@ fun NoteEditorScreen(
                 }
 
                 Text(
-                    text = "${state.wordCount} 字",
+                    text = "$wordCount 字",
                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = colors.textSecondary,
                 )

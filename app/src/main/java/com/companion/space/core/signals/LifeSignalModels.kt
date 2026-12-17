@@ -70,16 +70,33 @@ data class RawNotificationInput(
          * Reads ONLY public `Notification.extras` fields.
          * NEVER reflects `RemoteViews.mActions` and NEVER calls `RemoteViews.apply()`.
          */
+        fun header(sbn: StatusBarNotification): RawNotificationInput {
+            val notification = sbn.notification
+            val extras = notification.extras
+            val template = extras?.getString(Notification.EXTRA_TEMPLATE)
+            return RawNotificationInput(
+                notificationKey = sbn.key.orEmpty().ifBlank { sbn.packageName + ":" + sbn.id },
+                packageName = sbn.packageName.orEmpty(),
+                postTimeMs = sbn.postTime,
+                category = notification.category,
+                channelId = notification.channelId,
+                templateName = template,
+                isMessagingStyle = template?.endsWith("MessagingStyle") == true ||
+                    extras?.containsKey(Notification.EXTRA_MESSAGES) == true,
+                isOngoing = sbn.isOngoing,
+            )
+        }
+
         fun fromStatusBarNotification(
             sbn: StatusBarNotification,
             appLabel: String = "",
         ): RawNotificationInput {
             val notification = sbn.notification
             val extras = notification?.extras ?: Bundle.EMPTY
-            val keys = runCatching { extras.keySet().sorted() }.getOrDefault(emptyList())
+            val keys = runCatching { extras.keySet().take(64).sorted() }.getOrDefault(emptyList())
 
             fun readCharSeq(key: String): String =
-                runCatching { extras.getCharSequence(key)?.toString()?.trim().orEmpty() }
+                runCatching { extras.getCharSequence(key)?.take(2048)?.toString()?.trim().orEmpty() }
                     .getOrDefault("")
 
             fun readStringCapped(key: String): String? =
@@ -89,8 +106,8 @@ data class RawNotificationInput(
 
             val lines = runCatching {
                 extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-                    ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
                     ?.take(12)
+                    ?.mapNotNull { it?.take(512)?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
                     .orEmpty()
             }.getOrDefault(emptyList())
 
@@ -132,7 +149,7 @@ data class RawNotificationInput(
             }
 
             val superXMap = buildMap {
-                keys.filter { it.startsWith(PREFIX_VIVO_SUPERX, ignoreCase = true) }.forEach { k ->
+                keys.filter { it.startsWith(PREFIX_VIVO_SUPERX, ignoreCase = true) }.take(8).forEach { k ->
                     val v = runCatching {
                         @Suppress("DEPRECATION")
                         extras.get(k)?.toString()?.trim()?.take(4096)

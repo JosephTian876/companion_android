@@ -110,24 +110,19 @@ object LiveUpdateProgressPlanner {
         stageHint: String,
         explicitShortCriticalText: String?,
     ): LiveUpdateProgressSpec {
-        val resolvedProgress = progressPercent?.coerceIn(0, 100) ?: when (stageHint) {
-            "departed" -> 12
-            "airport" -> 25
-            "commuting" -> 48
-            "in_flight" -> 58
-            "arrived", "landed" -> 100
-            else -> 15
-        }
+        val flight = stageHint in setOf("airport", "in_flight", "landed")
+        val arrived = stageHint == "arrived" || stageHint == "landed"
+        val resolvedProgress = if (arrived) 100 else progressPercent?.coerceIn(0, 99) ?: 0
         val segments = listOf(
             LiveUpdateSegmentSpec(
                 id = 1,
-                label = STAGE_PRE_FLIGHT,
+                label = if (flight) STAGE_PRE_FLIGHT else "出发",
                 length = 25,
                 color = SEGMENT_COLOR_SAGE,
             ),
             LiveUpdateSegmentSpec(
                 id = 2,
-                label = STAGE_IN_FLIGHT,
+                label = if (flight) STAGE_IN_FLIGHT else "途中",
                 length = 55,
                 color = SEGMENT_COLOR_AMBER,
             ),
@@ -147,18 +142,22 @@ object LiveUpdateProgressPlanner {
             ),
             LiveUpdatePointSpec(
                 id = 102,
-                label = "降落",
+                label = if (flight) "降落" else "抵达",
                 position = 80,
                 color = POINT_COLOR_MILESTONE,
             ),
         )
-        val stageLabel = when {
-            stageHint == "arrived" || stageHint == "landed" || resolvedProgress >= 80 -> STAGE_ARRIVING
-            stageHint == "in_flight" || resolvedProgress >= 25 -> STAGE_IN_FLIGHT
-            else -> STAGE_PRE_FLIGHT
+        val stageLabel = when (stageHint) {
+            "arrived", "landed" -> STAGE_ARRIVING
+            "in_flight" -> STAGE_IN_FLIGHT
+            "airport" -> STAGE_PRE_FLIGHT
+            "planned" -> "待出发"
+            "departed" -> "已出发"
+            "commuting" -> "通勤中"
+            else -> "旅途动态"
         }
         val critical = explicitShortCriticalText?.trim()?.takeIf { it.isNotBlank() }?.take(12)
-            ?: "$stageLabel ${resolvedProgress}%".take(12)
+            ?: if (progressPercent == null) stageLabel else "$stageLabel $resolvedProgress%".take(12)
 
         return LiveUpdateProgressSpec(
             progress = resolvedProgress,
@@ -169,7 +168,7 @@ object LiveUpdateProgressPlanner {
             points = points,
             activeStageLabel = stageLabel,
             shortCriticalText = critical.ifBlank { title.take(12) },
-            trackerIconKind = LiveUpdateTrackerIconKind.TRAVEL_PLANE,
+            trackerIconKind = if (flight) LiveUpdateTrackerIconKind.TRAVEL_PLANE else LiveUpdateTrackerIconKind.DEFAULT_COMPANION,
         )
     }
 
@@ -272,6 +271,17 @@ class LiveUpdateNotificationManager @Inject constructor(
     )
 
     private val activeNotifications = ConcurrentHashMap<Int, ActiveLiveUpdatePayload>()
+    private var currentPairing = ""
+    private var updatesEnabled = false
+
+    @Synchronized
+    override fun updateLiveUpdatePolicy(pairingId: String, enabled: Boolean) {
+        if (currentPairing != pairingId || !enabled) {
+            activeNotifications.keys.toList().forEach(::cancelLiveUpdate)
+        }
+        currentPairing = pairingId
+        updatesEnabled = enabled
+    }
 
     private val systemNotificationManager: NotificationManager? =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -328,6 +338,7 @@ class LiveUpdateNotificationManager @Inject constructor(
         )
     }
 
+    @Synchronized
     override fun showSegmentedLiveUpdate(
         id: Int,
         title: String,
@@ -346,13 +357,17 @@ class LiveUpdateNotificationManager @Inject constructor(
             stageHint = stageHint,
             shortCriticalText = shortCriticalText,
         )
-        activeNotifications[id] = payload
-        if (!hasNotificationPermission()) return
+        if (!updatesEnabled || !hasNotificationPermission()) {
+            cancelLiveUpdate(id)
+            return
+        }
+        if (activeNotifications[id] == payload) return
         ensureChannels()
 
         val notification = buildLiveUpdateNotification(payload)
         try {
             NotificationManagerCompat.from(context).notify(id, notification)
+            activeNotifications[id] = payload
         } catch (_: SecurityException) {
             // Permission revoked concurrently; ignore safely
         } catch (_: Throwable) {
@@ -385,7 +400,7 @@ class LiveUpdateNotificationManager @Inject constructor(
             appIconManager.loadActiveNotificationBitmap(AppIconManager.DEFAULT_NOTIFICATION_ICON_SIZE_PX)
         }.getOrNull()
 
-        return if (Build.VERSION.SDK_INT >= 36) {
+        return if (Build.VERSION.SDK_INT >= 36 && (payload.categoryTag != "travel" || payload.progressPercent != null)) {
             buildApi36ProgressStyleNotification(
                 payload = payload,
                 spec = spec,
@@ -516,6 +531,7 @@ class LiveUpdateNotificationManager @Inject constructor(
         LiveUpdateTrackerIconKind.DEFAULT_COMPANION -> appIconManager.activeSmallNotificationIconRes()
     }
 
+    @Synchronized
     override fun cancelLiveUpdate(id: Int) {
         activeNotifications.remove(id)
         runCatching {
@@ -528,9 +544,13 @@ class LiveUpdateNotificationManager @Inject constructor(
      * [LocationShareService] (if running) so notification shade avatars, accent tint, and
      * status bar monochrome smallIcons reflect the newly selected icon preset right away!
      */
+    @Synchronized
     override fun refreshActiveNotifications() {
         LocationShareService.refreshNotificationIconSafely(context)
-        if (!hasNotificationPermission()) return
+        if (!updatesEnabled || !hasNotificationPermission()) {
+            activeNotifications.keys.toList().forEach(::cancelLiveUpdate)
+            return
+        }
         ensureChannels()
         activeNotifications.values.forEach { payload ->
             val refreshed = buildLiveUpdateNotification(payload)

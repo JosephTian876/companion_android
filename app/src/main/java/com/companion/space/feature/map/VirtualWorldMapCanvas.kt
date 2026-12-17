@@ -3,9 +3,8 @@ package com.companion.space.feature.map
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import com.companion.space.ui.theme.rememberDecorativeFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -256,13 +255,11 @@ fun VirtualWorldMapCanvas(
     var selectedNodeId by remember(nodes) { mutableStateOf<String?>(null) }
 
     val selectedNode = nodes.firstOrNull { it.placeId == selectedNodeId }
-    val currentNode = nodes.firstOrNull { it.isCurrent }
-        ?: nodes.firstOrNull { currentPlaceId.isNotBlank() && it.placeId == currentPlaceId }
-        ?: nodes.firstOrNull()
+    val currentNode = if (currentPlaceId.isNotBlank()) nodes.singleOrNull { it.placeId == currentPlaceId }
+        else nodes.singleOrNull { it.isCurrent }
 
     // Keep State<Float> references and read `.value` EXCLUSIVELY inside Canvas DrawScope -> 0 recompositions/frame!
-    val transition = rememberInfiniteTransition(label = "virtual_world_pulse")
-    val routeFlowState = transition.animateFloat(
+    val routeFlowState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -271,7 +268,7 @@ fun VirtualWorldMapCanvas(
         ),
         label = "virtual_route_flow",
     )
-    val avatarHaloState = transition.animateFloat(
+    val avatarHaloState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -637,7 +634,7 @@ fun VirtualWorldMapCanvas(
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = if (node.isCurrent) "${node.name} · ${roleName}正在这里" else node.name,
+                                text = if (node == currentNode) "${node.name} · ${roleName}正在这里" else node.name,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                                 maxLines = 1,

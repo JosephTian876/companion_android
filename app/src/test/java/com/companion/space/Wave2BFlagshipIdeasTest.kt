@@ -442,6 +442,13 @@ class Wave2BFlagshipIdeasTest {
             summary = "32 手连五绝杀",
             onSaved = { savedNoteId = it },
         )
+        vm.saveMatchResultToJournal(
+            gameType = "native_v2:gomoku",
+            gameTitle = "五子棋",
+            outcome = "win",
+            summary = "32 手连五绝杀",
+            onSaved = { savedNoteId = it },
+        )
         advanceUntilIdle()
         stateJob.cancel()
 
@@ -518,10 +525,10 @@ class Wave2BFlagshipIdeasTest {
         override suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) = Unit
         override suspend fun saveImportedBook(book: LocalBookRecord): Long = 1L
         override suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int) = Unit
-        override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray): GatewayResult<Boolean> =
-            GatewayResult.Success(true)
-        override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray): GatewayResult<Boolean> =
-            GatewayResult.Success(true)
+        override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray): GatewayResult<String> =
+            GatewayResult.Success("test-book")
+        override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray): GatewayResult<String> =
+            GatewayResult.Success("test-book")
     }
 
     private class FakeLocalJournalRepoForWave2B : LocalJournalRepository {
@@ -542,11 +549,23 @@ class Wave2BFlagshipIdeasTest {
     private class InMemoryDiaryDao(
         private val items: MutableList<DiaryEntryEntity> = mutableListOf(),
     ) : DiaryEntryDao {
+        override suspend fun findId(stableId: String): Long? = null
         private var nextId = (items.maxOfOrNull { it.id } ?: 0L) + 1L
         override fun observeAll(): Flow<List<DiaryEntryEntity>> = MutableStateFlow(items.toList())
         override suspend fun getAll(): List<DiaryEntryEntity> = items.toList()
         override suspend fun getById(id: Long): DiaryEntryEntity? = items.firstOrNull { it.id == id }
         override suspend fun insert(entity: DiaryEntryEntity): Long = upsert(entity)
+        override suspend fun cancelShare(id: Long, key: String) = error("unused")
+        override suspend fun pendingIds(pairing: String, after: Long, limit: Int) = emptyList<Long>()
+        override suspend fun queueShare(id: Long, stableId: String, version: Long, pairing: String, key: String, payload: String) = error("unused")
+        override suspend fun setDelivery(id: Long, key: String, state: String) = error("unused")
+        override suspend fun finishShare(id: Long, key: String, state: String, momentId: String, syncedAt: Long) = error("unused")
+        override suspend fun attachmentInUse(path: String) = items.any { it.imageUri == path || it.audioUri == path }
+        override suspend fun updateExisting(entity: DiaryEntryEntity): Int {
+            if (getById(entity.id) == null) return 0
+            upsert(entity)
+            return 1
+        }
         override suspend fun upsert(entity: DiaryEntryEntity): Long {
             val id = if (entity.id > 0L) entity.id else nextId++
             items.removeAll { it.id == id }
@@ -571,6 +590,7 @@ class Wave2BFlagshipIdeasTest {
         private var nextId = (items.maxOfOrNull { it.id } ?: 0L) + 1L
         override fun observeAll(): Flow<List<AnniversaryEntity>> = MutableStateFlow(items.toList())
         override suspend fun getAll(): List<AnniversaryEntity> = items.toList()
+        override suspend fun getById(id: Long) = getAll().firstOrNull { it.id == id }
         override suspend fun count(): Int = items.size
         override suspend fun insertAll(entities: List<AnniversaryEntity>) {
             entities.forEach { upsert(it) }
@@ -586,6 +606,8 @@ class Wave2BFlagshipIdeasTest {
     private class InMemoryGameStatsDao(
         private val items: MutableList<GameStatsEntity> = mutableListOf(),
     ) : GameStatsDao {
+        override suspend fun claimRound(round: com.companion.space.core.database.GameRoundEntity) = 1L
+        override suspend fun roundOutcome(identity: String): String? = null
         override fun observeAll(): Flow<List<GameStatsEntity>> = MutableStateFlow(items.toList())
         override suspend fun getAll(): List<GameStatsEntity> = items.toList()
         override suspend fun getByType(gameType: String): GameStatsEntity? = items.firstOrNull { it.gameType == gameType }
@@ -609,7 +631,7 @@ class Wave2BFlagshipIdeasTest {
             return id
         }
         override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
-        override suspend fun markSynced(bookId: Long, updatedAtMs: Long) = Unit
+        override suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String) = 1
     }
 
     private class InMemorySavedPlaceDao(

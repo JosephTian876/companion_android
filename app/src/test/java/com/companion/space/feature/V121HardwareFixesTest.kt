@@ -176,6 +176,13 @@ class V121HardwareFixesTest {
             motionState = "stationary",
             recordedAtMs = 1_700_000_000_000L,
         )
+        val oldTrailWhileOff = resolveUserLocationDisplayState(false, false, true, null, legacyTrailPt)
+        assertEquals("未开启位置共享", oldTrailWhileOff.text)
+        val oldTrailAfterRevoke = resolveUserLocationDisplayState(true, false, false, null, legacyTrailPt)
+        assertTrue(oldTrailAfterRevoke.needsPermissionAction)
+        val hiddenCity = resolveDualCityHeaderState(true, "林晚", "", "湖畔", null, "", null, null)
+        assertEquals("距离未知", hiddenCity.badgeText)
+        assertEquals("伙伴位置", hiddenCity.title)
         val fromTrail = resolveUserLocationDisplayState(
             locationSharingEnabled = true,
             isStealthActive = false,
@@ -193,8 +200,8 @@ class V121HardwareFixesTest {
     @Test
     fun settingsViewModel_refreshesOsPermissionsOnResumeAndTriggersImmediateLocationSync() = runTest(testDispatcher) {
         val permChecker = MutableFakePermissionChecker(SystemPermissionSnapshot())
-        val locationRepo = TrackingLocationRepository()
         val settingsRepo = InMemorySettingsRepository()
+        val locationRepo = TrackingLocationRepository(settingsRepo)
 
         val vm = SettingsViewModel(
             privacySettingsRepository = settingsRepo,
@@ -237,6 +244,16 @@ class V121HardwareFixesTest {
         assertTrue(vm.uiState.value.settings.locationSharingEnabled)
         assertEquals(LocationShareMode.CONTINUOUS_BACKGROUND, vm.uiState.value.settings.locationShareMode)
         assertEquals(1, locationRepo.immediateSyncCount)
+        settingsRepo.update { it.copy(locationPausedUntilEpochMs = Long.MAX_VALUE) }
+        vm.onLocationPermissionResult(granted = true, pendingMode = null)
+        vm.onLocationPermissionResult(granted = false, pendingMode = LocationShareMode.FOREGROUND_ONLY)
+        assertEquals(1, locationRepo.immediateSyncCount)
+        assertEquals(Long.MAX_VALUE, settingsRepo.currentSettings().locationPausedUntilEpochMs)
+        val ambiguous = PrivacySettings(locationSharingEnabled = true)
+        assertFalse(ambiguous.allowsBackgroundLocationWork())
+        assertFalse(ambiguous.allowsLocationUpdate(visible = true, manual = false))
+        assertTrue(ambiguous.allowsLocationUpdate(visible = true, manual = true))
+        assertFalse(settingsRepo.currentSettings().allowsLocationUpdate(visible = true, manual = true))
 
         job.cancel()
     }
@@ -324,7 +341,11 @@ class V121HardwareFixesTest {
             ioDispatcher = testDispatcher,
         )
 
-        val first = geocoder.resolve(31.2010, 121.4450, gatewayBaseUrl = "http://192.168.1.10:6322")
+        val local = geocoder.resolve(31.2010, 121.4450)
+        assertEquals(0, local.tier)
+        assertEquals(0, t2Calls)
+        assertEquals(0, t3Calls)
+        val first = geocoder.resolve(31.2010, 121.4450, gatewayBaseUrl = "http://192.168.1.10:6322", allowExternal = true)
         assertEquals("上海市 · 徐汇区衡山路", first.displayLabel)
         assertEquals(3, first.tier)
         assertEquals(1, t1Calls)
@@ -332,7 +353,7 @@ class V121HardwareFixesTest {
         assertEquals(1, t3Calls)
 
         // Nearby point within same ~100m grid cell hits memory cache (ZERO extra lookups!)
-        val cached = geocoder.resolve(31.2011, 121.4451, gatewayBaseUrl = "http://192.168.1.10:6322")
+        val cached = geocoder.resolve(31.2011, 121.4451, gatewayBaseUrl = "http://192.168.1.10:6322", allowExternal = true)
         assertEquals(first.displayLabel, cached.displayLabel)
         assertEquals(1, t3Calls)
 
@@ -393,7 +414,7 @@ class V121HardwareFixesTest {
         assertEquals(zurich.latitude, arc.last().latitude, 1e-3)
 
         // Zero-API-key, non-Carto proxy-first tile candidate list when paired
-        val urls = DualCityTileMapMath.buildCandidateTileUrls(3, 4, 2, "http://192.168.1.10:6322", isDarkTheme = false)
+        val urls = DualCityTileMapMath.buildCandidateTileUrls(3, 4, 2, "http://192.168.1.10:6322", isDarkTheme = false, allowExternal = true)
         assertEquals("http://192.168.1.10:6322/map/api/tiles/osm/3/4/2", urls.first())
         assertTrue(urls.any { it.contains("server.arcgisonline.com") })
         assertTrue(urls.none { it.contains("carto", ignoreCase = true) })
@@ -401,7 +422,9 @@ class V121HardwareFixesTest {
         // Universal indoor apartment floorplan hit-test & companion room match
         val apt = IndoorFloorplanModels.defaultCozyApartment()
         assertEquals(5, apt.rooms.size)
-        assertEquals("书房", IndoorFloorplanModels.resolveCompanionRoom(apt.rooms, "温暖书房")?.name)
+        assertEquals("书房", IndoorFloorplanModels.resolveCompanionRoom(apt.rooms, "书房")?.name)
+        assertNull(IndoorFloorplanModels.resolveCompanionRoom(apt.rooms, "书房", "missing-room"))
+        assertNull(IndoorFloorplanModels.resolveCompanionRoom(apt.rooms, ""))
         assertEquals("客厅", IndoorFloorplanModels.hitTestRoom(apt.rooms, 0.25f, 0.25f)?.name)
     }
 
@@ -508,6 +531,7 @@ class V121HardwareFixesTest {
         // 6. Automatic match result deduplicates strictly per roomId (ZERO double-counting!)
         assertEquals("win", vm.recordAutomaticMatchResult("room_abc", "gomoku", "五子棋", "user"))
         assertNull("Duplicate event for same roomId MUST be ignored", vm.recordAutomaticMatchResult("room_abc", "gomoku", "五子棋", "你赢了"))
+        assertNull(vm.recordAutomaticMatchResult("room_abc", "gomoku", "五子棋", "user"))
         assertEquals(1, togetherRepo.recordedOutcomes.size)
 
         // 7. Rematch produces new roomId and allows fresh recording
@@ -543,7 +567,12 @@ private class InMemorySettingsRepository : PrivacySettingsRepository {
     }
 }
 
-private class TrackingLocationRepository : LocationRepository {
+private class TrackingLocationRepository(private val settings: PrivacySettingsRepository) : LocationRepository {
+    override suspend fun setLocationShareMode(mode: LocationShareMode) {
+        settings.update { it.copy(locationSharingEnabled = mode != LocationShareMode.OFF, locationShareMode = mode) }
+        if (mode != LocationShareMode.OFF) requestImmediateLocationSync()
+    }
+
     var immediateSyncCount = 0
     override val latestSnapshot: StateFlow<LocationSnapshot?> = MutableStateFlow(null)
     override val isSharingActive: StateFlow<Boolean> = MutableStateFlow(false)
@@ -582,8 +611,8 @@ private class ControllableGamesTogetherRepo(
     }
     override suspend fun saveImportedBook(book: LocalBookRecord): Long = 1L
     override suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int) = Unit
-    override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
-    override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
+    override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
+    override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
 }
 
 private class DummyAuthRepo : AuthRepository {

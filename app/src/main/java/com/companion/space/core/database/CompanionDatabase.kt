@@ -18,16 +18,18 @@ import com.companion.space.core.location.CoordinateSystemDetector
         DiaryEntryEntity::class,
         AnniversaryEntity::class,
         GameStatsEntity::class,
+        GameRoundEntity::class,
         WatchResumeEntity::class,
         LocalBookEntity::class,
         MomentHistoryEntity::class,
         GeofenceEventEntity::class,
         PendingTravelEventEntity::class,
     ],
-    version = 5,
+    version = 8,
     exportSchema = true,
 )
 abstract class CompanionDatabase : RoomDatabase() {
+    abstract fun capsulePagesDao(): CapsulePagesDao
     abstract fun savedPlaceDao(): SavedPlaceDao
     abstract fun locationTrailDao(): LocationTrailDao
     abstract fun diaryEntryDao(): DiaryEntryDao
@@ -146,6 +148,35 @@ abstract class CompanionDatabase : RoomDatabase() {
                         )
                     }
                 }
+            }
+        }
+
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN stable_id TEXT NOT NULL DEFAULT ''")
+                db.execSQL("UPDATE diary_entries SET stable_id = lower(hex(randomblob(16)))")
+                db.execSQL("CREATE UNIQUE INDEX index_diary_entries_stable_id ON diary_entries(stable_id)")
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN share_id TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN share_pairing TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN share_payload TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE diary_entries ADD COLUMN delivery TEXT NOT NULL DEFAULT ''")
+                // A legacy pending marker carries no proof of recipient or permission.
+                db.execSQL("UPDATE diary_entries SET sync_moment_id = '', delivery = 'paused' WHERE sync_moment_id = 'pending'")
+                db.execSQL("ALTER TABLE pending_travel_events ADD COLUMN pairing_id TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE pending_travel_events ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_books ADD COLUMN sync_pairing TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE local_books ADD COLUMN server_book_id TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE game_rounds (identity TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(identity))")
             }
         }
     }

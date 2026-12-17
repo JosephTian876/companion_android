@@ -21,11 +21,7 @@ data class ClassifiedAppActivity(
  * `CATEGORY_VIDEO`, `CATEGORY_MAPS`, `CATEGORY_PRODUCTIVITY`, `CATEGORY_NEWS`, `CATEGORY_SOCIAL`)
  * while enforcing A-class privacy redaction boundaries.
  *
- * CRITICAL ORDERING INVARIANT:
- * Music allowlist (`com.tencent.qqmusic`, `qqmusic`, NetEase, Spotify, Apple Music, etc.)
- * is ALWAYS evaluated BEFORE private markers (`mobileqq`, `wechat`, `bank`, segment-bounded `qq`)
- * so QQ音乐 is NEVER falsely redacted, and unrelated packages containing `"qq"` inside another word
- * (e.g., `com.example.qqbar`) are NEVER falsely flagged.
+ * Sensitive package signals take precedence over an inferred category or brand label.
  */
 object AppActivityClassifier {
 
@@ -41,17 +37,6 @@ object AppActivityClassifier {
         KnownAppRule("com.spotify.music", "Spotify", "music"),
         KnownAppRule("com.apple.android.music", "Apple Music", "music"),
         KnownAppRule("app.podcast.cosmos", "小宇宙", "music"),
-    )
-
-    private val MUSIC_KEYWORDS = listOf(
-        "qqmusic",
-        "cloudmusic",
-        "spotify",
-        "apple.android.music",
-        "kugou",
-        "kuwo",
-        "musicplayer",
-        "podcast.cosmos",
     )
 
     // Minimal brand-label & travel-category overrides (Android lacks ApplicationInfo.CATEGORY_TRAVEL;
@@ -147,46 +132,7 @@ object AppActivityClassifier {
         val pkgLower = pkg.lowercase(Locale.ROOT)
         val fallbackLabel = rawAppLabel.trim().ifBlank { pkg }
 
-        // 1. ALWAYS check Music allowlist FIRST so qqmusic is NEVER caught by private markers!
-        MUSIC_PACKAGE_RULES.firstOrNull { pkgLower == it.packageMatch || pkgLower.startsWith("${it.packageMatch}.") }
-            ?.let { rule ->
-                return ClassifiedAppActivity(
-                    appId = pkg,
-                    appLabel = rule.label,
-                    displayTitle = rule.label,
-                    category = rule.category,
-                    isPrivateRedacted = false,
-                    isMusicApp = true,
-                )
-            }
-
-        if (MUSIC_KEYWORDS.any { pkgLower.contains(it) }) {
-            val label = if (pkgLower.contains("qqmusic")) "QQ音乐" else fallbackLabel
-            return ClassifiedAppActivity(
-                appId = pkg,
-                appLabel = label,
-                displayTitle = label,
-                category = "music",
-                isPrivateRedacted = false,
-                isMusicApp = true,
-            )
-        }
-
-        // 2. Check minimal explicit brand & travel overrides (for Chinese display labels & travel sub-category)
-        MINIMAL_BRAND_AND_TRAVEL_OVERRIDES.firstOrNull {
-            pkgLower == it.packageMatch || pkgLower.startsWith("${it.packageMatch}.")
-        }?.let { rule ->
-            return ClassifiedAppActivity(
-                appId = pkg,
-                appLabel = rule.label,
-                displayTitle = rule.label,
-                category = rule.category,
-                isPrivateRedacted = false,
-                isMusicApp = false,
-            )
-        }
-
-        // 3. A-class privacy hard boundary: banking / IM / password manager packages & bounded markers
+        // Redact sensitive package names before applying any category override.
         val isPrivateApp = PRIVATE_EXACT_PACKAGES.any { pkgLower == it || pkgLower.startsWith("$it.") } ||
             PRIVATE_MARKERS.any { marker -> pkgLower.contains(marker) } ||
             PRIVATE_QQ_SEGMENT_REGEX.containsMatchIn(pkgLower)
@@ -213,7 +159,33 @@ object AppActivityClassifier {
             }
         }
 
-        // 4. OS-native Android 8+ ApplicationInfo.category (handles ALL arbitrary games/video/music/maps/work/news/social apps!)
+        MUSIC_PACKAGE_RULES.firstOrNull { pkgLower == it.packageMatch }
+            ?.let { rule ->
+                return ClassifiedAppActivity(
+                    appId = pkg,
+                    appLabel = rule.label,
+                    displayTitle = rule.label,
+                    category = rule.category,
+                    isPrivateRedacted = false,
+                    isMusicApp = true,
+                )
+            }
+
+        // Check minimal explicit brand & travel overrides (for Chinese display labels & travel sub-category)
+        MINIMAL_BRAND_AND_TRAVEL_OVERRIDES.firstOrNull {
+            pkgLower == it.packageMatch || pkgLower.startsWith("${it.packageMatch}.")
+        }?.let { rule ->
+            return ClassifiedAppActivity(
+                appId = pkg,
+                appLabel = rule.label,
+                displayTitle = rule.label,
+                category = rule.category,
+                isPrivateRedacted = false,
+                isMusicApp = false,
+            )
+        }
+
+        // OS-native Android 8+ ApplicationInfo.category (handles ALL arbitrary games/video/music/maps/work/news/social apps!)
         val osCategory = mapAndroidApplicationCategory(applicationCategory)
         if (osCategory != null) {
             return ClassifiedAppActivity(

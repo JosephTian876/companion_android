@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.companion.space.core.activity.NowPlayingListenerService
 import com.companion.space.ui.components.CompanionBottomSheet
@@ -90,6 +91,7 @@ object NotificationAccessIntentHelper {
  */
 @Composable
 fun NotificationAccessOnboardingSheet(
+    enabled: Boolean,
     onPermissionVerified: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -98,17 +100,18 @@ fun NotificationAccessOnboardingSheet(
     val colors = BotanicalTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val connected by NowPlayingListenerService.listenerConnected.collectAsStateWithLifecycle()
     var isGranted by remember {
         mutableStateOf(NowPlayingListenerService.isNotificationAccessGranted(context))
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, enabled) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val nowGranted = NowPlayingListenerService.isNotificationAccessGranted(context)
                 isGranted = nowGranted
                 if (nowGranted) {
-                    NowPlayingListenerService.requestRebindSafely(context)
+                    if (enabled && !connected) NowPlayingListenerService.requestRebindSafely(context)
                     onPermissionVerified()
                 }
             }
@@ -171,13 +174,21 @@ fun NotificationAccessOnboardingSheet(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isGranted) "通知使用权已就绪" else "等待授权 · 返回本页将自动检测",
+                            text = when {
+                                isGranted && connected -> "通知服务已连接"
+                                isGranted -> "通知使用权已授予"
+                                else -> "等待授权 · 返回本页将自动检测"
+                            },
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = if (isGranted) colors.success else colors.textPrimary,
                         )
                         Text(
                             text = if (isGranted) {
-                                "服务已自动重新绑定，可以开始同步音乐与你勾选的生活卡片"
+                                when {
+                                    !enabled -> "共享已关闭，可在设置中选择需要的类别"
+                                    connected -> "仅处理已选择的项目"
+                                    else -> "尚未连接，请稍后检查服务状态"
+                                }
                             } else {
                                 "若下方步骤 1 开关灰显不可点，请按顺序点一次步骤 1，再进步骤 2 解除限制"
                             },

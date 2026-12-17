@@ -3,9 +3,8 @@ package com.companion.space.feature.map
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import com.companion.space.ui.theme.rememberDecorativeFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -289,8 +288,7 @@ fun LocalCompanionRadarCard(
         // Silky 60/120fps sweeping radar beam + concentric sonar pulse animation.
         // Keep State<Float> references and read `.value` EXCLUSIVELY inside Canvas DrawScope
         // -> 0 recompositions/frame for the enclosing radar card and segmented controls!
-        val radarTransition = rememberInfiniteTransition(label = "nearby_radar_sweep")
-        val sweepAngleState = radarTransition.animateFloat(
+        val sweepAngleState = rememberDecorativeFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
@@ -299,7 +297,7 @@ fun LocalCompanionRadarCard(
             ),
             label = "radar_sweep_angle",
         )
-        val sonarPulseState = radarTransition.animateFloat(
+        val sonarPulseState = rememberDecorativeFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(

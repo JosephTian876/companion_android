@@ -29,11 +29,9 @@ abstract class CoreBindingsModule {
     abstract fun bindHapticFeedbackEngine(impl: HapticEmotionEngine): HapticFeedbackEngine
 
     @Binds
-    @Singleton
     abstract fun bindCallSessionController(impl: FullDuplexAudioEngine): CallSessionController
 
     @Binds
-    @Singleton
     abstract fun bindWatchDuckingSessionController(impl: AudioDuckingController): WatchDuckingSessionController
 
     @Binds

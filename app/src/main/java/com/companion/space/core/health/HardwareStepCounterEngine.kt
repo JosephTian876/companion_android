@@ -33,7 +33,7 @@ import kotlin.coroutines.resume
 import kotlin.math.floor
 
 sealed interface HardwareStepReadResult {
-    data class Ready(val todaySteps: Int, val updatedAtMs: Long) : HardwareStepReadResult
+    data class Ready(val todaySteps: Int, val updatedAtMs: Long, val estimated: Boolean = false, val fresh: Boolean = true) : HardwareStepReadResult
     data object NeedsPermission : HardwareStepReadResult
     data object UnsupportedHardware : HardwareStepReadResult
 }
@@ -69,36 +69,19 @@ object StepCounterReducer {
             currentBootCount != previous.lastBootCount
         val counterDropped = previous.lastRawCounter >= 0f && rawCounterValue < previous.lastRawCounter
 
-        // 1. First-ever install / uninitialized ledger
+        // A cumulative sensor includes activity before opt-in. Start at the first authorized sample.
         if (previous.dateIso.isBlank() || previous.baselineRawCounter < 0f) {
-            return if (bootedToday) {
-                val stepsSinceBoot = floor(rawCounterValue.toDouble()).toInt().coerceAtLeast(0)
-                StepCounterLedgerState(
-                    dateIso = todayDateIso,
-                    baselineRawCounter = 0f,
-                    lastRawCounter = rawCounterValue,
-                    accumulatedBeforeReboot = 0,
-                    lastBootCount = currentBootCount,
-                    todaySteps = stepsSinceBoot,
-                    updatedAtMs = nowMs,
-                )
-            } else {
-                StepCounterLedgerState(
-                    dateIso = todayDateIso,
-                    baselineRawCounter = rawCounterValue,
-                    lastRawCounter = rawCounterValue,
-                    accumulatedBeforeReboot = 0,
-                    lastBootCount = currentBootCount,
-                    todaySteps = 0,
-                    updatedAtMs = nowMs,
-                )
-            }
+            return StepCounterLedgerState(
+                dateIso = todayDateIso, baselineRawCounter = rawCounterValue, lastRawCounter = rawCounterValue,
+                lastBootCount = currentBootCount, updatedAtMs = nowMs,
+            )
         }
+        if (nowMs < previous.updatedAtMs) return previous
 
         // 2. Rollover to a new local calendar day (previous.dateIso != todayDateIso)
         if (previous.dateIso != todayDateIso) {
             // Post-midnight reboot: all steps in hardware counter occurred today after boot!
-            if (bootedToday || bootCountChanged || counterDropped) {
+            if (bootedToday) {
                 val postBootSteps = floor(rawCounterValue.toDouble()).toInt().coerceAtLeast(0)
                 return StepCounterLedgerState(
                     dateIso = todayDateIso,
@@ -113,7 +96,9 @@ object StepCounterReducer {
 
             // Continuous uptime across midnight: anchor today's baseline to yesterday's last reading
             // so morning steps taken between 00:00 and the first sync are NEVER zeroed out!
-            if (previous.lastRawCounter >= 0f && rawCounterValue >= previous.lastRawCounter) {
+            if (!bootCountChanged && !counterDropped && previous.lastRawCounter >= 0f &&
+                rawCounterValue >= previous.lastRawCounter && startOfTodayMs - previous.updatedAtMs in 0L..600_000L
+            ) {
                 val morningSteps = floor((rawCounterValue - previous.lastRawCounter).toDouble())
                     .toInt()
                     .coerceAtLeast(0)
@@ -124,6 +109,7 @@ object StepCounterReducer {
                     accumulatedBeforeReboot = 0,
                     lastBootCount = if (currentBootCount >= 0) currentBootCount else previous.lastBootCount,
                     todaySteps = morningSteps,
+                    estimated = previous.updatedAtMs != startOfTodayMs,
                     updatedAtMs = nowMs,
                 )
             }
@@ -131,6 +117,7 @@ object StepCounterReducer {
             return StepCounterLedgerState(
                 dateIso = todayDateIso,
                 baselineRawCounter = rawCounterValue,
+                estimated = true,
                 lastRawCounter = rawCounterValue,
                 accumulatedBeforeReboot = 0,
                 lastBootCount = currentBootCount,
@@ -212,6 +199,7 @@ object StepCounterReducer {
 class HardwareStepCounterEngine @Inject constructor(
     @ApplicationContext private val context: Context,
     private val healthStateStore: HealthStateStore,
+    private val privacy: com.companion.space.core.datastore.PrivacySettingsStore? = null,
 ) {
     private val sensorManager: SensorManager?
         get() = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -235,14 +223,34 @@ class HardwareStepCounterEngine @Inject constructor(
     @Volatile
     private var lastPersistedDateIso: String = ""
 
+    private suspend fun activeGrant(): String? {
+        val settings = privacy?.currentSettings() ?: return ""
+        return settings.stepGrantId.takeIf { settings.allowsHardwareStepTracking }
+    }
+
+    suspend fun forgetStepSession() {
+        stopContinuousBatchTracking()
+        ledgerMutex.withLock {
+            lastCachedAtMs = 0
+            lastCachedRawCounter = -1f
+            lastPersistedAtMs = 0
+            lastPersistedRawCounter = -1f
+            lastPersistedDateIso = ""
+            healthStateStore.saveStepLedger(StepCounterLedgerState())
+        }
+    }
+
     private val continuousStepListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
+            if (!continuousActive.get()) return
             val value = event?.values?.firstOrNull() ?: return
             if (!value.isFinite() || value < 0f) return
-            val nowMs = System.currentTimeMillis()
+            val delayMs = ((SystemClock.elapsedRealtimeNanos() - event.timestamp) / 1_000_000L).coerceAtLeast(0)
+            val nowMs = System.currentTimeMillis() - delayMs
+            if (nowMs < lastCachedAtMs) return
             lastCachedRawCounter = value
             lastCachedAtMs = nowMs
-            val todayIso = HealthStateStore.currentLocalDateIso()
+            val todayIso = java.time.Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate().toString()
             if (shouldPersistContinuousSample(
                     rawValue = value,
                     todayDateIso = todayIso,
@@ -256,7 +264,8 @@ class HardwareStepCounterEngine @Inject constructor(
                 lastPersistedAtMs = nowMs
                 lastPersistedDateIso = todayIso
                 scope.launch {
-                    runCatching { recordRawSampleLocked(value, todayIso, nowMs) }
+                    val grant = activeGrant() ?: return@launch
+                    if (continuousActive.get()) recordRawSampleLocked(value, todayIso, nowMs, grant)
                 }
             }
         }
@@ -341,6 +350,7 @@ class HardwareStepCounterEngine @Inject constructor(
         todayDateIso: String = HealthStateStore.currentLocalDateIso(),
         nowMs: Long = System.currentTimeMillis(),
     ): StepCounterLedgerState = withContext(Dispatchers.IO) {
+        val grant = activeGrant() ?: return@withContext StepCounterLedgerState()
         if (continuousActive.get()) {
             runCatching { sensorManager?.flush(continuousStepListener) }
         }
@@ -351,7 +361,9 @@ class HardwareStepCounterEngine @Inject constructor(
         }
         val bootCount = readDeviceBootCount()
         ledgerMutex.withLock {
-            val previous = healthStateStore.readStepLedger()
+            val previous = healthStateStore.readStepLedger().takeIf { it.grantId == grant } ?: StepCounterLedgerState()
+            if (grant != activeGrant()) return@withLock previous
+            if (nowMs - startOfDateEpochMs(todayDateIso) > 600_000L) return@withLock previous
             val updated = StepCounterReducer.snapshotMidnightBaseline(
                 previous = previous,
                 cachedRawCounter = sampled,
@@ -360,7 +372,7 @@ class HardwareStepCounterEngine @Inject constructor(
                 nowMs = nowMs,
             )
             if (updated != previous) {
-                healthStateStore.saveStepLedger(updated)
+                healthStateStore.saveStepLedger(updated.copy(grantId = grant))
             }
             updated
         }
@@ -385,61 +397,42 @@ class HardwareStepCounterEngine @Inject constructor(
             runCatching { sensorManager?.flush(continuousStepListener) }
         }
 
+        val grant = activeGrant() ?: return@withContext HardwareStepReadResult.NeedsPermission
+        val rawSample = freshCachedRawCounter(System.currentTimeMillis()) ?: sampleHardwareCounterOnce(timeoutMs)
         val nowMs = System.currentTimeMillis()
-        val rawSample = freshCachedRawCounter(nowMs) ?: sampleHardwareCounterOnce(timeoutMs)
+        if (grant != activeGrant()) return@withContext HardwareStepReadResult.NeedsPermission
 
         if (rawSample != null) {
-            val updated = recordRawSampleLocked(rawSample, todayDateIso, nowMs)
+            val updated = recordRawSampleLocked(rawSample, todayDateIso, nowMs, grant)
             return@withContext HardwareStepReadResult.Ready(
                 todaySteps = updated.todaySteps,
                 updatedAtMs = updated.updatedAtMs,
+                estimated = updated.estimated,
             )
         }
 
         // Stationary OEM 1500ms timeout fallback: preserve today's persisted ledger without resetting!
-        val previous = healthStateStore.readStepLedger()
+        val previous = healthStateStore.readStepLedger().takeIf { it.grantId == grant } ?: StepCounterLedgerState()
         if (previous.dateIso == todayDateIso && previous.baselineRawCounter >= 0f) {
             return@withContext HardwareStepReadResult.Ready(
                 todaySteps = previous.todaySteps,
-                updatedAtMs = previous.updatedAtMs.takeIf { it > 0L } ?: nowMs,
+                updatedAtMs = previous.updatedAtMs,
+                estimated = previous.estimated,
+                fresh = false,
             )
         }
 
-        // Rolled over to a new day while stationary with no live emission yet: lock baseline from
-        // cached FIFO or yesterday's last counter so subsequent morning steps are counted cleanly.
-        val fallbackRaw = lastCachedRawCounter.takeIf { it >= 0f }
-            ?: previous.lastRawCounter.takeIf { it >= 0f }
-        if (fallbackRaw != null) {
-            val rolled = ledgerMutex.withLock {
-                val cur = healthStateStore.readStepLedger()
-                val snap = StepCounterReducer.snapshotMidnightBaseline(
-                    previous = cur,
-                    cachedRawCounter = fallbackRaw,
-                    todayDateIso = todayDateIso,
-                    currentBootCount = readDeviceBootCount(),
-                    nowMs = nowMs,
-                )
-                if (snap != cur) healthStateStore.saveStepLedger(snap)
-                snap
-            }
-            return@withContext HardwareStepReadResult.Ready(
-                todaySteps = rolled.todaySteps,
-                updatedAtMs = rolled.updatedAtMs.takeIf { it > 0L } ?: nowMs,
-            )
-        }
-
-        return@withContext HardwareStepReadResult.Ready(
-            todaySteps = 0,
-            updatedAtMs = nowMs,
-        )
+        HardwareStepReadResult.Ready(todaySteps = 0, updatedAtMs = 0L, estimated = true, fresh = false)
     }
 
     private suspend fun recordRawSampleLocked(
         rawSample: Float,
         todayDateIso: String,
         nowMs: Long,
+        grant: String,
     ): StepCounterLedgerState = ledgerMutex.withLock {
-        val previous = healthStateStore.readStepLedger()
+        if (grant != activeGrant()) return@withLock StepCounterLedgerState()
+        val previous = healthStateStore.readStepLedger().takeIf { it.grantId == grant } ?: StepCounterLedgerState()
         val bootCount = readDeviceBootCount()
         val bootTimeMs = computeDeviceBootTimeMs(nowMs)
         val startOfTodayMs = startOfDateEpochMs(todayDateIso)
@@ -452,7 +445,7 @@ class HardwareStepCounterEngine @Inject constructor(
             bootTimeMs = bootTimeMs,
             startOfTodayMs = startOfTodayMs,
         )
-        healthStateStore.saveStepLedger(updated)
+        healthStateStore.saveStepLedger(updated.copy(grantId = grant))
         lastPersistedRawCounter = rawSample
         lastPersistedAtMs = nowMs
         lastPersistedDateIso = todayDateIso

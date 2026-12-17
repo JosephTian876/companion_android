@@ -1,11 +1,9 @@
 package com.companion.space.feature.map
 
-import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import com.companion.space.ui.theme.rememberDecorativeFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -30,6 +28,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.companion.space.ui.components.CompanionAvatar
 import com.companion.space.ui.theme.BotanicalTheme
-import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -80,6 +79,8 @@ fun DualCityTileMapCanvas(
     userPoint: LatLngPoint?,
     companionPoint: LatLngPoint?,
     gatewayBaseUrl: String?,
+    pairingId: String,
+    allowExternalTiles: Boolean,
     tileLoader: DualCityTileLoader?,
     showOpenEarthPill: Boolean,
     onOpenLiveEarth: () -> Unit,
@@ -115,36 +116,33 @@ fun DualCityTileMapCanvas(
         )
     }
 
-    val loadedBitmaps = remember { mutableStateMapOf<String, Bitmap>() }
-
-    LaunchedEffect(visibleTiles, gatewayBaseUrl, colors.isDark, tileLoader) {
-        val loader = tileLoader ?: return@LaunchedEffect
-        visibleTiles.forEach { tile ->
-            val key = "${if (colors.isDark) "d" else "l"}_${tile.z}_${tile.x}_${tile.y}"
-            if (!loadedBitmaps.containsKey(key)) {
-                loader.peekCachedTile(tile.z, tile.x, tile.y, colors.isDark)?.let { cached ->
-                    loadedBitmaps[key] = cached
-                    return@forEach
-                }
-                launch {
-                    val bmp = loader.loadTile(
-                        z = tile.z,
-                        x = tile.x,
-                        y = tile.y,
-                        gatewayBaseUrl = gatewayBaseUrl,
-                        isDarkTheme = colors.isDark,
-                    )
-                    if (bmp != null) {
-                        loadedBitmaps[key] = bmp
-                    }
-                }
+    val loaded = remember(gatewayBaseUrl, pairingId, allowExternalTiles, colors.isDark) {
+        mutableStateMapOf<Triple<Int, Int, Int>, RasterTile>()
+    }
+    val visibleIds = remember(visibleTiles) { visibleTiles.map { Triple(it.z, it.x, it.y) }.distinct() }
+    for (tile in visibleIds) {
+        key(tile, gatewayBaseUrl, pairingId, allowExternalTiles, colors.isDark) {
+            DisposableEffect(loaded, tileLoader) {
+                onDispose { loaded.remove(tile) }
+            }
+            LaunchedEffect(loaded, tileLoader) {
+                val loader = tileLoader ?: return@LaunchedEffect
+                val result = loader.loadTile(
+                    tile.first, tile.second, tile.third, gatewayBaseUrl, colors.isDark,
+                    pairingId, allowExternalTiles,
+                )
+                if (result != null) loaded[tile] = result
             }
         }
     }
+    val arc = remember(userPoint, companionPoint) {
+        if (userPoint != null && companionPoint != null) {
+            DualCityTileMapMath.sampleGeodesicArc(userPoint, companionPoint, steps = 44)
+        } else emptyList()
+    }
 
     // Keep State<Float> references and read `.value` EXCLUSIVELY inside Canvas DrawScope -> 0 recompositions/frame!
-    val transition = rememberInfiniteTransition(label = "dual_city_tile_arc")
-    val pulseTState = transition.animateFloat(
+    val pulseTState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -153,7 +151,7 @@ fun DualCityTileMapCanvas(
         ),
         label = "arc_traveler",
     )
-    val pinPulseState = transition.animateFloat(
+    val pinPulseState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -229,8 +227,7 @@ fun DualCityTileMapCanvas(
 
                     // 2. Real crisp raster map tiles drawn edge-to-edge
                     for (tile in visibleTiles) {
-                        val key = "${if (colors.isDark) "d" else "l"}_${tile.z}_${tile.x}_${tile.y}"
-                        val bmp = loadedBitmaps[key] ?: continue
+                        val bmp = loaded[Triple(tile.z, tile.x, tile.y)]?.bitmap ?: continue
                         val left = floor(tile.drawLeftPx).toInt()
                         val top = floor(tile.drawTopPx).toInt()
                         val tileDim = ceil(tile.drawSizePx).toInt() + 1
@@ -243,8 +240,7 @@ fun DualCityTileMapCanvas(
 
                     // 3. Exact spherical geodesic great-circle arc connecting user <-> companion
                     if (userPoint != null && companionPoint != null) {
-                        val arcGeo = DualCityTileMapMath.sampleGeodesicArc(userPoint, companionPoint, steps = 44)
-                        val arcPoints = arcGeo.map { pt ->
+                        val arcPoints = arc.map { pt ->
                             val (sx, sy) = DualCityTileMapMath.projectToScreen(pt, unrotatedCamera, w, h)
                             Offset(sx, sy)
                         }
@@ -370,6 +366,16 @@ fun DualCityTileMapCanvas(
                 }
             }
         }
+
+        val sources = loaded.values.map { it.attribution }.distinct()
+        Text(
+            text = sources.joinToString(" · ").ifBlank { "本地示意图" },
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            modifier = Modifier.align(Alignment.BottomStart)
+                .background(Color.Black.copy(alpha = 0.75f))
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+        )
 
         // Top-left subtle compass reset button when rotated away from North
         MapCompassResetButton(

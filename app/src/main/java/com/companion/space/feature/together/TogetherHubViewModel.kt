@@ -14,7 +14,6 @@ import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.data.repository.TogetherRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -42,7 +41,7 @@ data class TogetherHubUiState(
     val errorMessage: String? = null,
 ) {
     val isTogetherReady: Boolean
-        get() = gatewayStatus?.together?.ready == true || gatewayStatus?.together?.available == true
+        get() = gatewayStatus?.together?.ready == true
 }
 
 private data class TogetherCoreBundle(
@@ -69,6 +68,7 @@ class TogetherHubViewModel @Inject constructor(
     val workRoomNavigationEvents: Flow<String> = _workRoomNavigationEvents.receiveAsFlow()
 
     private var createRoomJob: Job? = null
+    private var requestSequence = 0L
     private var elapsedTickerJob: Job? = null
 
     private val coreBundle = combine(
@@ -113,14 +113,16 @@ class TogetherHubViewModel @Inject constructor(
         createRoomJob?.cancel()
         elapsedTickerJob?.cancel()
 
+        val sequence = ++requestSequence
+        pendingWorkRoomUrl.value = null
         isCreatingRoom.value = true
         creatingElapsedSeconds.value = 0
         errorMessage.value = null
 
         elapsedTickerJob = viewModelScope.launch {
-            while (isActive) {
+            while (isActive && sequence == requestSequence) {
                 delay(1_000L)
-                if (isCreatingRoom.value) {
+                if (isCreatingRoom.value && sequence == requestSequence) {
                     creatingElapsedSeconds.value += 1
                 }
             }
@@ -128,16 +130,24 @@ class TogetherHubViewModel @Inject constructor(
 
         createRoomJob = viewModelScope.launch {
             try {
+                val owner = privacySettingsRepository.currentSettings().pairingId
                 val res = withTimeoutOrNull(WORK_ROOM_CREATE_TIMEOUT_MS) {
                     togetherRepository.createTogetherRoom("work")
                 }
-                elapsedTickerJob?.cancel()
-                elapsedTickerJob = null
+                if (sequence != requestSequence || !isActive) return@launch
+                if (owner != privacySettingsRepository.currentSettings().pairingId) {
+                    errorMessage.value = "已切换小屋，请重新进入"
+                    return@launch
+                }
                 when (res) {
                     is GatewayResult.Success -> {
-                        hapticEngine.perform(HapticEmotion.CALL_CONNECT)
-                        pendingWorkRoomUrl.value = res.data.url
-                        _workRoomNavigationEvents.trySend(res.data.url)
+                        val url = res.data.resolvedUrl
+                        if (url.isBlank() || (res.data.mode.isNotBlank() && res.data.mode != "work")) {
+                            errorMessage.value = "小屋未确认可用的工作房间，请核对连接后重试"
+                        } else {
+                            pendingWorkRoomUrl.value = url
+                            _workRoomNavigationEvents.trySend(url)
+                        }
                     }
 
                     is GatewayResult.Error -> {
@@ -152,25 +162,35 @@ class TogetherHubViewModel @Inject constructor(
                         errorMessage.value = "创建「工作协同」房间超时，请检查电脑端陪伴插件状态后重试"
                     }
                 }
-                isCreatingRoom.value = false
-                creatingElapsedSeconds.value = 0
-            } catch (ce: CancellationException) {
-                elapsedTickerJob?.cancel()
-                elapsedTickerJob = null
-                throw ce
+            } finally {
+                if (sequence == requestSequence) {
+                    elapsedTickerJob?.cancel()
+                    elapsedTickerJob = null
+                    isCreatingRoom.value = false
+                    creatingElapsedSeconds.value = 0
+                }
             }
         }
     }
 
     fun cancelWorkRoomCreation() {
+        abandonWorkRequest()
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+    }
+
+    fun abandonWorkRequest() {
+        requestSequence++
         createRoomJob?.cancel()
         createRoomJob = null
         elapsedTickerJob?.cancel()
         elapsedTickerJob = null
+        pendingWorkRoomUrl.value = null
         isCreatingRoom.value = false
         creatingElapsedSeconds.value = 0
-        hapticEngine.perform(HapticEmotion.TAB_TICK)
     }
+
+    fun claimWorkRoom(url: String): Boolean =
+        url.isNotBlank() && pendingWorkRoomUrl.compareAndSet(url, null)
 
     fun consumeWorkRoomUrl() {
         pendingWorkRoomUrl.value = null

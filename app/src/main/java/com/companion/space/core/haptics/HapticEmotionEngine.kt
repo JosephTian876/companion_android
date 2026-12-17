@@ -31,7 +31,7 @@ class HapticEmotionEngine @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile
-    private var currentIntensity: HapticIntensity = HapticIntensity.STANDARD
+    private var currentIntensity = HapticIntensity.OFF
 
     private val vibrator: Vibrator? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -52,7 +52,14 @@ class HapticEmotionEngine @Inject constructor(
     }
 
     override fun perform(emotion: HapticEmotion) {
-        val intensity = currentIntensity
+        vibrate(emotion, currentIntensity)
+    }
+
+    override fun preview(intensity: HapticIntensity) {
+        vibrate(HapticEmotion.COMPANION_REPLY, intensity)
+    }
+
+    private fun vibrate(emotion: HapticEmotion, intensity: HapticIntensity) {
         if (intensity == HapticIntensity.OFF) return
 
         val vib = vibrator ?: return
@@ -64,8 +71,7 @@ class HapticEmotionEngine @Inject constructor(
             HapticIntensity.STANDARD -> 0.85f
         }
 
-        val effect = buildEffect(vib, emotion, scale) ?: return
-        runCatching { vib.vibrate(effect) }
+        runCatching { buildEffect(vib, emotion, scale)?.let { vib.vibrate(it) } }
     }
 
     private fun buildEffect(

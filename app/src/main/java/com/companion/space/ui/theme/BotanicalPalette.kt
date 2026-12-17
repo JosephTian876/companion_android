@@ -303,7 +303,7 @@ object BotanicalPalette {
                 navIslandBackground = base.navIslandBackground.copy(alpha = navAlpha),
                 navIndicator = swatch.lightSoft,
             )
-        }
+        }.withReadableCardInk()
     }
 
     /**
@@ -341,6 +341,40 @@ object BotanicalPalette {
             isDark = isDark,
             frostedDepth = frostedDepth,
         )
+    }
+
+    internal fun BotanicalColors.wallpaperScrim(): Color =
+        background.copy(alpha = if (isDark) 0.56f else 0.44f)
+
+    /** Solve once per theme, against the full range a wallpaper pixel can produce behind a card. */
+    internal fun BotanicalColors.withReadableCardInk(): BotanicalColors {
+        val backdrop = wallpaperScrim().compositeOver(if (isDark) Color.White else Color.Black)
+        val surfaces = listOf(frostedCard, frostedCardStrong).flatMap { card ->
+            val surface = card.compositeOver(backdrop)
+            listOf(surface, specularRimTop.copy(alpha = if (isDark) 0.18f else 0.32f).compositeOver(surface))
+        }
+        val limit = if (isDark) Color.White else Color.Black
+        fun checked(ink: Color) = readableInk(ink, limit, surfaces)
+        return copy(
+            textPrimary = checked(textPrimary),
+            textSecondary = checked(textSecondary),
+            textTertiary = checked(textTertiary),
+            accentPrimary = checked(accentPrimary),
+        )
+    }
+
+
+    /** Keep the original hue until the measured background requires a darker or lighter ink. */
+    internal fun readableInk(ink: Color, limit: Color, surfaces: List<Color>): Color {
+        fun readable(color: Color) = surfaces.all { contrastRatio(color, it) >= 4.5 }
+        if (readable(ink)) return ink
+        var low = 0f
+        var high = 1f
+        repeat(8) {
+            val amount = (low + high) / 2f
+            if (readable(limit.copy(alpha = amount).compositeOver(ink))) high = amount else low = amount
+        }
+        return limit.copy(alpha = high).compositeOver(ink)
     }
 
     /**

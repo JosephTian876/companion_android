@@ -116,7 +116,7 @@ enum class LifeSignalDetailLevel(
         wireValue = "full_raw",
         title = "全量原始共享",
         shortTitle = "全量原始",
-        subtitle = "所选应用的完整通知标题/正文、精确地址、座位/取餐/取件码及真实 Wi-Fi/蓝牙名本地直传",
+        subtitle = "已选生活类通知可包含标题、正文和取件码。敏感应用及未识别应用只传状态",
     ),
     RICH_COMPANION(
         wireValue = "rich_companion",
@@ -128,13 +128,13 @@ enum class LifeSignalDetailLevel(
         wireValue = "balanced",
         title = "平衡伴侣（默认）",
         shortTitle = "平衡伴侣",
-        subtitle = "保留目的地、车次/座位/检票口、店铺与 ETA，自动遮蔽身份证号与完整金额",
+        subtitle = "保留目的地、车次、座位、检票口和预计时间，不附通知正文或取件码",
     ),
     MINIMAL(
         wireValue = "minimal",
         title = "极简状态",
         shortTitle = "极简状态",
-        subtitle = "仅上传状态枚举与时间桶（如 检票中 / 已出餐），不传具体名称与原文",
+        subtitle = "仅分享状态及大致时间，不含具体名称、行程编号和原文",
     );
 
     companion object {
@@ -184,8 +184,13 @@ enum class LifeSignalCategoryGroup(
 ) {
     GOLD_PACK("核心生活包", "日常导航、票务、打车、外卖饮品、快递与极端天气预警"),
     EXPANSION_PACK("扩展场景包", "按需开启电影演出、专注计时、骑行、排号与生鲜酒旅"),
-    SENSITIVE_OPT_IN("高自主扩展类目", "默认未勾选；数据仅直连你自己的电脑，确认后可自由开启"),
+    SENSITIVE_OPT_IN("高自主扩展类目", "需同时选择类别和具体应用，只分享通知状态"),
 }
+
+private val packageNamePattern = Regex("[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+")
+
+fun normalizedPackageName(input: String): String? =
+    input.trim().takeIf { it.length <= 255 && packageNamePattern.matches(it) }?.lowercase()
 
 enum class LifeSignalCategory(
     val wireKey: String,
@@ -232,10 +237,14 @@ data class PrivacySettings(
     // Mandatory opt-in switches (ALL DEFAULT OFF = false!)
     val healthConnectEnabled: Boolean = false,
     val healthStepsEnabled: Boolean = false,
+    val stepGrantId: String = "",
     val healthSleepEnabled: Boolean = false,
     val healthHeartRateEnabled: Boolean = false,
     val healthBloodPressureEnabled: Boolean = false,
     val healthExerciseEnabled: Boolean = false,
+    val healthAverageRateEnabled: Boolean = false,
+    val healthWorkoutDetailsEnabled: Boolean = false,
+    val healthBackgroundEnabled: Boolean = false,
     val nowPlayingEnabled: Boolean = false,
     val gentleRoutineEnabled: Boolean = false,
     val screenHeartbeatEnabled: Boolean = false,
@@ -258,6 +267,9 @@ data class PrivacySettings(
 
     // Location & Activity explicit consent switches (DEFAULT OFF)
     val locationSharingEnabled: Boolean = false,
+    val locationGrantId: String = "",
+    val externalAddressLookup: Boolean = false,
+    val externalMapTiles: Boolean = false,
     val locationShareMode: LocationShareMode = LocationShareMode.OFF,
     val locationPausedUntilEpochMs: Long = 0L,
     val locationActivityNote: String = "",
@@ -294,21 +306,69 @@ data class PrivacySettings(
     val readerVolumeKeyPageTurn: Boolean = false,
 
     // Saved connection metadata (tokens stay ONLY in ResilientTokenVault!)
+    val pairingId: String = "",
     val gatewayBaseUrl: String = "",
     val gatewayFallbackUrls: List<String> = emptyList(),
     val trustedCleartextHosts: List<String> = emptyList(),
     val deviceName: String = "",
     val customRoleAlias: String = "",
 ) {
+    /** An explicit pairing starts with its own grants. Personal files stay on this device. */
+    fun withoutPairingGrants() = copy(
+        gatewayFallbackUrls = emptyList(),
+        customRoleAlias = "",
+        healthConnectEnabled = false,
+        healthStepsEnabled = false,
+        healthSleepEnabled = false,
+        healthHeartRateEnabled = false,
+        healthBloodPressureEnabled = false,
+        healthExerciseEnabled = false,
+        healthAverageRateEnabled = false,
+        healthWorkoutDetailsEnabled = false,
+        healthBackgroundEnabled = false,
+        nowPlayingEnabled = false,
+        gentleRoutineEnabled = false,
+        screenHeartbeatEnabled = false,
+        deviceStatusSharingEnabled = false,
+        lifeSignalsEnabled = false,
+        lifeSignalEnabledCategories = emptySet(),
+        lifeSignalCustomPackages = emptyList(),
+        lifeSignalPersistTransient = false,
+        systemContextSignalsEnabled = false,
+        locationSharingEnabled = false,
+        locationShareMode = LocationShareMode.OFF,
+        externalAddressLookup = false,
+        externalMapTiles = false,
+        locationActivityNote = "",
+        foregroundActivityEnabled = false,
+        homeWifiAnchorHash = "",
+        workWifiAnchorHash = "",
+        homeWifiAnchorLabel = "",
+        workWifiAnchorLabel = "",
+        wifiAnchorSalt = "",
+        activeTripPlanJson = "",
+    )
+
+    fun withHealthEnabled(enabled: Boolean): PrivacySettings = if (enabled) copy(healthConnectEnabled = true)
+        else copy(
+            healthConnectEnabled = false, healthStepsEnabled = false, healthSleepEnabled = false,
+            healthHeartRateEnabled = false, healthBloodPressureEnabled = false,
+            healthExerciseEnabled = false, healthAverageRateEnabled = false,
+            healthWorkoutDetailsEnabled = false, healthBackgroundEnabled = false,
+        )
+
     fun isLocationStealthActive(nowMs: Long = System.currentTimeMillis()): Boolean =
         locationPausedUntilEpochMs > nowMs
 
     val effectiveLocationShareMode: LocationShareMode
-        get() = when {
-            !locationSharingEnabled -> LocationShareMode.OFF
-            locationShareMode == LocationShareMode.OFF -> LocationShareMode.CONTINUOUS_BACKGROUND
-            else -> locationShareMode
-        }
+        get() = if (locationSharingEnabled) locationShareMode else LocationShareMode.OFF
+
+    fun allowsLocationUpdate(visible: Boolean, manual: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean =
+        !isLocationStealthActive(nowMs) && (manual || when (effectiveLocationShareMode) {
+            LocationShareMode.OFF -> false
+            LocationShareMode.FOREGROUND_ONLY -> visible
+            LocationShareMode.CONTINUOUS_BACKGROUND -> true
+        })
 
     /**
      * Strict background location gate: ONLY true when the user explicitly chose
@@ -335,5 +395,25 @@ data class PrivacySettings(
     fun withUnifiedTravelMode(mode: TravelReactionMode): PrivacySettings = copy(
         travelReactionMode = mode,
         proactiveTravelMode = mode.toProactiveTravelMode(),
+    )
+}
+
+/** Reset only visual choices. Personal, privacy, call and input preferences remain in force. */
+fun PrivacySettings.withDefaultAppearance(): PrivacySettings {
+    val defaults = PrivacySettings()
+    return copy(
+        themeMode = defaults.themeMode,
+        accentPalette = defaults.accentPalette,
+        dynamicAvatarThemeEnabled = defaults.dynamicAvatarThemeEnabled,
+        frostedDepth = defaults.frostedDepth,
+        customAvatarPath = "",
+        dayWallpaperPath = "",
+        nightWallpaperPath = "",
+        atmosphereParticlesEnabled = defaults.atmosphereParticlesEnabled,
+        readerFontSizeSp = defaults.readerFontSizeSp,
+        readerLineSpacing = defaults.readerLineSpacing,
+        readerFontChoice = defaults.readerFontChoice,
+        readerPaperTheme = defaults.readerPaperTheme,
+        readerEyeCareFilter = defaults.readerEyeCareFilter,
     )
 }

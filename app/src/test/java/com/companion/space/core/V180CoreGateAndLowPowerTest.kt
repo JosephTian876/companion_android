@@ -15,6 +15,7 @@ import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.discovery.NetworkReconnectMonitor
 import com.companion.space.core.health.HealthConnectBridge
 import com.companion.space.core.location.AdaptiveLocationEngine
+import com.companion.space.core.location.LocationPowerMode
 import com.companion.space.core.location.DozeHeartbeatScheduler
 import com.companion.space.core.location.GeofenceEventType
 import com.companion.space.core.location.LocationShareService
@@ -302,15 +303,19 @@ class V180CoreGateAndLowPowerTest {
                 serverCapabilityCache = capCache,
             )
             val diagItems = diagnosticsRepo.runFullChainHealthCheck()
+            assertFalse(diagItems.single { it.id == "dns_policy" }.detail.contains("DNS"))
+            assertTrue(diagItems.single { it.id == "realtime_connection" }.status != DiagnosticStatus.PASS)
             val mapDiag = diagItems.firstOrNull { it.id == "map_companion" }
             assertNotNull(mapDiag)
             assertEquals(DiagnosticStatus.SKIPPED, mapDiag!!.status)
 
             // 3. CompanionAvatarSyncer never hits /persona/avatar or /map/api/avatar/image, and caches /avatar 404!
+            avatarSyncer.bindPairing("isolated-avatar-owner")
             avatarSyncer.syncAndCacheAvatar(baseUrl, "sess_s1_tok", "")
             val avatarHitsBefore = requestedPaths.count { it == "/avatar" }
             avatarSyncer.syncAndCacheAvatar(baseUrl, "sess_s1_tok", "")
             val avatarHitsAfter = requestedPaths.count { it == "/avatar" }
+            assertTrue("The confirmed owner must have tried the endpoint", avatarHitsBefore > 0)
             assertEquals("Cached /avatar 404 must not be re-polled for same server", avatarHitsBefore, avatarHitsAfter)
 
             // 4. Production ThreeTierReverseGeocoder never hits /map/api/geo/reverse!
@@ -405,7 +410,7 @@ class V180CoreGateAndLowPowerTest {
             assertTrue(tr1 is GatewayResult.Success && tr1.data.serverUnsupported)
 
             val authRepo = StaticTestAuthRepo(baseUrl = s1Url, initialToken = "tok")
-            val momentRepo = MomentRepositoryImpl(authRepo, api, db.momentHistoryDao(), NoOpHapticEngine, gate)
+            val momentRepo = MomentRepositoryImpl(authRepo, api, db.momentHistoryDao(), gate, store, mockk(), context)
             val mom1 = momentRepo.sendMoment(momentReq)
             assertTrue("Moment 404 must degrade to local-only Success, got $mom1", mom1 is GatewayResult.Success)
             val mom1Data = (mom1 as GatewayResult.Success).data
@@ -646,6 +651,12 @@ class V180CoreGateAndLowPowerTest {
             assertTrue("Expected Success after 401 refresh retry, got $result", result is GatewayResult.Success)
             assertEquals(1, authRepo.refreshCallCount.get())
             assertEquals(listOf("Bearer expired_tok", "Bearer fresh_tok"), receivedAuthHeaders)
+            assertNull(manager.pushSystemContextNow(
+                forcePush = true,
+                snapshotOverride = snap,
+                nowMs = snap.updatedAtMs + 7_200_001L,
+            ))
+            assertEquals(2, callCounter.get())
         } finally {
             dsScope.cancel()
             server.shutdown()
@@ -745,7 +756,13 @@ class V180CoreGateAndLowPowerTest {
         val engine = AdaptiveLocationEngine(context)
         engine.setWifiAnchorOverrideForTest("home")
         assertTrue(engine.isAnchoredAtHomeOrWorkWifi())
+        for (next in LocationPowerMode.entries) {
+            engine.applyPowerMode(next)
+            assertEquals(LocationPowerMode.LOW_POWER_GEOFENCE, engine.powerMode.value)
+        }
         assertNull(engine.requestBackgroundHighPrecisionBurstFix())
+        assertEquals(46_000L, com.companion.space.core.location.sensorSampleTimeMs(6_000_000_000, 10_000_000_000, 50_000))
+        assertNull(com.companion.space.core.location.sensorSampleTimeMs(1L, 20_000_000_000L, 60_000L))
 
         // 2. StepWakeAccumulator requires >= 20 steps within 15 seconds (1 step or 19 steps never wakes!)
         val acc = StepWakeAccumulator()

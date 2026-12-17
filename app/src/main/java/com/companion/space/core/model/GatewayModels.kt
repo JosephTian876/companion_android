@@ -31,6 +31,7 @@ data class GatewayHealthResponse(
 
 @Serializable
 data class GatewayHealthData(
+    @SerialName("gateway_id") val gatewayId: String = "",
     val service: String = "",
     @SerialName("api_version") val apiVersion: String = "1.0",
     @SerialName("min_supported_api_version") val minSupportedApiVersion: String = "1.0",
@@ -98,6 +99,9 @@ data class AuthSessionData(
     @SerialName("api_version") val apiVersion: String = "1.0",
     @SerialName("role_name") val roleName: String? = null,
     @SerialName("grace_retry") val graceRetry: Boolean = false,
+    @SerialName("gateway_id") val gatewayId: String = "",
+    @SerialName("persona_id") val personaId: String = "",
+    val capabilities: GatewayCapabilities = GatewayCapabilities(),
 )
 
 data class ParsedQrPairingUri(
@@ -110,6 +114,9 @@ data class ParsedQrPairingUri(
 
 @Serializable
 data class GatewayStatusData(
+    @SerialName("gateway_id") val gatewayId: String = "",
+    @SerialName("persona_id") val personaId: String = "",
+    @SerialName("device_id") val deviceId: String = "",
     @SerialName("api_version") val apiVersion: String = "1.0",
     val paired: Boolean = false,
     @SerialName("user_id") val userId: String = "",
@@ -150,6 +157,12 @@ object FlexibleCapabilityFlagSerializer : KSerializer<Boolean> {
 
 @Serializable
 data class GatewayCapabilities(
+    @SerialName("refresh_retry_nonce") val refreshRetryNonce: Boolean = false,
+    @SerialName("moment_receipts") val momentReceipts: Boolean = false,
+    @SerialName("location_receipts") val locationReceipts: Boolean = false,
+    @SerialName("travel_plan_revision") val travelPlanRevision: Boolean = false,
+    @SerialName("memory_summary") val memorySummary: Boolean? = null,
+    @SerialName("health_snapshot_patch") val healthSnapshotPatch: Boolean = false,
     val room: Boolean = false,
     val call: Boolean = false,
     val watch: Boolean = false,
@@ -271,7 +284,7 @@ data class CompanionWeather(
     val label: String = "",
     val icon: String = "clear",
     @SerialName("temperature_c") val temperatureC: Double? = null,
-    @SerialName("is_night") val isNight: Boolean = false,
+    @SerialName("is_night") val isNight: Boolean? = null,
     @SerialName("weather_code") val weatherCode: Int? = null,
     @SerialName("adverse_level") val adverseLevel: Int? = null,
 )
@@ -340,6 +353,10 @@ data class LocationUploadRequest(
     @SerialName("satellites_used") val satellitesUsed: Int? = null,
     @SerialName("avg_cn0_db_hz") val avgCn0DbHz: Double? = null,
     @SerialName("dual_freq_l5") val dualFreqL5: Boolean? = null,
+    @SerialName("request_id") val requestId: String = "",
+    @SerialName("expected_gateway_id") val expectedGatewayId: String = "",
+    @SerialName("expected_user_id") val expectedUserId: String = "",
+    @SerialName("expected_persona_id") val expectedPersonaId: String = "",
 )
 
 @Serializable
@@ -372,7 +389,6 @@ data class TravelEventUploadRequest(
     @SerialName("reaction_mode") val reactionMode: String = "milestones",
     @SerialName("proactive_travel_mode") val proactiveTravelMode: String? = null,
     val source: String? = null,
-    @SerialName("trail_points") val trailPoints: List<List<Double>> = emptyList(),
 )
 
 @Serializable
@@ -405,6 +421,9 @@ data class TripPlan(
     val source: String = "",
 )
 
+@Serializable
+data class TripPlanRecord(val plan: TripPlan?, val revision: Long? = null)
+
 data class TravelLiveSnapshot(
     val phase: String = "idle", // idle | departed | commuting | airport | in_flight | arrived
     val mode: String = "unknown", // walk | bike | car | transit | rail | flight | unknown
@@ -417,6 +436,9 @@ data class TravelLiveSnapshot(
     val cabinPressureDropDetected: Boolean = false,
     val airplaneModeOn: Boolean = false,
     val activePlan: TripPlan? = null,
+    val planVersion: String = "",
+    val planSyncMessage: String = "",
+    val planConflict: TripPlanRecord? = null,
     val lastEventType: String = "",
     val lastEventAtMs: Long = 0L,
     val pendingQueueCount: Int = 0,
@@ -465,6 +487,8 @@ data class LocationSnapshot(
     @JsonNames("home_base_city")
     val homeCity: String = "",
     @SerialName("distance_from_home_km") val distanceFromHomeKm: Double? = null,
+    @SerialName("request_id") val requestId: String = "",
+    val accepted: Boolean? = null,
 ) {
     val homeBaseCity: String
         get() = homeCity
@@ -593,6 +617,7 @@ data class LifeSignalCardPayload(
 
 @Serializable
 data class SystemContextSignalPayload(
+    @SerialName("ttl_seconds") val ttlSeconds: Int = 7_200,
     @SerialName("wifi_anchor") val wifiAnchor: String? = null,
     @SerialName("wifi_ssid") val wifiSsid: String? = null,
     @SerialName("audio_route") val audioRoute: String? = null,
@@ -605,9 +630,9 @@ data class SystemContextSignalPayload(
     @SerialName("next_alarm_epoch_sec") val nextAlarmEpochSec: Double? = null,
     @SerialName("is_early_rise") val isEarlyRise: Boolean = false,
     @SerialName("battery_percent") val batteryPercent: Double? = null,
-    val charging: Boolean = false,
-    @SerialName("low_battery_alert") val lowBatteryAlert: Boolean = false,
-    @SerialName("morning_unplug") val morningUnplug: Boolean = false,
+    val charging: Boolean? = null,
+    @SerialName("low_battery_alert") val lowBatteryAlert: Boolean? = null,
+    @SerialName("morning_unplug") val morningUnplug: Boolean? = null,
     @SerialName("captured_at") val capturedAt: Double = 0.0,
 )
 
@@ -624,7 +649,8 @@ data class LifeSignalBatchRequest(
 
 @Serializable
 data class LifeSignalPushResponse(
-    val accepted: Boolean = true,
+    val accepted: Boolean = false,
+    @SerialName("driving_quiet_shield") val drivingQuietShield: Boolean? = null,
     val count: Int = 0,
     val serverUnsupported: Boolean = false,
 )
@@ -732,6 +758,7 @@ data class HealthSnapshotWorkoutPayload(
 
 @Serializable
 data class HealthSnapshotDayPayload(
+    @SerialName("update_fields") val updateFields: List<String>? = null,
     val date: String, // YYYY-MM-DD
     val sleep: HealthSnapshotSleepPayload? = null,
     @SerialName("resting_hr") val restingHr: Int? = null,
@@ -754,7 +781,7 @@ data class HealthSnapshotUploadRequest(
 
 @Serializable
 data class HealthSnapshotUploadReceipt(
-    val accepted: Boolean = true,
+    val accepted: Boolean = false,
     @SerialName("days_written") val daysWritten: Int = 0,
     val serverUnsupported: Boolean = false,
 )
@@ -781,7 +808,8 @@ data class CompanionMemorySummary(
     val available: Boolean = true,
     @SerialName("total_memories")
     @JsonNames("total", "count", "memory_count")
-    val totalMemories: Int = 0,
+    val totalMemories: Int? = null,
+    val counts: Map<String, Int> = emptyMap(),
     val summary: String = "",
     @JsonNames("recent_highlights", "items", "memories", "entries")
     val highlights: List<CompanionMemoryHighlight> = emptyList(),
@@ -791,7 +819,7 @@ data class CompanionMemorySummary(
     @SerialName("updated_at") val updatedAt: Double = 0.0,
 ) {
     val hasVisibleContent: Boolean
-        get() = available && (summary.isNotBlank() || highlights.any { it.displayText.isNotBlank() } || totalMemories > 0)
+        get() = available && (summary.isNotBlank() || highlights.any { it.displayText.isNotBlank() } || totalMemories != null)
 }
 
 @Serializable
@@ -800,7 +828,29 @@ data class MomentLocationPayload(
     val longitude: Double,
     @SerialName("coord_system") val coordSystem: String = "wgs84",
     val label: String = "",
-)
+    @SerialName("captured_at") val capturedAt: Double = 0.0,
+) {
+    fun isRecent(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs - (capturedAt * 1000).toLong() in 0L..540_000L
+}
+
+fun LocationSnapshot.asSharePreview(nowMs: Long = System.currentTimeMillis()): MomentLocationPayload? {
+    val ageMs = nowMs - (capturedAt * 1000).toLong()
+    if (!available || ageMs !in 0L..540_000L || (latitude == 0.0 && longitude == 0.0)) return null
+    val precision = when (addressPrecision) {
+        "precise" -> 1_000_000.0
+        "street" -> 1_000.0
+        else -> 100.0
+    }
+    val lat = kotlin.math.round(latitude * precision) / precision
+    val lon = kotlin.math.round(longitude * precision) / precision
+    val label = when (addressPrecision) {
+        "precise" -> resolvedPreview
+        "street" -> resolvedAmap?.streetLabel.orEmpty()
+        else -> resolvedAmap?.areaLabel.orEmpty()
+    }.ifBlank { LocationSnapshot.formatHumanCoordinateLabel(lat, lon) }
+    return MomentLocationPayload(lat, lon, coordSystem, label, capturedAt)
+}
 
 @Serializable
 data class MomentUploadRequest(
@@ -816,6 +866,11 @@ data class MomentUploadRequest(
     @SerialName("pin_to_map") val pinToMap: Boolean = false,
     @SerialName("deliver_to_chat") val deliverToChat: Boolean = true,
     @SerialName("idempotency_key") val idempotencyKey: String? = null,
+    @SerialName("expected_gateway_id") val expectedGatewayId: String? = null,
+    @SerialName("expected_user_id") val expectedUserId: String? = null,
+    @SerialName("expected_persona_id") val expectedPersonaId: String? = null,
+    @kotlinx.serialization.Transient val pairingId: String = "",
+    @kotlinx.serialization.Transient val locationGrantId: String = "",
     // CEP v2 voice & media contract fields
     @SerialName("media_type") val mediaType: String? = null,
     @SerialName("audio_base64") val audioBase64: String? = null,
@@ -840,9 +895,31 @@ data class MomentUploadResult(
     val mapPinId: String? = null,
     @SerialName("map_pin_reason") val mapPinReason: String? = null,
     @SerialName("received_at") val receivedAt: Double = 0.0,
+    @SerialName("idempotency_key") val idempotencyKey: String? = null,
+    @SerialName("delivery_status") val deliveryStatus: String = "",
+    @kotlinx.serialization.Transient val historySaved: Boolean = true,
     val unsupportedOnServer: Boolean = false,
     val savedLocalOnly: Boolean = false,
 ) {
+    val confirmedChat: Boolean
+        get() = !isSavedLocalOnly && momentId.isNotBlank() && deliveredToChat &&
+            (deliveryStatus.isBlank() || deliveryStatus == "delivered")
+
+    fun receiptLabel(requestedMap: Boolean = false): String {
+        val chat = when {
+            isSavedLocalOnly -> "仅保存在本机"
+            confirmedChat -> "已记入对话"
+            momentId.isNotBlank() && deliveryStatus in setOf("failed", "not_requested") -> "小屋已收到，未记入对话"
+            momentId.isNotBlank() -> "小屋已收到，对话状态待确认"
+            else -> "暂时无法确认送达"
+        }
+        return when {
+            !requestedMap || isSavedLocalOnly -> chat
+            pinnedToMap -> "$chat，已保存到地图"
+            else -> "$chat，地图未确认保存"
+        }
+    }
+
     val isSavedLocalOnly: Boolean
         get() = savedLocalOnly || unsupportedOnServer
 
@@ -879,13 +956,14 @@ data class RoomCreateRequest(
     val client: String = "android_native",
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class RoomCreateResult(
     val url: String = "",
     @SerialName("join_url") val joinUrl: String = "",
     @SerialName("room_url") val roomUrl: String = "",
     @SerialName("room_id") val roomId: String = "",
-    val mode: String = "",
+    @kotlinx.serialization.json.JsonNames("room_mode") val mode: String = "",
     @SerialName("game_type") val gameType: String = "",
     val engine: String = "",
     @SerialName("reused_room") val reusedRoom: Boolean = false,
@@ -1799,7 +1877,30 @@ data class VirtualWorldRoute(
 )
 
 @Serializable
+data class SceneAction(
+    val command: String,
+    val label: String,
+    val mood: String? = null,
+) {
+    val supported: Boolean
+        get() = command in setOf("join", "observe", "leave") ||
+            (command == "set_mood" && !mood.isNullOrBlank())
+}
+
+data class SceneReply(
+    val text: String,
+    val historyRecorded: Boolean? = null,
+    val memorySynced: Boolean? = null,
+    val delivered: Boolean? = null,
+    val memoryStatus: String? = null,
+    val deliveryStatus: String? = null,
+    val deduplicated: Boolean? = null,
+)
+
+@Serializable
 data class MapSceneState(
+    val worldId: String = "",
+    val roleId: String = "",
     val worldName: String = "",
     val placeName: String = "",
     val roomName: String = "",
@@ -1807,7 +1908,7 @@ data class MapSceneState(
     val weatherLabel: String = "",
     val timeLabel: String = "",
     val narrative: String = "",
-    val actions: List<String> = emptyList(),
+    val actions: List<SceneAction> = emptyList(),
     val activeSpaceId: String = "",
     val backdropImageUrl: String = "",
     val indoorSpaces: List<IndoorSpaceLayout> = emptyList(),

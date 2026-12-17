@@ -16,7 +16,6 @@ import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
@@ -31,8 +30,6 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.companion.space.ui.theme.BotanicalRadius
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * Flagship 4x2 Jetpack Glance Dual-City Sky Widget ("双城天色"):
@@ -47,23 +44,19 @@ class CompanionDualCityWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Responsive(WidgetResponsiveLayout.DUAL_CITY_SIZES)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = WidgetStateStore.readSnapshot(context)
-        val avatarBitmap = withContext(Dispatchers.IO) {
-            WidgetStateStore.loadWidgetAvatarBitmap(snapshot.cachedAvatarLocalPath)
-        }
-        val primarySpec = WidgetActionRouting.resolveDualCityPrimaryAction(snapshot.mapEnabled)
-        val primaryIntent = WidgetActionRouting.buildMainActivityIntent(
-            context = context,
-            quickAction = primarySpec.quickAction.ifBlank { null },
-            targetRoute = primarySpec.targetRoute,
-        )
-        val openMomentIntent = WidgetActionRouting.buildMainActivityIntent(
-            context = context,
-            quickAction = WidgetActionRouting.ACTION_OPEN_MOMENT,
-            targetRoute = WidgetActionRouting.ROUTE_MOMENT,
-        )
+        provideWidget(context) { snapshot, avatarBitmap ->
+            val primarySpec = WidgetActionRouting.resolveDualCityPrimaryAction(snapshot.mapEnabled)
+            val primaryIntent = WidgetActionRouting.buildMainActivityIntent(
+                context = context,
+                quickAction = primarySpec.quickAction.ifBlank { null },
+                targetRoute = primarySpec.targetRoute,
+            )
+            val openMomentIntent = WidgetActionRouting.buildMainActivityIntent(
+                context = context,
+                quickAction = WidgetActionRouting.ACTION_OPEN_MOMENT,
+                targetRoute = WidgetActionRouting.ROUTE_MOMENT,
+            )
 
-        provideContent {
             BotanicalGlanceTheme(snapshot = snapshot) { palette ->
                 DualCityContent(
                     snapshot = snapshot,
@@ -86,9 +79,11 @@ class CompanionDualCityWidget : GlanceAppWidget() {
     ) {
         val tier = WidgetResponsiveLayout.resolveDualCityTier(LocalSize.current)
         val isWide = tier == WidgetLayoutTier.EXPANDED
-        val themeMode = BotanicalGlanceThemeResolver.parseThemeMode(snapshot.themeModeName)
+        val themeMode = palette.themeMode
         val userTime = snapshot.formattedUserTime()
-        val companionTime = snapshot.companionLocalTime.ifBlank { userTime }
+        val companionTime = snapshot.companionLocalTime
+        val hasUserWeather = snapshot.userWeatherLabel.isNotBlank() || snapshot.userWeatherCode != null
+        val hasCompanionWeather = snapshot.companionWeatherLabel.isNotBlank() || snapshot.companionWeatherCode != null
 
         val userSky = DualCitySkyResolver.resolveSkyMood(
             condition = snapshot.userWeatherCondition,
@@ -100,7 +95,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
         val companionSky = DualCitySkyResolver.resolveSkyMood(
             condition = snapshot.companionWeatherCondition,
             label = snapshot.companionWeatherLabel,
-            isNight = snapshot.companionIsNight,
+            isNight = snapshot.companionIsNight == true,
             localTimeHhMm = companionTime,
             weatherCode = snapshot.companionWeatherCode,
         )
@@ -216,7 +211,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                 ) {
                     val userCityLabel = snapshot.userCity.ifBlank { "你这边" }
                     Text(
-                        text = "${userSky.glyph} 你 · $userCityLabel",
+                        text = "${if (hasUserWeather) userSky.glyph else "◷"} 你 · $userCityLabel",
                         style = TextStyle(
                             color = userSky.toInkProvider(themeMode),
                             fontSize = 12.sp,
@@ -226,7 +221,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                     )
                     val userMeta = listOf(
                         userTime,
-                        snapshot.userWeatherLabel.ifBlank { userSky.label },
+                        if (hasUserWeather) snapshot.userWeatherLabel.ifBlank { userSky.label } else "",
                         snapshot.formattedUserTemp(),
                     ).filter { it.isNotBlank() }.joinToString(" · ")
                     Text(
@@ -252,7 +247,7 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                 ) {
                     val compCityLabel = snapshot.companionCity.ifBlank { snapshot.roleName }
                     Text(
-                        text = "${companionSky.glyph} $compCityLabel",
+                        text = "${if (hasCompanionWeather) companionSky.glyph else "◷"} $compCityLabel",
                         style = TextStyle(
                             color = companionSky.toInkProvider(themeMode),
                             fontSize = 12.sp,
@@ -262,11 +257,11 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                     )
                     val compMeta = listOf(
                         companionTime,
-                        snapshot.companionWeatherLabel.ifBlank { companionSky.label },
+                        if (hasCompanionWeather) snapshot.companionWeatherLabel.ifBlank { companionSky.label } else "",
                         snapshot.formattedCompanionTemp(),
                     ).filter { it.isNotBlank() }.joinToString(" · ")
                     Text(
-                        text = compMeta,
+                        text = compMeta.ifBlank { "等待同步" },
                         style = TextStyle(
                             color = companionSky.toInkProvider(themeMode),
                             fontSize = 12.sp,

@@ -1,14 +1,14 @@
 package com.companion.space.ui.theme
 
+import com.companion.space.ui.theme.BotanicalPalette.withReadableCardInk
+
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.Base64
+import com.companion.space.core.media.decodeAvatarThumbnail
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cbrt
@@ -321,28 +321,8 @@ object AvatarDynamicThemeEngine {
      */
     suspend fun extractSeedFromAvatarSource(avatarSource: String): AvatarSeedExtractionResult? =
         withContext(Dispatchers.IO) {
-            val trimmed = avatarSource.trim()
-            if (trimmed.isBlank()) return@withContext null
-
-            val bitmap = runCatching {
-                when {
-                    trimmed.startsWith("data:image", ignoreCase = true) -> {
-                        val commaIdx = trimmed.indexOf(',')
-                        if (commaIdx <= 0 || commaIdx >= trimmed.lastIndex) return@runCatching null
-                        val bytes = Base64.decode(trimmed.substring(commaIdx + 1).trim(), Base64.DEFAULT)
-                        decodeDownsampledBytes(bytes)
-                    }
-
-                    trimmed.startsWith("/") || trimmed.startsWith("file://", ignoreCase = true) -> {
-                        val file = File(trimmed.removePrefix("file://"))
-                        if (!file.exists() || !file.isFile || file.length() <= 0L) return@runCatching null
-                        decodeDownsampledFile(file)
-                    }
-
-                    else -> null
-                }
-            }.getOrNull() ?: return@withContext null
-
+            val bitmap = decodeAvatarThumbnail(avatarSource, MAX_DECODE_DIMENSION_PX * 2)
+                ?: return@withContext null
             try {
                 extractSeedFromBitmap(bitmap)
             } finally {
@@ -577,7 +557,7 @@ object AvatarDynamicThemeEngine {
                 switchUncheckedBorder = switchUncheckedBorder,
                 switchThumb = Color(0xFFFFFFFF),
             )
-        }
+        }.withReadableCardInk()
     }
 
     /**
@@ -710,43 +690,6 @@ object AvatarDynamicThemeEngine {
             }
         }
         return best
-    }
-
-    private fun decodeDownsampledFile(file: File): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        file.inputStream().buffered().use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        }
-        val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight)
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        return file.inputStream().buffered().use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        }
-    }
-
-    private fun decodeDownsampledBytes(bytes: ByteArray): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight)
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-    }
-
-    private fun computeInSampleSize(width: Int, height: Int): Int {
-        if (width <= 0 || height <= 0) return 1
-        var sample = 1
-        while ((width / sample) > MAX_DECODE_DIMENSION_PX * 2 ||
-            (height / sample) > MAX_DECODE_DIMENSION_PX * 2
-        ) {
-            sample *= 2
-        }
-        return sample
     }
 
     private fun srgbToLinear(c: Double): Double {

@@ -1,6 +1,8 @@
 package com.companion.space.tile
 
+import android.content.Intent
 import android.os.Build
+import com.companion.space.MainActivity
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.companion.space.core.datastore.PrivacySettingsStore
@@ -33,12 +35,20 @@ class LocationShareTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (isLocked) unlockAndRun(::changeSharing) else changeSharing()
+    }
+
+    private fun changeSharing() {
         tileScope.launch {
             val settings = privacySettingsStore.currentSettings()
             if (settings.locationSharingEnabled && !settings.isLocationStealthActive()) {
                 locationRepository.stopSharing()
             } else {
-                locationRepository.startSharing()
+                val intent = Intent(this@LocationShareTileService, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(MomentSnapTileService.EXTRA_QUICK_ACTION, "open_location_privacy")
+                }
+                openFromTile(intent, requestCode = 3108)
             }
             refreshTileState()
         }
@@ -58,8 +68,8 @@ class LocationShareTileService : TileService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
                 settings.isLocationStealthActive() -> "隐身暂停中"
-                active -> "共享守护中"
-                else -> "已关闭"
+                active -> "点击停止共享"
+                else -> "选择共享方式"
             }
         }
         tile.updateTile()

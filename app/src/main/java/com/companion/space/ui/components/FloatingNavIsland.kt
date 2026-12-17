@@ -1,5 +1,6 @@
 package com.companion.space.ui.components
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -20,6 +21,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -50,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -143,6 +152,17 @@ data class FloatingNavIslandMetrics(
     val slotWidthDp: Float,
 ) {
     companion object {
+        val verticalPadding = 10.dp
+        val railWidth = 72.dp
+
+        fun useMapRail(widthDp: Int, heightDp: Int): Boolean =
+            widthDp >= 480 && heightDp in 1..479 && widthDp > heightDp
+
+        fun height(fontScale: Float) = if (fontScale > 1.45f) 76.dp else 64.dp
+
+        fun bottomClearance(fontScale: Float) = height(fontScale) + verticalPadding * 2
+
+
         /**
          * Computes responsive horizontal paddings and per-tab slot width ensuring comfortable
          * ~80.5dp+ slots in 4-Tab mode on compact 360dp screens and clean zero-clipping 5-Tab slots.
@@ -187,8 +207,13 @@ fun FloatingNavIsland(
     modifier: Modifier = Modifier,
     tabs: List<MainTab> = MainTab.FULL_MAP_TABS,
     enableBackdropBlur: Boolean = true,
+    useRail: Boolean = false,
 ) {
     val activeTabs = remember(tabs) { tabs.ifEmpty { MainTab.PURE_COMPANION_TABS } }
+    if (useRail) {
+        MapNavigationRail(selectedTab, activeTabs, onSelectTab, onHaptic, modifier)
+        return
+    }
     val colors = BotanicalTheme.colors
     val frostedDepth = BotanicalTheme.frostedDepth
     val selectedIndex = activeTabs.indexOf(selectedTab).coerceIn(0, activeTabs.lastIndex)
@@ -196,6 +221,7 @@ fun FloatingNavIsland(
     val islandShape = BotanicalRadius.NavIslandOuterShape
     val outerHorizontalPadding = if (activeTabs.size <= 4) 14.dp else 12.dp
     val innerHorizontalPadding = 5.dp
+    val islandHeight = FloatingNavIslandMetrics.height(LocalDensity.current.fontScale)
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     // Read animated index exclusively inside graphicsLayer { ... } for zero layout invalidations.
@@ -208,16 +234,26 @@ fun FloatingNavIsland(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .drawWithCache {
+                val base = colors.background
+                val fade = androidx.compose.ui.graphics.Brush.verticalGradient(
+                    0f to base.copy(alpha = 0f),
+                    0.35f to base.copy(alpha = 0.93f),
+                    1f to base,
+                    endY = 66.dp.toPx(),
+                )
+                onDrawBehind { drawRect(fade) }
+            }
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-            .padding(horizontal = outerHorizontalPadding, vertical = 10.dp),
+            .padding(horizontal = outerHorizontalPadding, vertical = FloatingNavIslandMetrics.verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 480.dp)
-                .height(64.dp)
+                .height(islandHeight)
                 .botanicalFrostedGlassBackdrop(
                     cornerRadius = islandCornerRadius,
                     frostedDepth = frostedDepth,
@@ -342,6 +378,82 @@ fun FloatingNavIsland(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Keep the map's vertical space available in a short landscape window. */
+@Composable
+private fun MapNavigationRail(
+    selectedTab: MainTab,
+    tabs: List<MainTab>,
+    onSelectTab: (MainTab) -> Unit,
+    onHaptic: (HapticEmotion) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BotanicalTheme.colors
+    val railInsets = WindowInsets.systemBars
+        .union(WindowInsets.displayCutout)
+        .only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)
+    Surface(
+        modifier = modifier
+            .windowInsetsPadding(railInsets)
+            .width(FloatingNavIslandMetrics.railWidth)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        shape = BotanicalRadius.NavIslandOuterShape,
+        color = colors.navIslandBackground,
+        border = BorderStroke(1.dp, colors.hairlineRim),
+        tonalElevation = 0.dp,
+        shadowElevation = if (colors.isDark) 10.dp else 5.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .selectableGroup()
+                .padding(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            for (tab in tabs) {
+                val active = tab == selectedTab
+                val tint by animateColorAsState(
+                    targetValue = if (active) colors.accentPrimary else colors.textSecondary,
+                    animationSpec = BotanicalMotion.effectsDefault(),
+                    label = "map_rail_tint",
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(BotanicalRadius.NavIslandInnerShape)
+                        .background(if (active) colors.navIndicator else androidx.compose.ui.graphics.Color.Transparent)
+                        .selectable(selected = active, role = Role.Tab) {
+                            if (!active) {
+                                onHaptic(HapticEmotion.TAB_TICK)
+                                onSelectTab(tab)
+                            }
+                        }
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (active) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = tint,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

@@ -18,7 +18,6 @@ import com.companion.space.data.repository.LocalJournalRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.data.repository.TogetherRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,6 +77,9 @@ data class PendingGameLaunch(
     val title: String,
     val roomUrl: String,
     val launchId: Long = 0L,
+    val lobbyVisit: Long = 0L,
+    val pairing: String = "",
+    val expiresAt: Double? = null,
 )
 
 data class GamesUiState(
@@ -125,6 +127,17 @@ private data class GamesInternalState(
     val lastFailedGame: GameCatalogItem? = null,
     val isCreatingRematch: Boolean = false,
     val rematchError: String? = null,
+)
+
+internal data class MatchRecordState(
+    val roomUrl: String = "",
+    val identity: String = "",
+    val result: AutoGameMatchResult? = null,
+    val writing: Boolean = false,
+    val recorded: Boolean = false,
+    val savingNote: Boolean = false,
+    val noteId: Long? = null,
+    val error: String? = null,
 )
 
 @HiltViewModel
@@ -181,6 +194,14 @@ class GamesViewModel private constructor(
 
     private val internal = MutableStateFlow(GamesInternalState())
     private val launchIdSeq = AtomicLong(1L)
+    private var lobbyVisit = 0L
+    private var activeLaunchId = 0L
+
+    fun enterLobby(): Long = ++lobbyVisit
+
+    fun leaveLobby(visit: Long) {
+        if (visit == lobbyVisit) lobbyVisit++
+    }
     private val _launchEvents = Channel<PendingGameLaunch>(Channel.BUFFERED)
     val launchEvents: Flow<PendingGameLaunch> = _launchEvents.receiveAsFlow()
 
@@ -198,6 +219,8 @@ class GamesViewModel private constructor(
     private var lastCancelledGameType: String? = null
     private var lastCancelledAtMs: Long = 0L
     private val matchDeduplicator = GameMatchResultDeduplicator()
+    private val match = MutableStateFlow(MatchRecordState())
+    internal val matchState: StateFlow<MatchRecordState> = match
 
     private val onlineFlow: StateFlow<Boolean> = networkReconnectMonitor?.isOnline ?: MutableStateFlow(true)
 
@@ -225,16 +248,7 @@ class GamesViewModel private constructor(
             .ifBlank { presence.roleName.trim() }
             .ifBlank { "伙伴" }
         val resolvedAvatar = settings.customAvatarPath.trim().ifBlank { presence.avatarUrl }
-        val statsMap = buildMap {
-            stats.forEach { rec ->
-                val rawKey = rec.gameType.lowercase()
-                put(rawKey, rec)
-                val canonicalKey = rawKey.substringAfter(':')
-                if (canonicalKey.isNotBlank() && !containsKey(canonicalKey)) {
-                    put(canonicalKey, rec)
-                }
-            }
-        }
+        val statsMap = stats.associateBy { it.gameType.lowercase() }
         val serverGames: List<GameDescriptor> = gateway?.games?.games.orEmpty()
             .ifEmpty { companionRepository.availableGameCatalog.value }
         val serverReady = gateway?.games?.ready == true ||
@@ -294,6 +308,7 @@ class GamesViewModel private constructor(
         statsMap: Map<String, GameStatsRecord>,
         serverReady: Boolean,
     ): List<GameCatalogItem> {
+        val byKind = serverGames.filter { it.enabled }.groupBy { it.canonicalKind }
         val seenRawIds = linkedSetOf<String>()
         val result = mutableListOf<GameCatalogItem>()
 
@@ -302,7 +317,8 @@ class GamesViewModel private constructor(
             val rawType = desc.resolvedId.trim()
             if (rawType.isBlank() || !seenRawIds.add(rawType.lowercase())) return@forEach
             val canonical = desc.canonicalKind
-            val matchedStats = statsMap[rawType.lowercase()] ?: statsMap[canonical]
+            val matchedStats = statsMap[rawType.lowercase()]
+                ?: statsMap[canonical]?.takeIf { byKind[canonical]?.size == 1 }
             result += GameCatalogMetadataResolver.resolve(
                 descriptor = desc,
                 stats = matchedStats,
@@ -370,6 +386,7 @@ class GamesViewModel private constructor(
      * gateway is still warming up the room/tunnel (prevents HTTP 409 duplicate-room collision).
      */
     fun cancelGameLaunch() {
+        activeLaunchId = 0L
         val cancelledType = internal.value.launchingGameType
         createRoomJob?.cancel()
         createRoomJob = null
@@ -398,6 +415,10 @@ class GamesViewModel private constructor(
     }
 
     private fun startCreateJobForGame(game: GameCatalogItem) {
+        val sequence = launchIdSeq.getAndIncrement()
+        activeLaunchId = sequence
+        val visit = lobbyVisit
+        val pairing = authRepository?.authState?.value?.pairingId.orEmpty()
         elapsedTickerJob?.cancel()
         createRoomJob?.cancel()
 
@@ -416,7 +437,7 @@ class GamesViewModel private constructor(
             while (isActive) {
                 delay(1_000L)
                 internal.update { cur ->
-                    if (cur.launchingGameType == game.gameType) {
+                    if (activeLaunchId == sequence && cur.launchingGameType == game.gameType) {
                         cur.copy(launchingElapsedSeconds = cur.launchingElapsedSeconds + 1)
                     } else {
                         cur
@@ -430,8 +451,15 @@ class GamesViewModel private constructor(
                 val res = withTimeoutOrNull(ROOM_CREATE_UX_TIMEOUT_MS) {
                     togetherRepository.createGameRoom(game.gameType)
                 }
+                if (!isActive || activeLaunchId != sequence) return@launch
                 elapsedTickerJob?.cancel()
                 elapsedTickerJob = null
+                if (pairing != authRepository?.authState?.value?.pairingId.orEmpty()) {
+                    internal.update {
+                        it.copy(launchingGameType = null, launchingGameTitle = null, errorMessage = "已切换小屋，请重新选择")
+                    }
+                    return@launch
+                }
 
                 when (res) {
                     is GatewayResult.Success -> {
@@ -440,8 +468,11 @@ class GamesViewModel private constructor(
                         val launch = PendingGameLaunch(
                             gameType = game.gameType,
                             title = game.title,
-                            roomUrl = res.data.url,
-                            launchId = launchIdSeq.getAndIncrement(),
+                            roomUrl = res.data.resolvedUrl,
+                            launchId = sequence,
+                            lobbyVisit = visit,
+                            pairing = pairing,
+                            expiresAt = res.data.expiresAt,
                         )
                         internal.update {
                             it.copy(
@@ -489,10 +520,11 @@ class GamesViewModel private constructor(
                         }
                     }
                 }
-            } catch (ce: CancellationException) {
-                elapsedTickerJob?.cancel()
-                elapsedTickerJob = null
-                throw ce
+            } finally {
+                if (activeLaunchId == sequence) {
+                    elapsedTickerJob?.cancel()
+                    elapsedTickerJob = null
+                }
             }
         }
     }
@@ -595,27 +627,74 @@ class GamesViewModel private constructor(
      * Automatically records a match outcome strictly ONCE per `roomId` (deduplicated).
      * Returns the canonical outcome (`"win"` | `"loss"` | `"draw"`) if newly recorded, else `null`.
      */
+    fun changeActiveRoom(url: String, sameRound: Boolean) {
+        match.update { if (sameRound) it.copy(roomUrl = url) else MatchRecordState(roomUrl = url) }
+    }
+
+    private fun roundIdentity(roomId: String, gameType: String): String {
+        val auth = authRepository?.authState?.value
+        val scope = listOf(auth?.pairingId, auth?.personaId, gameType, roomId).joinToString("\u0000")
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray())
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+    }
+
     fun recordAutomaticMatchResult(
         roomId: String,
         gameType: String,
         gameTitle: String,
         rawWinner: String,
+        summary: String = "",
     ): String? {
-        val outcome = GameRoomBridge.normalizeOutcome(rawWinner, uiState.value.roleName) ?: return null
-        if (!matchDeduplicator.tryClaim(roomId)) return null
-        recordOutcome(gameType, gameTitle, outcome)
+        val outcome = GameRoomBridge.normalizeOutcome(rawWinner) ?: return null
+        if (roomId.isBlank()) return null
+        val identity = roundIdentity(roomId, gameType)
+        if (!matchDeduplicator.tryClaim(identity)) return null
+        match.value = MatchRecordState(
+            roomUrl = match.value.roomUrl,
+            identity = identity,
+            result = AutoGameMatchResult(roomId, outcome, summary.trim().take(1024)),
+        )
+        recordCurrentRound(gameType, gameTitle)
         return outcome
+    }
+
+    fun recordCurrentRound(gameType: String, gameTitle: String) {
+        val pending = match.value
+        val result = pending.result ?: return
+        if (pending.writing || pending.recorded || pending.identity != roundIdentity(result.roomId, gameType)) return
+        match.update { it.copy(writing = true, error = null) }
+        viewModelScope.launch {
+            val saved = runCatching {
+                togetherRepository.recordRound(pending.identity, gameType, gameTitle, result.outcome)
+            }.getOrNull()
+            if (pending.identity != match.value.identity) return@launch
+            match.update {
+                it.copy(
+                    writing = false, recorded = saved != null,
+                    result = result.copy(outcome = saved ?: result.outcome),
+                    error = if (saved == null) "本局结果尚未记录" else null,
+                )
+            }
+            if (saved != null) hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+        }
     }
 
     fun consumePendingLaunch() {
         internal.update { it.copy(pendingLaunch = null) }
     }
 
-    fun recordOutcome(gameType: String, gameTitle: String, outcome: String) {
-        viewModelScope.launch {
-            togetherRepository.recordGameOutcome(gameType, gameTitle, outcome)
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+    fun claimPendingLaunch(launch: PendingGameLaunch, automatic: Boolean = false): Boolean {
+        if (automatic && launch.lobbyVisit != lobbyVisit) return false
+        val previous = internal.value
+        if (previous.pendingLaunch?.launchId != launch.launchId) return false
+        if (launch.pairing != authRepository?.authState?.value?.pairingId.orEmpty() ||
+            (launch.expiresAt != null && launch.expiresAt > 0.0 && launch.expiresAt * 1000 <= clockMs())
+        ) {
+            internal.update { it.copy(pendingLaunch = null, errorMessage = "这次准备已过期，请重新选择") }
+            return false
         }
+        return launch.roomUrl.isNotBlank() &&
+            internal.compareAndSet(previous, previous.copy(pendingLaunch = null))
     }
 
     suspend fun validateRoomUrlOnIo(url: String): Result<String> =
@@ -647,6 +726,11 @@ class GamesViewModel private constructor(
         onSaved: (Long) -> Unit = {},
     ) {
         val journal = localJournalRepository ?: return
+        val current = match.value
+        if (current.savingNote) return
+        current.noteId?.let { onSaved(it); return }
+        if (current.result != null && current.identity != roundIdentity(current.result.roomId, gameType)) return
+        match.update { it.copy(savingNote = true, error = null) }
         val partner = uiState.value.roleName
         val draft = GameRoomBridge.buildMatchMemoryDraft(
             gameType = gameType,
@@ -657,9 +741,21 @@ class GamesViewModel private constructor(
             nowMs = clockMs(),
         )
         viewModelScope.launch {
-            val savedId = runCatching { journal.upsert(draft) }.getOrNull() ?: return@launch
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            onSaved(savedId)
+            val note = if (current.identity.isBlank()) draft else draft.copy(
+                stableId = java.util.UUID.nameUUIDFromBytes(("match/" + current.identity).toByteArray()).toString(),
+            )
+            val savedId = runCatching { journal.saveDraftOnce(note) }.getOrNull()?.takeIf { it > 0 }
+            if (current.identity != match.value.identity) return@launch
+            match.update {
+                it.copy(
+                    savingNote = false, noteId = savedId,
+                    error = if (savedId == null) "手记未能保存，请重试" else null,
+                )
+            }
+            if (savedId != null) {
+                hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+                onSaved(savedId)
+            }
         }
     }
 

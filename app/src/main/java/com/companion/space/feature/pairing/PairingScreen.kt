@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -64,7 +67,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +91,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PairingScreen(
     initialQrUri: String? = null,
+    onConsumeExternalQr: () -> Unit = {},
     onPairedSuccess: () -> Unit,
     onNavigateBack: () -> Unit,
     viewModel: PairingViewModel = hiltViewModel(),
@@ -94,9 +100,12 @@ fun PairingScreen(
     val colors = BotanicalTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val config = LocalConfiguration.current
+    val compact = config.screenWidthDp / LocalDensity.current.fontScale < 330 || config.screenHeightDp < 440
 
     var showFullScreenScanner by remember { mutableStateOf(false) }
     var isDecodingGallery by remember { mutableStateOf(false) }
+    var showTrustChoice by remember { mutableStateOf(false) }
     var showTokenPlain by remember { mutableStateOf(false) }
     var showTroubleshootingSheet by remember { mutableStateOf(false) }
     var showDeviceKeepAliveTips by remember { mutableStateOf(false) }
@@ -120,8 +129,53 @@ fun PairingScreen(
 
     LaunchedEffect(initialQrUri) {
         if (!initialQrUri.isNullOrBlank()) {
-            viewModel.handleQrPayload(initialQrUri, fromGallery = true)
+            viewModel.handleQrPayload(initialQrUri, fromGallery = true, external = true)
+            onConsumeExternalQr()
         }
+    }
+
+    state.confirmationTarget?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = viewModel::rejectPairing,
+            title = { Text("确认配对？") },
+            text = {
+                Text(
+                    "$target\n\n如已有配对，新连接成功后会替换它。本机手记保留。",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmPairing) { Text("确认配对") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::rejectPairing) { Text("取消") }
+            },
+        )
+    }
+    if (showTrustChoice && state.untrustedCleartextHost != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showTrustChoice = false },
+            title = { Text("确认未加密连接") },
+            text = {
+                Text(
+                    state.untrustedCleartextHost.orEmpty() + " 使用 HTTP，传输中的内容可能被其他人读取。请核对地址，优先使用 HTTPS。",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                Column {
+                    TextButton(onClick = {
+                        showTrustChoice = false
+                        viewModel.confirmTrust(rememberHost = false)
+                    }) { Text("仅本次连接") }
+                    TextButton(onClick = {
+                        showTrustChoice = false
+                        viewModel.confirmTrust(rememberHost = true)
+                    }) { Text("记住此主机") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showTrustChoice = false }) { Text("取消") } },
+        )
     }
 
     LaunchedEffect(state.isPairedSuccess) {
@@ -163,30 +217,33 @@ fun PairingScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "连接我的陪伴小屋",
+                        text = if (compact) "连接小屋" else "连接我的陪伴小屋",
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "扫码、同一 Wi-Fi 自动发现或手动填写地址均可连接",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                    )
+                    if (!compact) {
+                        Text(
+                            text = "扫码连接，或手动填写小屋地址",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
                 }
-                TextButton(
-                    onClick = { showTroubleshootingSheet = true },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.HelpOutline,
-                        contentDescription = null,
-                        tint = colors.accentPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("排查步骤", color = colors.accentPrimary, maxLines = 1, softWrap = false)
+                if (compact) {
+                    IconButton(onClick = { showTroubleshootingSheet = true }) {
+                        Icon(Icons.Rounded.HelpOutline, contentDescription = "排查步骤", tint = colors.accentPrimary)
+                    }
+                } else {
+                    TextButton(
+                        onClick = { showTroubleshootingSheet = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Rounded.HelpOutline, contentDescription = null, tint = colors.accentPrimary, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("排查步骤", color = colors.accentPrimary)
+                    }
                 }
             }
 
@@ -240,7 +297,7 @@ fun PairingScreen(
                                         color = colors.textPrimary,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (isErr) {
+                                    if (isErr && !compact) {
                                         TextButton(
                                             onClick = { showTroubleshootingSheet = true },
                                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -250,9 +307,14 @@ fun PairingScreen(
                                     }
                                 }
 
+                                if (isErr && compact) {
+                                    TextButton(onClick = { showTroubleshootingSheet = true }) {
+                                        Text("查看排查步骤", color = colors.coralAlert)
+                                    }
+                                }
                                 if (isErr && !state.untrustedCleartextHost.isNullOrBlank()) {
                                     OutlinedButton(
-                                        onClick = viewModel::trustCleartextHostAndRetry,
+                                        onClick = { showTrustChoice = true },
                                         enabled = !state.isSubmitting,
                                         shape = MaterialTheme.shapes.small,
                                         border = BorderStroke(1.dp, colors.coralAlertBorder),
@@ -307,7 +369,7 @@ fun PairingScreen(
                                         color = colors.textPrimary,
                                     )
                                     Text(
-                                        text = "支持全屏高速对焦扫码、双指放大或直接识别相册里的配对截图",
+                                        text = "扫描电脑上的二维码，也可以选择配对截图。",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary,
                                     )
@@ -329,7 +391,7 @@ fun PairingScreen(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(52.dp),
+                                    .heightIn(min = 52.dp),
                             ) {
                                 if (state.isSubmitting) {
                                     CircularProgressIndicator(
@@ -349,8 +411,6 @@ fun PairingScreen(
                                     Text(
                                         text = "扫一扫",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        softWrap = false,
                                     )
                                 }
                             }
@@ -370,7 +430,7 @@ fun PairingScreen(
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentPrimary),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(46.dp),
+                                    .heightIn(min = 48.dp),
                             ) {
                                 if (isDecodingGallery) {
                                     CircularProgressIndicator(
@@ -388,10 +448,8 @@ fun PairingScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "从相册选二维码",
+                                        text = if (compact) "从相册选择" else "从相册选二维码",
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                        maxLines = 1,
-                                        softWrap = false,
                                     )
                                 }
                             }
@@ -425,12 +483,12 @@ fun PairingScreen(
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
                                     Text(
-                                        text = "手动输入小屋地址 + 配对令牌（通用）",
+                                        text = "手动连接",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.textPrimary,
                                     )
                                     Text(
-                                        text = "兼容全部版本「我会永远陪着你」电脑端（含原版与扫码版），首次填入后自动加密保存、长期免登续期",
+                                        text = "填写小屋地址与配对令牌。手机只保存配对后的登录凭证。",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary,
                                     )
@@ -444,15 +502,13 @@ fun PairingScreen(
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentPrimary),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(46.dp),
+                                    .heightIn(min = 48.dp),
                             ) {
                                 Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "使用小屋地址与配对令牌连接",
+                                    text = "填写连接信息",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    maxLines = 1,
-                                    softWrap = false,
                                 )
                             }
                         }
@@ -481,7 +537,7 @@ fun PairingScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "适用全部版本电脑端：在插件「现实拓展 → 手机端连接」开启 6322 端口后，填写局域网或 Tailscale 地址与配对令牌即可",
+                                text = "在电脑端「现实拓展 → 手机端连接」查看地址和配对令牌。也可在下方选择已发现的小屋填入地址。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                             )
@@ -540,7 +596,7 @@ fun PairingScreen(
                                 enabled = !state.isSubmitting,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(50.dp),
+                                    .heightIn(min = 50.dp),
                                 shape = MaterialTheme.shapes.small,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.accentPrimary,
@@ -559,8 +615,6 @@ fun PairingScreen(
                                     Text(
                                         text = "立即连接",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        softWrap = false,
                                     )
                                 }
                             }
@@ -577,6 +631,7 @@ fun PairingScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -758,14 +813,14 @@ fun PairingScreen(
         // Full-Screen Immersive Edge-to-Edge QR Scanner Overlay
         if (showFullScreenScanner) {
             FullScreenQrScannerOverlay(
-                isSubmitting = state.isSubmitting,
+                isSubmitting = state.isSubmitting || state.confirmationTarget != null || showTrustChoice,
                 isPairedSuccess = state.isPairedSuccess,
                 errorMessage = state.errorMessage,
                 infoMessage = state.infoMessage,
                 untrustedCleartextHost = state.untrustedCleartextHost,
-                onTrustCleartextHost = viewModel::trustCleartextHostAndRetry,
+                onTrustCleartextHost = { showTrustChoice = true },
                 onQrScanned = { raw, fromGallery ->
-                    viewModel.handleQrPayload(raw, fromGallery = fromGallery)
+                    viewModel.handleQrPayload(raw, fromGallery = fromGallery, frameAccepted = !fromGallery)
                 },
                 onGalleryDecodeFailed = { viewModel.reportGalleryDecodeFailure() },
                 onDismissError = viewModel::dismissError,
@@ -840,7 +895,7 @@ internal fun PairingThreeStepGuideContent() {
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "手机和电脑连同一个 Wi-Fi 时，下方会自动出现你的电脑，直接点一下也能连！",
+                    text = "同一 Wi-Fi 下可在下方查找小屋，选中后填入地址，再输入配对令牌。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textPrimary,
                 )

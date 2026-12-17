@@ -103,11 +103,21 @@ fun TogetherHubScreen(
         onConsumeSelectSegment()
     }
 
-    // Strictly at-most-once Channel event stream so returning from WorkRoom can NEVER bounce back!
-    LaunchedEffect(viewModel) {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle, selectedSegment) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.abandonWorkRequest()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            viewModel.abandonWorkRequest()
+        }
+    }
+    LaunchedEffect(viewModel, selectedSegment) {
+        if (selectedSegment != TogetherHubSegment.MEDIA_STUDY) return@LaunchedEffect
         viewModel.workRoomNavigationEvents.collect { url ->
-            viewModel.consumeWorkRoomUrl()
-            if (url.isNotBlank()) {
+            if (lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED && viewModel.claimWorkRoom(url)) {
                 onOpenWorkRoom(url)
             }
         }
@@ -143,9 +153,9 @@ fun TogetherHubScreen(
                         text = if (selectedSegment == TogetherHubSegment.PLAY_GAMES) {
                             "选一款喜欢的小游戏，随时默契开局"
                         } else if (state.isTogetherReady) {
-                            "语音视频通话、伴随观影、本地书架伴读与专注协同均已就绪"
+                            "已连接陪伴小屋，可选择一起通话、看影片、阅读或专注。"
                         } else {
-                            "支持本地书架与本地影片抢先体验，连接陪伴小屋后自动开启实时互动"
+                            "本机书架和影片可用。实时互动需要小屋服务就绪。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
@@ -206,9 +216,9 @@ fun TogetherHubScreen(
                                 )
                                 Text(
                                     text = if (state.isTogetherReady) {
-                                        "语音视频通话、伴随观影、本地书架伴读与专注协同均已就绪"
+                                        "小屋已连接。可以选择通话、阅读、看影片或一起专注。"
                                     } else {
-                                        "支持本地书架与本地影片抢先体验，连接陪伴小屋后自动开启实时互动"
+                                        "本机书架和影片可用。实时互动需要小屋服务就绪。"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textSecondary,

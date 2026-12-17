@@ -24,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,6 +79,21 @@ class InstalledAppIconCacheAndWhitelistSearchTest {
     @Test
     fun negativeCache_isIdempotent_andPreventsRepeatedIpcForMissingPackages() = runTest {
         val cache = InstalledAppIconCache(ioDispatcher = Dispatchers.Unconfined)
+        var clock = 1L
+        val expiring = InstalledAppIconCache(ioDispatcher = Dispatchers.Unconfined, nowMs = { clock })
+        val testPackage = "org.example.synthetic"
+        expiring.recordVersion(testPackage, 1L, "zh")
+        assertEquals(AppIconLoadState.Fallback, expiring.loadIconWithLoader(testPackage) { _, _ -> null })
+        clock += 60_001L
+        val restored = expiring.loadIconWithLoader(testPackage) { _, _ ->
+            Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
+        assertTrue(restored is AppIconLoadState.Loaded)
+        expiring.recordVersion(testPackage, 2L, "zh")
+        assertFalse(expiring.isCached(testPackage))
+        expiring.seedInstalledLabels(listOf(testPackage to "已更新"))
+        expiring.recordVersion(testPackage, 2L, "en")
+        assertNull(expiring.peekLabel(testPackage))
         val iconLoaderCalls = AtomicInteger(0)
         val labelLoaderCalls = AtomicInteger(0)
 

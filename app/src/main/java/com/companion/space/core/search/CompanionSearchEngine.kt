@@ -36,6 +36,7 @@ data class SearchDocument<T>(
     val groupOrder: Int = 0,
     val synonyms: List<String> = emptyList(),
     val priorityBoost: Int = 0,
+    val body: String = "",
 )
 
 data class SearchHit<T>(
@@ -197,7 +198,7 @@ class CompanionSearchEngine<T>(
             }
         }
 
-        if (item.subtitleCompact.contains(token)) {
+        if (item.subtitleCompact.contains(token) || item.doc.body.contains(token, ignoreCase = true)) {
             consider(TokenMatch(380, SearchMatchKind.SUBTITLE, null, null))
         }
         if (item.groupCompact.contains(token)) {

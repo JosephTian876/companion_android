@@ -19,19 +19,17 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
-import com.companion.space.ui.theme.isSystemReducedMotionEnabled
-import kotlinx.coroutines.delay
+import com.companion.space.ui.theme.LocalReducedMotion
 
 /**
  * 1.2s gentle botanical-green breathing highlight outline drawn around a newly focused setting item.
  * Strictly respects Android's system reduced-motion accessibility setting: when reduced motion is
- * enabled, renders a calm static highlight for 1.05s followed by a smooth 150ms fade-out.
+ * enabled, renders a static outline for the full focus interval.
  */
 fun Modifier.botanicalPulseHighlight(
     active: Boolean,
@@ -39,18 +37,13 @@ fun Modifier.botanicalPulseHighlight(
 ): Modifier = composed {
     if (!active) return@composed this
 
-    val context = LocalContext.current
-    val reducedMotion = remember(context) { isSystemReducedMotionEnabled(context) }
+    val reducedMotion = LocalReducedMotion.current
     val accent = BotanicalTheme.colors.accentPrimary
     val accentSoft = BotanicalTheme.colors.accentSoft
 
     val pulse = remember { Animatable(0f) }
-    LaunchedEffect(active) {
-        if (reducedMotion) {
-            pulse.snapTo(0.85f)
-            delay(1_050L)
-            pulse.animateTo(0f, tween(durationMillis = 150))
-        } else {
+    LaunchedEffect(active, reducedMotion) {
+        if (!reducedMotion) {
             // 1.2s two soft botanical breathing waves (0 -> 1 -> 0.45 -> 0.95 -> 0)
             pulse.animateTo(1f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
             pulse.animateTo(0.45f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
@@ -60,7 +53,7 @@ fun Modifier.botanicalPulseHighlight(
     }
 
     drawWithContent {
-        val v = pulse.value
+        val v = if (reducedMotion) 0.85f else pulse.value
         if (v > 0.01f) {
             val radiusPx = cornerRadius.toPx()
             drawRoundRect(

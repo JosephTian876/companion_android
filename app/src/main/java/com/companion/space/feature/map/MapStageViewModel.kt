@@ -16,6 +16,8 @@ import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.LocationTrailPoint
 import com.companion.space.core.model.MapSceneState
+import com.companion.space.core.model.SceneAction
+import com.companion.space.core.model.SceneReply
 import com.companion.space.core.model.NoOpSystemPermissionChecker
 import com.companion.space.core.model.NoOpTravelCompanionController
 import com.companion.space.core.model.PrivacySettings
@@ -233,19 +235,12 @@ class MapStageViewModel @Inject constructor(
         val role = data.settings.customRoleAlias.trim()
             .ifBlank { data.presence.roleName.trim() }
             .ifBlank { "伙伴" }
-        val isPaired = local.authState.connectionState in setOf(
-            ConnectionState.CONNECTED_V2,
-            ConnectionState.CONNECTED_V1,
-            ConnectionState.RECONNECTING,
-            ConnectionState.CONNECTING,
-            ConnectionState.OFFLINE,
-        ) || data.gatewayStatus?.paired == true ||
-            (local.authState.connectionState != ConnectionState.UNPAIRED && local.authState.baseUrl.isNotBlank())
-        val resolvedBaseUrl = local.authState.baseUrl.ifBlank { data.settings.gatewayBaseUrl }.trim()
-        val effectiveLocation = data.location ?: data.gatewayStatus?.location?.takeIf {
-            it.available || it.latitude != 0.0 || it.longitude != 0.0
+        val isPaired = local.authState.hasSession && local.authState.pairingId == data.settings.pairingId
+        val resolvedBaseUrl = if (isPaired) local.authState.baseUrl else ""
+        val effectiveLocation = data.location?.takeIf {
+            isPaired && data.settings.locationSharingEnabled && !data.settings.isLocationStealthActive()
         }
-        val effectiveScene = state.sceneState ?: repoScene
+        val effectiveScene = repoScene.takeIf { isPaired }
         val effectiveUploading = state.isUploadingLocation || telemetry.isUploading
 
         MapStageUiState(
@@ -261,14 +256,14 @@ class MapStageViewModel @Inject constructor(
             settings = data.settings,
             locationSnapshot = effectiveLocation,
             locationTelemetry = telemetry.copy(isUploading = effectiveUploading),
-            isLocationSharingActive = data.sharing || data.settings.locationSharingEnabled,
+            isLocationSharingActive = data.sharing,
             isUploadingLocation = effectiveUploading,
             motionState = local.motionState,
             todayTrail = local.trail,
             savedPlaces = local.places,
             todayGeofenceEvents = local.geofenceEvents,
             travelState = travel,
-            authenticatedMapUrl = state.authenticatedMapUrl,
+            authenticatedMapUrl = state.authenticatedMapUrl.takeIf { isPaired },
             webMapFallbackActive = state.webMapFallbackActive,
             preferNativeDualCityCard = state.preferNativeDualCityCard,
             webMapRefreshKey = state.webMapRefreshKey,
@@ -307,9 +302,17 @@ class MapStageViewModel @Inject constructor(
      */
     private fun observeAuthAndEndpointChanges() {
         viewModelScope.launch {
+            var pairing: String? = null
             var lastObservedBaseUrl = ""
             var lastObservedState: ConnectionState? = null
             authRepository.authState.collect { auth ->
+                val owner = auth.pairingId.takeIf { auth.hasSession }
+                val changed = pairing != owner
+                if (changed) {
+                    pairing = owner
+                    cachedBearerToken = null
+                    internal.value = MapInternalState()
+                }
                 val cleanBase = auth.baseUrl.trim().trimEnd('/')
                 val endpointSwitched = cleanBase.isNotBlank() &&
                     lastObservedBaseUrl.isNotBlank() &&
@@ -325,7 +328,7 @@ class MapStageViewModel @Inject constructor(
                     lastObservedBaseUrl = cleanBase
                 }
                 lastObservedState = auth.connectionState
-                if (endpointSwitched || reconnectedToGateway) {
+                if (owner != null && (changed || endpointSwitched || reconnectedToGateway)) {
                     refreshMapUrl(lastDarkTheme)
                 }
             }
@@ -334,16 +337,18 @@ class MapStageViewModel @Inject constructor(
 
     private fun observeRealtimeMapUpdates() {
         viewModelScope.launch {
-            companionRepository.mapSceneState
-                .filterNotNull()
-                .collect { liveScene ->
-                    internal.update {
-                        it.copy(
-                            sceneState = liveScene,
-                            sceneError = null,
-                        )
-                    }
+            companionRepository.mapSceneState.collect { liveScene ->
+                internal.update { previous ->
+                    val changed = previous.sceneState?.worldId != liveScene?.worldId ||
+                        previous.sceneState?.roleId != liveScene?.roleId
+                    previous.copy(
+                        sceneState = liveScene,
+                        sceneError = null,
+                        sceneChatMessages = if (changed || liveScene == null) emptyList() else previous.sceneChatMessages,
+                        activeQuickChatContext = previous.activeQuickChatContext.takeUnless { changed || liveScene == null },
+                    )
                 }
+            }
         }
         viewModelScope.launch {
             companionRepository.mapLiveEvents.collect { event ->
@@ -444,35 +449,17 @@ class MapStageViewModel @Inject constructor(
 
     fun refreshSystemPermissions() {
         viewModelScope.launch {
-            val perms = runCatching { systemPermissionChecker.checkAll() }.getOrNull()
-            if (perms != null) {
-                internal.update { it.copy(hasLocationPermission = perms.hasLocationPermission) }
-                val settings = privacySettingsRepository.currentSettings()
-                if (perms.hasLocationPermission &&
-                    settings.locationSharingEnabled &&
-                    !settings.isLocationStealthActive() &&
-                    locationRepository.latestSnapshot.value == null
-                ) {
-                    runCatching { locationRepository.requestImmediateLocationSync() }
-                }
-            }
+            val perms = runCatching { systemPermissionChecker.checkAll() }.getOrNull() ?: return@launch
+            internal.update { it.copy(hasLocationPermission = perms.hasLocationPermission) }
         }
     }
 
     fun onLocationPermissionResult(granted: Boolean) {
-        viewModelScope.launch {
-            internal.update { it.copy(hasLocationPermission = granted) }
-            if (granted) {
-                val settings = privacySettingsRepository.currentSettings()
-                if (!settings.locationSharingEnabled) {
-                    locationRepository.setLocationShareMode(LocationShareMode.CONTINUOUS_BACKGROUND)
-                } else {
-                    locationRepository.requestImmediateLocationSync()
-                }
-                internal.update { it.copy(actionFeedback = "已授予定位权限，正在获取当前位置…") }
-            } else {
-                internal.update { it.copy(actionFeedback = "尚未授予定位权限，请在系统设置中允许定位") }
-            }
+        internal.update {
+            it.copy(
+                hasLocationPermission = granted,
+                actionFeedback = if (granted) null else "尚未授予定位权限，已保留原共享设置",
+            )
         }
     }
 
@@ -549,39 +536,35 @@ class MapStageViewModel @Inject constructor(
 
     fun refreshMapUrl(isDarkTheme: Boolean = lastDarkTheme) {
         lastDarkTheme = isDarkTheme
+        val owner = authRepository.authState.value
         viewModelScope.launch {
-            cachedBearerToken = runCatching { authRepository.getActiveSessionToken() }.getOrNull()
+            val token = authRepository.getActiveSessionToken()
             val url = companionRepository.buildAuthenticatedMapUrl(isDarkTheme = isDarkTheme)
+            if (owner.pairingId != authRepository.authState.value.pairingId || lastDarkTheme != isDarkTheme) return@launch
+            cachedBearerToken = token
             internal.update { it.copy(authenticatedMapUrl = url) }
         }
     }
 
-    suspend fun primeMapSessionCookies(): List<Pair<String, String>> {
-        val cookies = companionRepository.primeMapSessionCookies()
-        cachedBearerToken = runCatching { authRepository.getActiveSessionToken() }.getOrNull()
+    suspend fun primeMapSessionCookies(): List<Pair<String, String>>? {
+        val pairing = authRepository.authState.value.pairingId
+        val cookies = companionRepository.primeMapSessionCookies() ?: return null
+        val token = authRepository.getActiveSessionToken()
+        if (pairing != authRepository.authState.value.pairingId) return null
+        cachedBearerToken = token
         return cookies
     }
 
-    /**
-     * F-08 / 1h Cookie expiry & 401 self-heal invoked by [RetainedMapWebViewHost] and JS bridge:
-     * repairs the gateway session if needed, updates [cachedBearerToken], re-primes `mc_map_sid`
-     * cookies, and returns `(freshMapUrl, freshCookies)`.
-     */
     suspend fun recoverMapAuthOn401(): Pair<String?, List<Pair<String, String>>> {
-        runCatching { authRepository.refreshOrRecoverSession() }
-        val freshToken = runCatching { authRepository.getActiveSessionToken() }.getOrNull()
-        if (!freshToken.isNullOrBlank()) {
-            cachedBearerToken = freshToken
-        }
-        val freshCookies = runCatching { companionRepository.primeMapSessionCookies() }
-            .getOrDefault(emptyList())
-        val freshUrl = runCatching {
-            companionRepository.buildAuthenticatedMapUrl(isDarkTheme = lastDarkTheme)
-        }.getOrNull()
-        if (!freshUrl.isNullOrBlank()) {
-            internal.update { it.copy(authenticatedMapUrl = freshUrl) }
-        }
-        return freshUrl to freshCookies
+        val pairing = authRepository.authState.value.pairingId
+        val failed = cachedBearerToken ?: return null to emptyList()
+        if (authRepository.refreshOrRecoverSession(failed) !is GatewayResult.Success) return null to emptyList()
+        val cookies = primeMapSessionCookies() ?: return null to emptyList()
+        if (cookies.isEmpty() || pairing != authRepository.authState.value.pairingId) return null to emptyList()
+        val url = companionRepository.buildAuthenticatedMapUrl(isDarkTheme = lastDarkTheme)
+        if (url.isNullOrBlank() || pairing != authRepository.authState.value.pairingId) return null to emptyList()
+        internal.update { it.copy(authenticatedMapUrl = url) }
+        return url to cookies
     }
 
     fun handleBridgeSubViewRequest(target: CompanionAndroidBridgeHelper.NativeSubViewTarget) {
@@ -626,23 +609,12 @@ class MapStageViewModel @Inject constructor(
     }
 
     fun refreshPresenceAndMap() {
+        val pairing = authRepository.authState.value.pairingId
         viewModelScope.launch {
-            runCatching { companionRepository.refreshAll() }
+            companionRepository.refreshAll()
+            if (pairing != authRepository.authState.value.pairingId) return@launch
             refreshMapUrl(lastDarkTheme)
-            when (val res = runCatching { companionRepository.fetchMapScene() }.getOrNull()) {
-                is GatewayResult.Success -> {
-                    internal.update {
-                        it.copy(
-                            sceneState = res.data,
-                            sceneError = null,
-                            hasCompletedInitialSync = true,
-                        )
-                    }
-                }
-                else -> {
-                    internal.update { it.copy(hasCompletedInitialSync = true) }
-                }
-            }
+            internal.update { it.copy(hasCompletedInitialSync = true) }
         }
     }
 
@@ -677,6 +649,7 @@ class MapStageViewModel @Inject constructor(
             it.copy(
                 preferNativeDualCityCard = false,
                 webMapFallbackActive = false,
+                webMapRefreshKey = it.webMapRefreshKey + 1,
             )
         }
         if (internal.value.authenticatedMapUrl.isNullOrBlank()) {
@@ -716,85 +689,38 @@ class MapStageViewModel @Inject constructor(
     }
 
     fun inviteCompanionToRoom(room: IndoorRoomLayout, placeId: String = "") {
-        viewModelScope.launch {
-            val currentScene = internal.value.sceneState ?: companionRepository.mapSceneState.value
-            val resolvedPlaceId = placeId.ifBlank { currentScene?.placeId.orEmpty() }
-            internal.update {
-                it.copy(
-                    isSceneLoading = true,
-                    actionFeedback = null,
-                    sceneState = (currentScene ?: MapSceneState()).copy(
-                        roomName = room.name,
-                        roomId = room.id,
-                        floorId = room.floorId.ifBlank { currentScene?.floorId.orEmpty() },
-                    ),
-                )
+        val scene = companionRepository.mapSceneState.value
+        val known = scene?.indoorSpaces?.singleOrNull { space ->
+            space.placeId == placeId && space.effectiveFloors.any { floor ->
+                floor.rooms.any { it.id == room.id && it.floorId == room.floorId }
             }
-            val result = companionRepository.triggerSceneAction(
-                action = "enter_room",
-                roomId = room.id,
-                placeId = resolvedPlaceId.takeIf { it.isNotBlank() },
-            )
-            when (result) {
-                is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.COMPANION_REPLY)
-                    internal.update {
-                        val prev = it.sceneState ?: currentScene
-                        it.copy(
-                            sceneState = result.data.copy(
-                                roomName = result.data.roomName.ifBlank { room.name },
-                                roomId = result.data.roomId.ifBlank { room.id },
-                                indoorSpaces = result.data.indoorSpaces.ifEmpty { prev?.indoorSpaces.orEmpty() },
-                                backdropImageUrl = result.data.backdropImageUrl.ifBlank { prev?.backdropImageUrl.orEmpty() },
-                                worldMapImageUrl = result.data.worldMapImageUrl.ifBlank { prev?.worldMapImageUrl.orEmpty() },
-                                virtualNodes = result.data.virtualNodes.ifEmpty { prev?.virtualNodes.orEmpty() },
-                                virtualRoutes = result.data.virtualRoutes.ifEmpty { prev?.virtualRoutes.orEmpty() },
-                            ),
-                            isSceneLoading = false,
-                            actionFeedback = "已轻声邀请${uiState.value.roleName}来到「${room.name}」",
-                        )
-                    }
-                }
-
-                is GatewayResult.Error -> {
-                    hapticEngine.perform(HapticEmotion.TAB_TICK)
-                    internal.update {
-                        it.copy(
-                            isSceneLoading = false,
-                            actionFeedback = "已将视角切换至「${room.name}」（${result.message.ifBlank { "地图插件同步稍后重试" }}）",
-                        )
-                    }
-                }
-            }
+        }
+        if (known == null || placeId.isBlank() || room.id.isBlank()) {
+            showActionFeedback("当前仅供预览，请先加载有效房间")
+            return
+        }
+        runSceneAction("已确认进入「" + room.name + "」") {
+            companionRepository.triggerSceneAction("enter_room", room.id, placeId)
         }
     }
 
-    fun triggerSceneAction(action: String) {
-        viewModelScope.launch {
-            internal.update { it.copy(isSceneLoading = true, actionFeedback = null) }
-            when (val result = companionRepository.triggerSceneAction(action)) {
-                is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.COMPANION_REPLY)
-                    internal.update {
-                        it.copy(
-                            sceneState = result.data.copy(
-                                indoorSpaces = result.data.indoorSpaces.ifEmpty { it.sceneState?.indoorSpaces.orEmpty() },
-                                backdropImageUrl = result.data.backdropImageUrl.ifBlank { it.sceneState?.backdropImageUrl.orEmpty() },
-                            ),
-                            isSceneLoading = false,
-                            actionFeedback = "已触发动作「$action」",
-                        )
-                    }
-                }
+    fun triggerSceneAction(action: SceneAction) {
+        runSceneAction("已完成「" + action.label + "」") { companionRepository.selectSceneAction(action) }
+    }
 
-                is GatewayResult.Error -> {
-                    internal.update {
-                        it.copy(
-                            isSceneLoading = false,
-                            actionFeedback = result.message.ifBlank { "触发动作失败，请确认地图插件已运行" },
-                        )
-                    }
-                }
+    private fun runSceneAction(
+        message: String,
+        request: suspend () -> GatewayResult<MapSceneState>,
+    ) {
+        if (internal.value.isSceneLoading) return
+        val pairing = authRepository.authState.value.pairingId
+        internal.update { it.copy(isSceneLoading = true, actionFeedback = null) }
+        viewModelScope.launch {
+            val result = request()
+            if (pairing != authRepository.authState.value.pairingId) return@launch
+            if (result is GatewayResult.Success) hapticEngine.perform(HapticEmotion.COMPANION_REPLY)
+            internal.update {
+                it.copy(isSceneLoading = false, actionFeedback = (result as? GatewayResult.Error)?.message ?: message)
             }
         }
     }
@@ -814,19 +740,31 @@ class MapStageViewModel @Inject constructor(
                 actionFeedback = null,
             )
         }
+        val pairing = authRepository.authState.value.pairingId
         viewModelScope.launch {
-            when (val result = companionRepository.sendSceneChat(clean)) {
+            val result = companionRepository.sendSceneMessage(clean)
+            if (pairing != authRepository.authState.value.pairingId) return@launch
+            when (result) {
                 is GatewayResult.Success -> {
                     hapticEngine.perform(HapticEmotion.COMPANION_REPLY)
                     val replyEntry = SceneChatMessage(
                         id = System.currentTimeMillis() + 1L,
                         isUser = false,
-                        text = result.data.ifBlank { "（${uiState.value.roleName}轻轻点了点头）" },
+                        text = result.data.text,
                     )
                     internal.update {
                         it.copy(
                             isSendingSceneChat = false,
                             sceneChatMessages = (it.sceneChatMessages + replyEntry).takeLast(20),
+                            actionFeedback = when {
+                                result.data.memoryStatus == "queued" -> "已收到回复，记忆等待写入"
+                                result.data.memoryStatus == "unknown" -> "已收到回复，记忆写入待确认"
+                                result.data.memoryStatus == "local" -> "已收到回复，记录保存在地图"
+                                result.data.memoryStatus == "not_requested" -> null
+                                result.data.memorySynced == true -> "已保存到记忆"
+                                result.data.memorySynced == false -> "已收到回复，记忆尚未保存"
+                                else -> null
+                            },
                         )
                     }
                 }
@@ -845,14 +783,17 @@ class MapStageViewModel @Inject constructor(
 
     fun toggleLocationSharing(enable: Boolean) {
         setLocationShareMode(
-            if (enable) LocationShareMode.CONTINUOUS_BACKGROUND else LocationShareMode.OFF,
+            if (enable) LocationShareMode.FOREGROUND_ONLY else LocationShareMode.OFF,
         )
     }
 
     fun setLocationShareMode(mode: LocationShareMode) {
         viewModelScope.launch {
             internal.update { it.copy(isBusy = true, actionFeedback = null) }
-            locationRepository.setLocationShareMode(mode)
+            if (runCatching { locationRepository.setLocationShareMode(mode) }.isFailure) {
+                internal.update { it.copy(isBusy = false, actionFeedback = "未更改位置共享，请先确认权限和隐身状态") }
+                return@launch
+            }
             val feedback = when (mode) {
                 LocationShareMode.OFF -> {
                     hapticEngine.perform(HapticEmotion.TAB_TICK)
@@ -886,7 +827,10 @@ class MapStageViewModel @Inject constructor(
 
     fun pauseStealthOneHour() {
         viewModelScope.launch {
-            locationRepository.pauseStealthOneHour()
+            if (runCatching { locationRepository.pauseStealthOneHour() }.isFailure) {
+                internal.update { it.copy(actionFeedback = "隐身未确认，请核对位置共享状态") }
+                return@launch
+            }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             internal.update { it.copy(actionFeedback = "已进入隐身模式 1 小时，期间暂停位置更新") }
         }
@@ -968,45 +912,29 @@ class MapStageViewModel @Inject constructor(
         }
     }
 
-    fun savePlace(place: SavedPlace) {
-        viewModelScope.launch {
-            locationRepository.savePlace(place)
-            hapticEngine.perform(HapticEmotion.HOME_ARRIVAL)
-            internal.update { it.copy(actionFeedback = "已保存常用地点「${place.name}」") }
-        }
+    suspend fun savePlace(place: SavedPlace) {
+        locationRepository.savePlace(place)
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        internal.update { it.copy(actionFeedback = "已保存常用地点") }
     }
 
-    fun deletePlace(id: Long) {
-        viewModelScope.launch {
-            locationRepository.deletePlace(id)
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-            internal.update { it.copy(actionFeedback = "已移除常用地点") }
-        }
+    suspend fun deletePlace(id: Long) {
+        locationRepository.deletePlace(id)
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        internal.update { it.copy(actionFeedback = "已移除常用地点") }
     }
 
-    fun saveTripPlan(plan: TripPlan) {
-        viewModelScope.launch {
-            when (val res = travelCompanionController.saveTripPlan(plan)) {
-                is GatewayResult.Success -> {
-                    internal.update {
-                        it.copy(actionFeedback = "已保存出行计划：${res.data.title.ifBlank { res.data.destCity }}")
-                    }
-                }
-                is GatewayResult.Error -> {
-                    internal.update {
-                        it.copy(actionFeedback = "出行计划已保存在本机（联网后自动同步）")
-                    }
-                }
-            }
+    suspend fun editTripPlan(plan: TripPlan?, version: String): GatewayResult<Boolean> {
+        val result = travelCompanionController.editTripPlan(plan, version)
+        if (result is GatewayResult.Success) {
+            val message = if (plan == null) "已从本机移除行程" else "已保存到本机"
+            internal.update { it.copy(actionFeedback = message) }
         }
+        return result
     }
 
-    fun clearTripPlan() {
-        viewModelScope.launch {
-            travelCompanionController.clearTripPlan()
-            internal.update { it.copy(actionFeedback = "已清除当前出行计划") }
-        }
-    }
+    suspend fun resolveTripPlan(version: String, useLocal: Boolean) =
+        travelCompanionController.resolveTripPlan(version, useLocal)
 
     fun setTravelReactionMode(mode: TravelReactionMode) {
         viewModelScope.launch {

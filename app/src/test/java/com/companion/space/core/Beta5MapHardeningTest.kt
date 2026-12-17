@@ -15,6 +15,7 @@ import com.companion.space.core.network.SafeWebViewProxyHelper
 import com.companion.space.core.network.SafeWebViewResourceInterceptor
 import com.companion.space.feature.map.GpsOverlayCollapseTrigger
 import com.companion.space.feature.map.MapGpsHudPolicy
+import com.companion.space.ui.components.FloatingNavIslandMetrics
 import com.companion.space.feature.map.MapTopSegment
 import com.companion.space.feature.map.RetainedMapWebViewHelper
 import com.companion.space.feature.map.RetainedMapWebViewHost
@@ -342,6 +343,15 @@ class Beta5MapHardeningTest {
                 isExpandedInLiveGlobe = true,
             ),
         )
+
+        assertTrue(FloatingNavIslandMetrics.useMapRail(widthDp = 680, heightDp = 320))
+        assertTrue(FloatingNavIslandMetrics.useMapRail(widthDp = 480, heightDp = 279))
+        assertFalse(FloatingNavIslandMetrics.useMapRail(widthDp = 320, heightDp = 680))
+        assertFalse(FloatingNavIslandMetrics.useMapRail(widthDp = 960, heightDp = 600))
+        assertFalse(FloatingNavIslandMetrics.useMapRail(widthDp = 0, heightDp = 0))
+        assertEquals(72f, FloatingNavIslandMetrics.railWidth.value, 0f)
+        assertEquals(84f, FloatingNavIslandMetrics.bottomClearance(1f).value, 0f)
+        assertEquals(96f, FloatingNavIslandMetrics.bottomClearance(2f).value, 0f)
 
         // 360dp narrow screen & large-font responsive privacy chip guard
         assertTrue(
@@ -895,5 +905,29 @@ class Beta5MapHardeningTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun retainedMapWebViewHelper_setThemeScriptSyncsSolidAndQuietAccentTokens() {
+        val script = RetainedMapWebViewHelper.buildSetThemeScript(
+            isDark = false,
+            accentHex = "#2D6A4F",
+            accentSoftHex = "#E3F0E8",
+            surfaceHex = "#EEF3EE",
+        )
+        assertTrue(script.contains("'--mc-accent',p.accent"))
+        assertTrue(script.contains("'--mc-accent-solid',p.accent"))
+        assertTrue(script.contains("'--mc-accent-soft',p.accentSoft"))
+        assertTrue(script.contains("'--mc-accent-quiet',p.accentSoft"))
+        assertTrue(script.contains("accent:'#2D6A4F'"))
+        assertTrue(script.contains("accentSoft:'#E3F0E8'"))
+    }
+
+    @Test
+    fun retainedMapWebViewHelper_handleBackJsDismissesOpenMapPlacePopoverFallback() {
+        val js = RetainedMapWebViewHelper.HANDLE_BACK_JS
+        assertTrue(js.contains("window.__MC_HANDLE_BACK__==='function'&&window.__MC_HANDLE_BACK__()"))
+        assertTrue(js.contains("#map-place-popover.is-open"))
+        assertTrue(js.contains("#btn-close-popover"))
     }
 }

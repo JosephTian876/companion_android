@@ -11,6 +11,9 @@ import com.companion.space.core.datastore.PrivacySettingsStore
 import com.companion.space.core.discovery.NetworkReconnectMonitor
 import com.companion.space.core.location.AdaptiveLocationEngine
 import com.companion.space.core.location.CoordinateSystemDetector
+import com.companion.space.core.location.BootRecoveryReceiver
+import com.companion.space.core.location.LocationRecovery
+import com.companion.space.core.location.locationRecovery
 import com.companion.space.core.location.DozeHeartbeatScheduler
 import com.companion.space.core.location.GeofenceEventType
 import com.companion.space.core.location.GeofenceStateStore
@@ -35,8 +38,13 @@ import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.LocationTrailPoint
 import com.companion.space.core.model.LocationUploadRequest
 import com.companion.space.core.model.SavedPlace
+import com.companion.space.core.location.forStorage
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.companion.space.data.repository.BackgroundLocationResult
 import com.companion.space.data.repository.LocationRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -50,6 +58,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -164,8 +173,14 @@ class LocationRepositoryImpl private constructor(
     private val dayBoundaryStartMs = MutableStateFlow(startOfTodayEpochMs())
 
     private val _latestSnapshot = MutableStateFlow<LocationSnapshot?>(null)
+    private val recoveryMutex = Mutex()
+    private val commitFix = Mutex()
+    @Volatile private var placeRevision = 0L
+    private var labelJob: Job? = null
     override val latestSnapshot: StateFlow<LocationSnapshot?> = _latestSnapshot.asStateFlow()
 
+    private val foreground = MutableStateFlow(false)
+    private val appVisible get() = foreground.value
     private val _isSharingActive = MutableStateFlow(false)
     override val isSharingActive: StateFlow<Boolean> = _isSharingActive.asStateFlow()
 
@@ -176,6 +191,18 @@ class LocationRepositoryImpl private constructor(
     override val lastSuccessfulUploadAtMs: StateFlow<Long> = _lastSuccessfulUploadAtMs.asStateFlow()
 
     private val _isUploadingNow = MutableStateFlow(false)
+    private val activeUploads = java.util.concurrent.atomic.AtomicInteger()
+    private val sampleMutex = Mutex()
+    @Volatile private var latestSample: RawLocationFix? = null
+    private var latestSampleGrant = ""
+
+    private data class UploadKey(
+        val pairingId: String,
+        val grantId: String,
+        val manual: Boolean,
+        val burst: Boolean,
+        val recoveryAfterMs: Long,
+    )
 
     override val liveTelemetry: StateFlow<LocationLiveTelemetry> = combine(
         adaptiveLocationEngine.gnssQuality,
@@ -184,7 +211,7 @@ class LocationRepositoryImpl private constructor(
         _latestSnapshot,
         combine(_lastSuccessfulUploadAtMs, _isUploadingNow) { syncedAt, uploading -> syncedAt to uploading },
     ) { gnss, vpnUp, online, snap, (syncedAt, uploading) ->
-        val snapSyncedAt = snap?.takeIf { it.available }?.effectiveSyncedAtMs ?: 0L
+        val snapSyncedAt = snap?.takeIf { it.available }?.let { (it.capturedAt * 1000).toLong() } ?: 0L
         val fallbackSyncedAt = maxOf(syncedAt, snapSyncedAt)
         LocationLiveTelemetry(
             accuracyMeters = snap?.accuracyM?.toFloat()?.takeIf { it > 0f },
@@ -247,8 +274,21 @@ class LocationRepositoryImpl private constructor(
             }
         }
         scope.launch {
-            privacySettingsStore.settings.collect { settings ->
-                _isSharingActive.value = settings.locationSharingEnabled && !settings.isLocationStealthActive()
+            combine(privacySettingsStore.settings, LocationShareService.serviceRunning, foreground) { settings, running, visible ->
+                val eligible = when (settings.effectiveLocationShareMode) {
+                    LocationShareMode.CONTINUOUS_BACKGROUND -> running
+                    LocationShareMode.FOREGROUND_ONLY -> visible
+                    LocationShareMode.OFF -> false
+                }
+                eligible to settings.locationPausedUntilEpochMs
+            }.collectLatest { (eligible, until) ->
+                val remaining = until - System.currentTimeMillis()
+                if (eligible && remaining > 0L) {
+                    _isSharingActive.value = false
+                    delay(remaining)
+                }
+                _isSharingActive.value = eligible && until <= System.currentTimeMillis() &&
+                    adaptiveLocationEngine.hasLocationPermission()
             }
         }
         // Schedule lightweight wakeups strictly at local midnight 00:00:01 so todayTrail /
@@ -281,79 +321,85 @@ class LocationRepositoryImpl private constructor(
         }
     }
 
-    override suspend fun startSharing() {
-        setLocationShareMode(LocationShareMode.CONTINUOUS_BACKGROUND)
+    override fun setAppVisible(visible: Boolean) {
+        foreground.value = visible
     }
 
-    override suspend fun stopSharing() {
-        setLocationShareMode(LocationShareMode.OFF)
-    }
+    override suspend fun startSharing() = setLocationShareMode(LocationShareMode.FOREGROUND_ONLY)
+
+    override suspend fun stopSharing() = setLocationShareMode(LocationShareMode.OFF)
 
     override suspend fun setLocationShareMode(mode: LocationShareMode) {
-        when (mode) {
-            LocationShareMode.OFF -> {
-                privacySettingsStore.update {
-                    it.copy(
-                        locationSharingEnabled = false,
-                        locationShareMode = LocationShareMode.OFF,
-                        locationPausedUntilEpochMs = 0L,
-                    )
-                }
-                _isSharingActive.value = false
-                LocationShareService.stopServiceSafely(context)
-                dozeHeartbeatScheduler.cancelAll()
-                motionEngine.reset()
-                lastConfirmedPlaceName = ""
-                lastConfirmedPlaceKind = "custom"
-                lastPersistedGeofenceState = null
-                runCatching { geofenceStateStore?.clear() }
-            }
-
-            LocationShareMode.FOREGROUND_ONLY -> {
-                privacySettingsStore.update {
-                    it.copy(
-                        locationSharingEnabled = true,
-                        locationShareMode = LocationShareMode.FOREGROUND_ONLY,
-                        locationPausedUntilEpochMs = 0L,
-                    )
-                }
-                _isSharingActive.value = true
-                LocationShareService.stopServiceSafely(context)
-                dozeHeartbeatScheduler.cancelAll()
-                scope.launch { runCatching { uploadCurrentLocationNow() } }
-            }
-
-            LocationShareMode.CONTINUOUS_BACKGROUND -> {
-                privacySettingsStore.update {
-                    it.copy(
-                        locationSharingEnabled = true,
-                        locationShareMode = LocationShareMode.CONTINUOUS_BACKGROUND,
-                        locationPausedUntilEpochMs = 0L,
-                    )
-                }
-                _isSharingActive.value = true
-                dozeHeartbeatScheduler.scheduleAll()
-                LocationShareService.startServiceSafely(context)
-                // Immediately trigger a first fix + upload so DualCity / Trail reflects live location right away
-                scope.launch { runCatching { uploadCurrentLocationNow() } }
-            }
+        val current = privacySettingsStore.currentSettings()
+        if (mode != LocationShareMode.OFF && current.isLocationStealthActive()) {
+            throw IllegalStateException("请先结束隐身，再选择共享方式")
         }
+        privacySettingsStore.update {
+            it.copy(
+                locationSharingEnabled = mode != LocationShareMode.OFF,
+                locationShareMode = mode,
+            )
+        }
+        dozeHeartbeatScheduler.cancelResumption()
+        if (mode == LocationShareMode.CONTINUOUS_BACKGROUND) {
+            recoverSharing()
+        } else {
+            LocationShareService.stopServiceSafely(context)
+            dozeHeartbeatScheduler.cancelAll()
+        }
+        if (mode == LocationShareMode.OFF) {
+            clearLocalLocation()
+        } else scope.launch { runCatching { uploadCurrentLocationNow() } }
+    }
+
+    private suspend fun clearLocalLocation() {
+        labelJob?.cancel()
+        reverseGeocoder.clearCache()
+        _latestSnapshot.value = null
+        _lastSuccessfulUploadAtMs.value = 0L
+        uploadCoalescer.invalidateCache()
+        latestSample = null
+        latestSampleGrant = ""
+        motionEngine.reset()
+        kalmanFilter.reset()
+        lastConfirmedPlaceName = ""
+        lastConfirmedPlaceKind = "custom"
+        lastPersistedGeofenceState = null
+        runCatching { geofenceStateStore?.clear() }
+        travelCompanionCoordinator.onLocationRevoked()
     }
 
     override suspend fun requestImmediateLocationSync(): GatewayResult<LocationSnapshot> {
-        val settings = privacySettingsStore.currentSettings()
-        if (settings.effectiveLocationShareMode == LocationShareMode.CONTINUOUS_BACKGROUND &&
-            !settings.isLocationStealthActive()
-        ) {
-            dozeHeartbeatScheduler.scheduleAll()
-            LocationShareService.startServiceSafely(context)
-        }
         return uploadCurrentLocationNowInternal(
             bypassCoalesceWindow = true,
             useHighPrecisionBurst = true,
             resetKalmanFilter = true,
             isManualUserAction = true,
         )
+    }
+
+    override suspend fun reacquireExpiredLocation(): GatewayResult<LocationSnapshot> {
+        val settings = privacySettingsStore.currentSettings()
+        if (!settings.allowsBackgroundLocationWork()) return GatewayResult.Error("位置共享已暂停")
+        val expiredAt = System.currentTimeMillis()
+        var result = uploadCurrentLocationNowInternal(
+            bypassCoalesceWindow = true,
+            resetKalmanFilter = false,
+            recoveryAfterMs = expiredAt,
+        )
+        if (result is GatewayResult.Error && result.errorCode == "waiting_for_fix") {
+            val current = privacySettingsStore.currentSettings()
+            if (current.pairingId == settings.pairingId && current.locationGrantId == settings.locationGrantId &&
+                current.allowsBackgroundLocationWork()
+            ) {
+                result = uploadCurrentLocationNowInternal(
+                    bypassCoalesceWindow = true,
+                    resetKalmanFilter = false,
+                    recoveryAfterMs = expiredAt,
+                )
+            }
+        }
+        return result
     }
 
     override suspend fun updateActivityNote(note: String) {
@@ -379,46 +425,70 @@ class LocationRepositoryImpl private constructor(
         }
         _isSharingActive.value = false
         LocationShareService.stopServiceSafely(context)
-        dozeHeartbeatScheduler.cancelLegacyDozeAlarm()
+        dozeHeartbeatScheduler.cancelAll()
         revokeServerLocation()
     }
 
     override suspend fun resumeFromStealth() {
+        dozeHeartbeatScheduler.cancelResumption()
         privacySettingsStore.update {
             it.copy(locationPausedUntilEpochMs = 0L)
         }
         val settings = privacySettingsStore.currentSettings()
         when (settings.effectiveLocationShareMode) {
-            LocationShareMode.CONTINUOUS_BACKGROUND -> {
-                _isSharingActive.value = true
-                dozeHeartbeatScheduler.scheduleAll()
-                LocationShareService.startServiceSafely(context)
-            }
+            LocationShareMode.CONTINUOUS_BACKGROUND -> recoverSharing()
             LocationShareMode.FOREGROUND_ONLY -> {
-                _isSharingActive.value = true
                 scope.launch { runCatching { uploadCurrentLocationNow() } }
             }
             LocationShareMode.OFF -> Unit
         }
     }
 
+    override suspend fun recoverSharing(expectedGrant: String?): Boolean = recoveryMutex.withLock {
+        val settings = privacySettingsStore.currentSettings()
+        val granted = if (appVisible || LocationShareService.isServiceRunning) {
+            adaptiveLocationEngine.hasLocationPermission()
+        } else BootRecoveryReceiver.hasBackgroundLocationFgsPermissions(context)
+        when (settings.locationRecovery(System.currentTimeMillis(), granted, LocationShareService.isServiceRunning, expectedGrant)) {
+            LocationRecovery.STOP -> false
+            LocationRecovery.WAIT -> {
+                dozeHeartbeatScheduler.scheduleResumption(settings.locationGrantId, settings.locationPausedUntilEpochMs)
+                false
+            }
+            LocationRecovery.NEEDS_FOREGROUND -> {
+                _isSharingActive.value = false
+                dozeHeartbeatScheduler.cancelAll()
+                if (!settings.isLocationStealthActive()) BootRecoveryReceiver.postGracefulResumeNotification(context)
+                false
+            }
+            LocationRecovery.RUNNING -> true
+            LocationRecovery.START -> {
+                if (authRepository.getGatewayBaseUrl().isBlank()) return@withLock false
+                val latest = privacySettingsStore.currentSettings()
+                if (latest.locationGrantId != settings.locationGrantId || !latest.allowsBackgroundLocationWork() ||
+                    !authRepository.authState.value.hasSession || authRepository.authState.value.pairingId != latest.pairingId
+                ) return@withLock false
+                val started = LocationShareService.startServiceSafely(context, fromBackground = !appVisible)
+                if (!started) BootRecoveryReceiver.postGracefulResumeNotification(context)
+                started
+            }
+        }
+    }
+
     override suspend fun revokeServerLocation(): GatewayResult<Boolean> {
-        travelCompanionCoordinator.onLocationRevoked()
+        val pairing = authRepository.authState.value.pairingId
+        privacySettingsStore.update { it.copy(locationGrantId = java.util.UUID.randomUUID().toString()) }
+        val current = privacySettingsStore.currentSettings()
+        if (current.effectiveLocationShareMode == LocationShareMode.CONTINUOUS_BACKGROUND &&
+            current.isLocationStealthActive() && BootRecoveryReceiver.hasBackgroundLocationFgsPermissions(context)
+        ) dozeHeartbeatScheduler.scheduleResumption(current.locationGrantId, current.locationPausedUntilEpochMs)
+        clearLocalLocation()
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.revokeLocation(activeBase, token)
+        return withAutoAuthRetry(baseUrl) { activeBase, token ->
+            if (authRepository.authState.value.pairingId != pairing) GatewayResult.Error("配对已变更")
+            else apiClient.revokeLocation(activeBase, token)
         }
-        if (result is GatewayResult.Success) {
-            _latestSnapshot.value = null
-            kalmanFilter.reset()
-            motionEngine.reset()
-            lastConfirmedPlaceName = ""
-            lastConfirmedPlaceKind = "custom"
-            lastPersistedGeofenceState = null
-            runCatching { geofenceStateStore?.clear() }
-        }
-        return result
     }
 
     override suspend fun uploadCurrentLocationNow(): GatewayResult<LocationSnapshot> =
@@ -454,6 +524,7 @@ class LocationRepositoryImpl private constructor(
         useHighPrecisionBurst = false,
         resetKalmanFilter = false,
         inertialOverride = inertialOverride,
+        nowMs = fix.timestampMs,
     )
 
     internal suspend fun uploadCurrentLocationNowInternal(
@@ -461,24 +532,29 @@ class LocationRepositoryImpl private constructor(
         useHighPrecisionBurst: Boolean = bypassCoalesceWindow,
         resetKalmanFilter: Boolean = bypassCoalesceWindow,
         isManualUserAction: Boolean = false,
-    ): GatewayResult<LocationSnapshot> = uploadCoalescer.execute(
-        bypassCoalesceWindow = bypassCoalesceWindow,
-    ) {
-        _isUploadingNow.value = true
-        try {
-            val outcome = evaluatePipelineForFix(
-                providedFix = null,
-                forceUpload = true,
-                useHighPrecisionBurst = useHighPrecisionBurst,
-                resetKalmanFilter = resetKalmanFilter,
-                inertialOverride = null,
-                isManualUserAction = isManualUserAction,
-            )
-            outcome.uploadResult
-                ?: _latestSnapshot.value?.let { GatewayResult.Success(it) }
-                ?: GatewayResult.Error("未能获取当前定位，请确认已授予定位权限并开启定位服务")
-        } finally {
-            _isUploadingNow.value = false
+        recoveryAfterMs: Long = 0L,
+    ): GatewayResult<LocationSnapshot> {
+        val settings = privacySettingsStore.currentSettings()
+        val key = UploadKey(
+            settings.pairingId, settings.locationGrantId, isManualUserAction, useHighPrecisionBurst, recoveryAfterMs,
+        )
+        return uploadCoalescer.execute(bypassCoalesceWindow, key) {
+            activeUploads.incrementAndGet()
+            _isUploadingNow.value = true
+            try {
+                val outcome = evaluatePipelineForFix(
+                    providedFix = null,
+                    forceUpload = true,
+                    useHighPrecisionBurst = useHighPrecisionBurst,
+                    resetKalmanFilter = resetKalmanFilter,
+                    inertialOverride = null,
+                    isManualUserAction = isManualUserAction,
+                    key = key,
+                )
+                outcome.uploadResult ?: GatewayResult.Error("暂未取得新定位，请稍后重试", errorCode = "waiting_for_fix")
+            } finally {
+                _isUploadingNow.value = activeUploads.decrementAndGet() > 0
+            }
         }
     }
 
@@ -489,12 +565,16 @@ class LocationRepositoryImpl private constructor(
         resetKalmanFilter: Boolean,
         inertialOverride: InertialMotionSnapshot?,
         isManualUserAction: Boolean = false,
+        key: UploadKey? = null,
+        nowMs: Long? = null,
     ): BackgroundLocationResult {
         refreshDayBoundary()
         val settings = privacySettingsStore.currentSettings()
-        if (settings.isLocationStealthActive()) {
+        if ((key != null && (settings.pairingId != key.pairingId || settings.locationGrantId != key.grantId)) ||
+            !settings.allowsLocationUpdate(appVisible, isManualUserAction)
+        ) {
             return BackgroundLocationResult(
-                uploadResult = GatewayResult.Error("当前处于隐身暂停时段，已跳过位置上报"),
+                uploadResult = GatewayResult.Error("当前共享方式不允许这次位置上报"),
             )
         }
 
@@ -519,6 +599,15 @@ class LocationRepositoryImpl private constructor(
         } ?: return BackgroundLocationResult(
             uploadResult = GatewayResult.Error("未能获取当前定位，请确认已授予定位权限并开启定位服务"),
         )
+
+        val ageMs = (nowMs ?: System.currentTimeMillis()) - rawFix.timestampMs
+        if (ageMs !in -5_000L..60_000L || rawFix.timestampMs < (key?.recoveryAfterMs ?: 0L)) {
+            return BackgroundLocationResult(uploadResult = GatewayResult.Error("正在等待新定位", errorCode = "waiting_for_fix"))
+        }
+        val latestSettings = privacySettingsStore.currentSettings()
+        if (!latestSettings.allowsLocationUpdate(appVisible, isManualUserAction) ||
+            latestSettings.locationGrantId != settings.locationGrantId || settings.pairingId != latestSettings.pairingId
+        ) return BackgroundLocationResult(uploadResult = GatewayResult.Error("位置授权已变更"))
 
         // Stage 1: Provider arbitration & GNSS C/N0 + Speed accuracy gate
         val recentGpsRef = adaptiveLocationEngine.lastHardwareGpsFix.value
@@ -575,21 +664,30 @@ class LocationRepositoryImpl private constructor(
         // Stage 3: Inertial ZVU Lock + Accuracy-Circle Overlap Stationary Anchor + Adaptive 2D Kalman
         val inertialSnapshot = inertialOverride ?: inertialMotionMonitor?.currentSnapshot(rawFix.timestampMs)
         val inertialStationary = inertialSnapshot?.isInertialStationary == true
-        val kalmanOut = kalmanFilter.process(
-            latitude = canonicalWgsLat,
-            longitude = canonicalWgsLon,
-            accuracyMeters = rawFix.accuracyMeters,
-            timestampMs = rawFix.timestampMs,
-            reportedSpeedMps = gatedSpeedMps,
-            forceReset = resetKalmanFilter,
-            indoorWeak = indoorWeak,
-            inertialStationary = inertialStationary,
-        )
+        val kalmanOut = sampleMutex.withLock {
+            val previous = latestSample?.takeIf { latestSampleGrant == settings.locationGrantId }
+            if (previous != null && (rawFix.timestampMs < previous.timestampMs ||
+                    (rawFix.timestampMs == previous.timestampMs && rawFix.latitude == previous.latitude &&
+                        rawFix.longitude == previous.longitude)
+                )
+            ) return BackgroundLocationResult(uploadResult = GatewayResult.Error("正在等待新定位", errorCode = "waiting_for_fix"))
+            latestSample = rawFix
+            latestSampleGrant = settings.locationGrantId
+            kalmanFilter.process(
+                latitude = canonicalWgsLat,
+                longitude = canonicalWgsLon,
+                accuracyMeters = rawFix.accuracyMeters,
+                timestampMs = rawFix.timestampMs,
+                reportedSpeedMps = gatedSpeedMps,
+                forceReset = resetKalmanFilter,
+                indoorWeak = indoorWeak,
+                inertialStationary = inertialStationary,
+            )
+        }
         if (kalmanOut.rejectedAsOutlier && !resetKalmanFilter) {
-            val cached = _latestSnapshot.value
             return BackgroundLocationResult(
                 rejectedAsOutlier = true,
-                uploadResult = cached?.let { GatewayResult.Success(it) },
+                uploadResult = GatewayResult.Error("定位偏差较大，正在等待确认", errorCode = "waiting_for_fix"),
             )
         }
         val fix = rawFix.copy(
@@ -604,66 +702,74 @@ class LocationRepositoryImpl private constructor(
         )
 
         // Stage 4: Multi-Sample Hysteresis Motion FSM + Persistent Schmitt-Trigger Geofence
+        val revision = placeRevision
         val places = savedPlaces.first()
-        hydrateGeofenceStateIfNeeded(places)
-        val decision = motionEngine.evaluate(
-            latitude = fix.latitude,
-            longitude = fix.longitude,
-            speedMps = fix.speedMps,
-            accuracyMeters = fix.accuracyMeters,
-            timestampMs = fix.timestampMs,
-            savedPlaces = places,
-            indoorWeak = indoorWeak,
-            strongSatellitesUsed = effectiveStrongSats,
-            inertialSnapshot = inertialSnapshot,
-            bearingDegrees = fix.bearing,
-            effectiveDisplacementMeters = kalmanOut.effectiveDisplacementMeters,
-            stationaryAnchorLocked = kalmanOut.stationaryAnchorLocked,
-        )
-        _motionState.value = decision.motionState.wireValue
-        adaptiveLocationEngine.applyPowerMode(decision.powerMode)
-
         val lat6 = CoordinateSystemDetector.roundSixDecimals(fix.latitude)
         val lon6 = CoordinateSystemDetector.roundSixDecimals(fix.longitude)
+        val decision = commitFix.withLock {
+            if (revision != placeRevision || rawFix.timestampMs < (latestSample?.timestampMs ?: 0L)) {
+                return BackgroundLocationResult()
+            }
+            hydrateGeofenceStateIfNeeded(places)
+            val decision = motionEngine.evaluate(
+                latitude = fix.latitude,
+                longitude = fix.longitude,
+                speedMps = fix.speedMps,
+                accuracyMeters = fix.accuracyMeters,
+                timestampMs = fix.timestampMs,
+                savedPlaces = places,
+                indoorWeak = indoorWeak,
+                strongSatellitesUsed = effectiveStrongSats,
+                inertialSnapshot = inertialSnapshot,
+                bearingDegrees = fix.bearing,
+                effectiveDisplacementMeters = kalmanOut.effectiveDisplacementMeters,
+                stationaryAnchorLocked = kalmanOut.stationaryAnchorLocked,
+            )
+            _motionState.value = decision.motionState.wireValue
+            adaptiveLocationEngine.applyPowerMode(decision.powerMode)
+            if (decision.confirmMotion) adaptiveLocationEngine.confirmMotionIfNeeded()
 
-        // Persist Arrival / Departure geofence transition timeline locally
-        when (decision.geofenceEvent) {
-            GeofenceEventType.ENTER -> {
-                lastConfirmedPlaceName = decision.matchedPlace.name
-                lastConfirmedPlaceKind = decision.matchedPlace.kind
-                if (lastConfirmedPlaceName.isNotBlank()) {
-                    geofenceEventDao.insert(
-                        GeofenceEventEntity(
-                            placeName = lastConfirmedPlaceName,
-                            placeKind = lastConfirmedPlaceKind,
-                            eventType = "enter",
-                            latitude = lat6,
-                            longitude = lon6,
-                            occurredAtMs = fix.timestampMs,
-                        ),
-                    )
-                    geofenceEventDao.pruneOlderThan(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L)
+            // Persist Arrival / Departure geofence transition timeline locally
+            when (decision.geofenceEvent) {
+                GeofenceEventType.ENTER -> {
+                    lastConfirmedPlaceName = decision.matchedPlace.name
+                    lastConfirmedPlaceKind = decision.matchedPlace.kind
+                    if (lastConfirmedPlaceName.isNotBlank()) {
+                        geofenceEventDao.insert(
+                            GeofenceEventEntity(
+                                placeName = lastConfirmedPlaceName,
+                                placeKind = lastConfirmedPlaceKind,
+                                eventType = "enter",
+                                latitude = lat6,
+                                longitude = lon6,
+                                occurredAtMs = fix.timestampMs,
+                            ),
+                        )
+                        geofenceEventDao.pruneOlderThan(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L)
+                    }
                 }
-            }
-            GeofenceEventType.EXIT -> {
-                if (lastConfirmedPlaceName.isNotBlank()) {
-                    geofenceEventDao.insert(
-                        GeofenceEventEntity(
-                            placeName = lastConfirmedPlaceName,
-                            placeKind = lastConfirmedPlaceKind,
-                            eventType = "exit",
-                            latitude = lat6,
-                            longitude = lon6,
-                            occurredAtMs = fix.timestampMs,
-                        ),
-                    )
-                    lastConfirmedPlaceName = ""
-                    lastConfirmedPlaceKind = "custom"
+                GeofenceEventType.EXIT -> {
+                    if (lastConfirmedPlaceName.isNotBlank()) {
+                        geofenceEventDao.insert(
+                            GeofenceEventEntity(
+                                placeName = lastConfirmedPlaceName,
+                                placeKind = lastConfirmedPlaceKind,
+                                eventType = "exit",
+                                latitude = lat6,
+                                longitude = lon6,
+                                occurredAtMs = fix.timestampMs,
+                            ),
+                        )
+                        lastConfirmedPlaceName = ""
+                        lastConfirmedPlaceKind = "custom"
+                    }
                 }
+                else -> Unit
             }
-            else -> Unit
+            persistGeofenceStateIfChanged()
+            decision
         }
-        persistGeofenceStateIfChanged()
+        if (revision != placeRevision) return BackgroundLocationResult()
 
         // Stage 5: TravelStateMachine + Upload (gated by decision.shouldUpload unless forced)
         val prevSnap = _latestSnapshot.value
@@ -705,7 +811,13 @@ class LocationRepositoryImpl private constructor(
             matchedPlaceName = if (decision.matchedPlace.matched) decision.matchedPlace.name else "",
         )
 
+        val owner = authRepository.authState.value
+        val verified = owner.hasVerifiedOwner && owner.locationReceipts && settings.pairingId == owner.pairingId
         val request = LocationUploadRequest(
+            requestId = if (verified) java.util.UUID.randomUUID().toString() else "",
+            expectedGatewayId = if (verified) owner.gatewayId else "",
+            expectedUserId = if (verified) owner.userId else "",
+            expectedPersonaId = if (verified) owner.personaId else "",
             latitude = lat6,
             longitude = lon6,
             provider = fix.provider,
@@ -728,31 +840,19 @@ class LocationRepositoryImpl private constructor(
             dualFreqL5 = if (effectiveDualFreqL5) true else null,
         )
 
-        val uploadResult = if (forceUpload) {
-            executeLocationUpload(
-                baseUrl = baseUrl,
-                request = request,
-                fix = fix,
-                lat6 = lat6,
-                lon6 = lon6,
-                coordSystem = canonicalCoordSystem,
-                places = places,
-                decision = decision,
-            )
-        } else {
-            uploadCoalescer.execute(bypassCoalesceWindow = decision.geofenceEvent != null) {
-                executeLocationUpload(
-                    baseUrl = baseUrl,
-                    request = request,
-                    fix = fix,
-                    lat6 = lat6,
-                    lon6 = lon6,
-                    coordSystem = canonicalCoordSystem,
-                    places = places,
-                    decision = decision,
-                )
-            }
-        }
+        val uploadResult = executeLocationUpload(
+            original = settings,
+            manual = isManualUserAction,
+            baseUrl = baseUrl,
+            request = request,
+            revision = revision,
+            fix = fix,
+            lat6 = lat6,
+            lon6 = lon6,
+            coordSystem = canonicalCoordSystem,
+            places = places,
+            decision = decision,
+        )
         return BackgroundLocationResult(
             decision = decision,
             uploaded = uploadResult is GatewayResult.Success,
@@ -761,8 +861,11 @@ class LocationRepositoryImpl private constructor(
     }
 
     private suspend fun executeLocationUpload(
+        original: com.companion.space.core.model.PrivacySettings,
+        manual: Boolean,
         baseUrl: String,
         request: LocationUploadRequest,
+        revision: Long,
         fix: RawLocationFix,
         lat6: Double,
         lon6: Double,
@@ -771,15 +874,24 @@ class LocationRepositoryImpl private constructor(
         decision: MotionGeofenceDecision,
     ): GatewayResult<LocationSnapshot> {
         val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.uploadLocation(activeBase, token, request)
+            val latest = privacySettingsStore.currentSettings()
+            if (revision != placeRevision || original.pairingId != latest.pairingId || original.locationGrantId != latest.locationGrantId ||
+                !latest.allowsLocationUpdate(appVisible, manual)
+            ) GatewayResult.Error("位置授权已变更", httpCode = 403)
+            else apiClient.uploadLocation(activeBase, token, request)
         }
-        if (result is GatewayResult.Error && (result.httpCode == 0 || result.httpCode >= 500)) {
-            travelCompanionCoordinator.enqueueFailedLocationUpload(request)
+        val active = privacySettingsStore.currentSettings()
+        if (revision != placeRevision || active.locationGrantId != original.locationGrantId || active.pairingId != original.pairingId ||
+            !active.allowsLocationUpdate(appVisible, manual)
+        ) return GatewayResult.Error("位置授权已变更")
+        if (!manual && result is GatewayResult.Error && (result.httpCode == 0 || result.httpCode >= 500)) {
+            travelCompanionCoordinator.enqueueFailedLocationUpload(request, original)
         }
-        if (result is GatewayResult.Success) {
+        if (result is GatewayResult.Success) return commitFix.withLock {
             val serverSnap = result.data
-            var snapshot = serverSnap.copy(
+            val snapshot = serverSnap.copy(
                 available = true,
+                capturedAt = fix.timestampMs / 1000.0,
                 latitude = if (serverSnap.latitude != 0.0) serverSnap.latitude else lat6,
                 longitude = if (serverSnap.longitude != 0.0) serverSnap.longitude else lon6,
                 exactLatitude = serverSnap.exactLatitude ?: lat6,
@@ -789,36 +901,16 @@ class LocationRepositoryImpl private constructor(
                 accuracyM = if (serverSnap.accuracyM > 0.0) serverSnap.accuracyM else fix.accuracyMeters.toDouble(),
             )
 
-            // If server response didn't carry a resolved human address, resolve via 3-tier geocoder!
-            val serverPreview = snapshot.resolvedPreview
-            if (ThreeTierReverseGeocoder.isUnresolvedPlaceholder(serverPreview)) {
-                val activeToken = authRepository.getActiveSessionToken()
-                val geo = reverseGeocoder.resolve(
-                    latitude = lat6,
-                    longitude = lon6,
-                    gatewayBaseUrl = baseUrl,
-                    bearerToken = activeToken,
-                    savedPlaces = places,
-                )
-                snapshot = snapshot.copy(
-                    effectivePromptPreview = geo.displayLabel,
-                    amap = snapshot.amap ?: if (geo.city.isNotBlank() || geo.district.isNotBlank()) {
-                        AmapGeoInfo(
-                            city = geo.city,
-                            district = geo.district,
-                            street = geo.street,
-                            poi = geo.poi,
-                            areaLabel = listOf(geo.city, geo.district).filter { it.isNotBlank() }.joinToString(" "),
-                            streetLabel = listOf(geo.district, geo.street).filter { it.isNotBlank() }.joinToString(" "),
-                            preciseLabel = geo.displayLabel,
-                            formattedAddress = geo.displayLabel,
-                        )
-                    } else {
-                        null
-                    },
-                )
+            val current = privacySettingsStore.currentSettings()
+            if (revision != placeRevision || current.pairingId != original.pairingId || current.locationGrantId != original.locationGrantId ||
+                !current.allowsLocationUpdate(appVisible, manual)
+            ) return@withLock GatewayResult.Error("位置授权已变更")
+            val previous = _latestSnapshot.value
+            if (previous != null && (previous.capturedAt > snapshot.capturedAt ||
+                    (previous.capturedAt == snapshot.capturedAt && previous.receivedAt >= snapshot.receivedAt))
+            ) {
+                return@withLock GatewayResult.Error("已有更新的定位", errorCode = "stale_location")
             }
-
             val finalLabel = ThreeTierReverseGeocoder.sanitizeDisplayLabel(
                 rawLabel = snapshot.resolvedPreview,
                 latitude = lat6,
@@ -827,7 +919,7 @@ class LocationRepositoryImpl private constructor(
             )
 
             _latestSnapshot.value = snapshot
-            _lastSuccessfulUploadAtMs.value = System.currentTimeMillis()
+            _lastSuccessfulUploadAtMs.value = fix.timestampMs
             val latestTrail = locationTrailDao.getLatest()?.toDomain()
             if (latestTrail != null && LocationTrailDeduplicator.shouldMergeIntoLatest(
                     latest = latestTrail,
@@ -861,13 +953,40 @@ class LocationRepositoryImpl private constructor(
                     ),
                 )
             }
-            // Backfill any unresolved recent Room trail points (e.g. from offline fixes or legacy rows)
-            scope.launch {
-                runCatching { backfillUnresolvedTrailLabels(places, baseUrl) }
+            // Publish the acknowledged fix before optional name resolution. Superseded
+            // responses cannot overwrite the next sample or revive a revoked grant.
+            labelJob?.cancel()
+            labelJob = scope.launch {
+                val latest = privacySettingsStore.currentSettings()
+                if (latest.locationGrantId != original.locationGrantId || latest.pairingId != original.pairingId) return@launch
+                val unresolved = ThreeTierReverseGeocoder.isUnresolvedPlaceholder(snapshot.resolvedPreview)
+                if (unresolved && latest.allowsLocationUpdate(appVisible, manual)) {
+                    val geo = reverseGeocoder.resolve(
+                        latitude = lat6,
+                        longitude = lon6,
+                        gatewayBaseUrl = baseUrl,
+                        savedPlaces = places,
+                        allowExternal = latest.externalAddressLookup,
+                        pairingId = latest.pairingId,
+                    )
+                    val settings = privacySettingsStore.currentSettings()
+                    if (!isActive || revision != placeRevision || settings.pairingId != original.pairingId ||
+                        settings.locationGrantId != original.locationGrantId || settings.isLocationStealthActive() ||
+                        (geo.tier > 1 && !settings.externalAddressLookup)
+                    ) return@launch
+                    if (geo.displayLabel.isNotBlank()) {
+                        _latestSnapshot.compareAndSet(
+                            snapshot, snapshot.copy(effectivePromptPreview = geo.displayLabel, amap = snapshot.amap ?:
+                                AmapGeoInfo(city = geo.city, district = geo.district, street = geo.street,
+                                    poi = geo.poi, formattedAddress = geo.displayLabel)),
+                        )
+                    }
+                }
+                backfillUnresolvedTrailLabels(places, baseUrl)
             }
             // Keep local trail rolling over 7 days
             locationTrailDao.pruneOlderThan(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L)
-            return GatewayResult.Success(snapshot)
+            GatewayResult.Success(snapshot)
         }
         return result
     }
@@ -879,82 +998,104 @@ class LocationRepositoryImpl private constructor(
         val recent = locationTrailDao.getRecent(startOfTodayEpochMs(), limit = 40)
         val unresolved = recent.filter { ThreeTierReverseGeocoder.isUnresolvedPlaceholder(it.addressLabel) }
         if (unresolved.isEmpty()) return 0
-        val token = authRepository.getActiveSessionToken()
+        val owner = privacySettingsStore.currentSettings()
         var updatedCount = 0
         for (row in unresolved) {
             val geo = reverseGeocoder.resolve(
                 latitude = row.latitude,
                 longitude = row.longitude,
                 gatewayBaseUrl = gatewayBaseUrl,
-                bearerToken = token,
+                pairingId = owner.pairingId,
                 savedPlaces = places,
             )
             if (geo.displayLabel.isNotBlank() && geo.displayLabel != row.addressLabel) {
-                locationTrailDao.updateAddressLabel(row.id, geo.displayLabel)
-                updatedCount++
+                val current = privacySettingsStore.currentSettings()
+                if (current.locationGrantId != owner.locationGrantId || current.pairingId != owner.pairingId) break
+                updatedCount += locationTrailDao.updateAddressLabel(
+                    row.id, row.recordedAtMs, row.addressLabel, geo.displayLabel,
+                )
             }
         }
         return updatedCount
     }
 
     override suspend fun sendHeartbeat(): GatewayResult<LocationSnapshot> {
-        val baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
-            apiClient.sendLocationHeartbeat(activeBase, token)
+        val current = privacySettingsStore.currentSettings()
+        if (!current.allowsBackgroundLocationWork() || !LocationShareService.isServiceRunning) {
+            return GatewayResult.Error("位置共享已暂停")
         }
-        if (result is GatewayResult.Success) {
-            _latestSnapshot.value = result.data
-            _lastSuccessfulUploadAtMs.value = System.currentTimeMillis()
+        return authRepository.executeWithAutoAuthRetry { url, token ->
+            val latest = privacySettingsStore.currentSettings()
+            if (!LocationShareService.isServiceRunning || !adaptiveLocationEngine.hasLocationPermission() ||
+                !latest.allowsBackgroundLocationWork() || latest.locationGrantId != current.locationGrantId
+            ) {
+                GatewayResult.Error("位置共享已暂停")
+            } else apiClient.sendLocationHeartbeat(url, token)
         }
-        return result
     }
 
-    override suspend fun savePlace(place: SavedPlace) {
-        val (wgsLat, wgsLon) = CoordinateSystemDetector.toCanonicalWgs84(
-            latitude = place.latitude,
-            longitude = place.longitude,
-            coordSystem = place.coordSystem,
-        )
-        savedPlaceDao.upsert(
-            SavedPlaceEntity.fromDomain(
-                place.copy(
-                    latitude = wgsLat,
-                    longitude = wgsLon,
-                    coordSystem = CANONICAL_COORD_SYSTEM,
-                ),
-            ),
-        )
+    override suspend fun savePlace(place: SavedPlace) = commitFix.withLock {
+        val previous = if (place.id > 0L) {
+            savedPlaceDao.getAll().firstOrNull { it.id == place.id }?.toDomain()
+        } else null
+        val next = place.forStorage(previous)
+        if (next == previous) return@withLock
+        savedPlaceDao.upsert(SavedPlaceEntity.fromDomain(next))
+        onPlaceChanged(previous, next)
     }
 
-    override suspend fun deletePlace(id: Long) {
+    override suspend fun deletePlace(id: Long) = commitFix.withLock {
+        val previous = savedPlaceDao.getAll().firstOrNull { it.id == id }?.toDomain() ?: return@withLock
         savedPlaceDao.deleteById(id)
+        onPlaceChanged(previous)
+    }
+
+    private suspend fun onPlaceChanged(previous: SavedPlace?, next: SavedPlace? = null) {
+        placeRevision++
+        labelJob?.cancel()
+        reverseGeocoder.clearCache()
+        uploadCoalescer.invalidateCache()
+        if (previous == null) return
+        motionEngine.invalidatePlace(previous.id, next)
+        val active = motionEngine.exportPersistedState()
+        lastConfirmedPlaceName = active.lastConfirmedPlaceName
+        lastConfirmedPlaceKind = active.lastConfirmedPlaceKind
+        val latest = _latestSnapshot.value
+        if (latest?.place?.id == previous.id.toString() || latest?.label == previous.name ||
+            latest?.place?.name == previous.name || latest?.resolvedPreview == previous.name
+        ) {
+            _latestSnapshot.value = null
+        }
+        persistGeofenceStateIfChanged()
+        travelCompanionCoordinator.onPlaceRetired(previous)
     }
 
     private suspend fun hydrateGeofenceStateIfNeeded(places: List<SavedPlace>) {
         if (geofenceStateHydrated) return
-        geofenceStateHydrated = true
         val store = geofenceStateStore ?: return
-        val persisted = runCatching { store.read() }.getOrNull() ?: return
+        val persisted = try {
+            store.read()
+        } catch (_: java.io.IOException) {
+            return
+        }
+        motionEngine.restorePersistedState(persisted, places)
+        val active = motionEngine.exportPersistedState()
+        lastConfirmedPlaceName = active.lastConfirmedPlaceName
+        lastConfirmedPlaceKind = active.lastConfirmedPlaceKind
         lastPersistedGeofenceState = persisted
-        if (persisted.activePlaceId != null) {
-            motionEngine.restorePersistedState(persisted, places)
-        }
-        if (persisted.lastConfirmedPlaceName.isNotBlank()) {
-            lastConfirmedPlaceName = persisted.lastConfirmedPlaceName
-            lastConfirmedPlaceKind = persisted.lastConfirmedPlaceKind
-        }
+        geofenceStateHydrated = true
     }
 
     private suspend fun persistGeofenceStateIfChanged() {
+        if (!geofenceStateHydrated) return
         val store = geofenceStateStore ?: return
-        val exported = motionEngine.exportPersistedState().copy(
-            lastConfirmedPlaceName = lastConfirmedPlaceName,
-            lastConfirmedPlaceKind = lastConfirmedPlaceKind,
-        )
-        if (exported != lastPersistedGeofenceState) {
+        val exported = motionEngine.exportPersistedState()
+        if (exported == lastPersistedGeofenceState) return
+        try {
+            store.save(exported)
             lastPersistedGeofenceState = exported
-            runCatching { store.save(exported) }
+        } catch (_: java.io.IOException) {
+            // The next fix retries this state, which has not been marked durable.
         }
     }
 
@@ -966,20 +1107,7 @@ class LocationRepositoryImpl private constructor(
     private suspend fun <T> withAutoAuthRetry(
         initialBaseUrl: String,
         call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val currentBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
-        val token = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(currentBase, token)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { currentBase }
-                return call(latestBase, refreshed.data.sessionToken)
-            }
-        }
-        return first
-    }
+    ): GatewayResult<T> = authRepository.executeWithAutoAuthRetry(initialBaseUrl, call = call)
 
     companion object {
         const val CANONICAL_COORD_SYSTEM = "wgs84"

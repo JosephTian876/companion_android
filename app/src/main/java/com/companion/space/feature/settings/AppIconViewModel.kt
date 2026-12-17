@@ -1,7 +1,6 @@
 package com.companion.space.feature.settings
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -16,15 +15,19 @@ import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 data class AppIconUiState(
@@ -34,20 +37,15 @@ data class AppIconUiState(
     val companionRoleName: String = "",
     val companionDisplayName: String = "伙伴",
     val hasSyncedCompanionAvatar: Boolean = false,
-    val isPinSupported: Boolean = true,
+    val isPinSupported: Boolean = false,
+    val isSaving: Boolean = false,
+    val customNotification: Boolean = false,
+    internal val pairingId: String = "",
+    internal val previewOwner: String? = null,
     val isLoadingImage: Boolean = false,
     val isPinningCompanionAvatar: Boolean = false,
     val feedbackMessage: String? = null,
-    val isFeedbackError: Boolean = false,
-)
-
-private data class AppIconInternalState(
-    val activePreset: AppIconPreset = AppIconPreset.DEFAULT,
-    val customPreviewBitmap: Bitmap? = null,
-    val isPinSupported: Boolean = true,
-    val isLoadingImage: Boolean = false,
-    val isPinningCompanionAvatar: Boolean = false,
-    val feedbackMessage: String? = null,
+    val feedbackForPreset: Boolean = false,
     val isFeedbackError: Boolean = false,
 )
 
@@ -61,12 +59,9 @@ class AppIconViewModel @Inject constructor(
     private val liveUpdatesController: LiveUpdatesController,
 ) : ViewModel() {
 
-    private val internal = MutableStateFlow(
-        AppIconInternalState(
-            activePreset = appIconManager.getCurrentPreset(),
-            isPinSupported = appIconManager.isPinShortcutSupported(),
-        ),
-    )
+    private val internal = MutableStateFlow(AppIconUiState())
+    private var previewJob: Job? = null
+    private val previewVersion = AtomicLong()
 
     val uiState: StateFlow<AppIconUiState> = combine(
         internal,
@@ -74,311 +69,169 @@ class AppIconViewModel @Inject constructor(
         privacySettingsRepository.settings,
     ) { state, presence, settings ->
         val customAvatar = settings.customAvatarPath.trim().takeIf { path ->
-            path.isNotBlank() && File(path.removePrefix("file://")).let { it.exists() && it.length() > 0L }
+            path.isNotBlank() && File(path.removePrefix("file://")).isFile
         }.orEmpty()
         val liveAvatar = customAvatar
             .ifBlank { presence.avatarUrl.trim() }
-            .ifBlank { avatarSyncer.getExistingCachedAvatarPath() }
-        val displayName = settings.customRoleAlias.trim()
-            .ifBlank { presence.roleName.trim() }
-            .ifBlank { "伙伴" }
-        AppIconUiState(
-            activePreset = state.activePreset,
-            customPreviewBitmap = state.customPreviewBitmap,
+            .ifBlank { avatarSyncer.getExistingCachedAvatarPath(settings.pairingId) }
+        state.copy(
+            pairingId = settings.pairingId,
+            customPreviewBitmap = state.customPreviewBitmap.takeIf {
+                state.previewOwner == null || state.previewOwner == settings.pairingId
+            },
             companionAvatarUrl = liveAvatar,
             companionRoleName = presence.roleName,
-            companionDisplayName = displayName,
+            companionDisplayName = settings.customRoleAlias.trim().ifBlank { presence.roleName.trim() }.ifBlank { "伙伴" },
             hasSyncedCompanionAvatar = liveAvatar.isNotBlank(),
-            isPinSupported = state.isPinSupported,
-            isLoadingImage = state.isLoadingImage,
-            isPinningCompanionAvatar = state.isPinningCompanionAvatar,
-            feedbackMessage = state.feedbackMessage,
-            isFeedbackError = state.isFeedbackError,
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = AppIconUiState(
-            activePreset = appIconManager.getCurrentPreset(),
-            isPinSupported = appIconManager.isPinShortcutSupported(),
-        ),
-    )
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppIconUiState())
 
     init {
-        viewModelScope.launch {
-            val savedBitmap = withContext(Dispatchers.IO) {
-                appIconManager.getCustomBrandIconFile()?.let { file ->
-                    runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-                }
-            }
-            if (savedBitmap != null) {
-                internal.update { it.copy(customPreviewBitmap = savedBitmap) }
-            }
-        }
-    }
-
-    fun selectPreset(preset: AppIconPreset) {
-        if (preset == internal.value.activePreset) return
-        val res = appIconManager.switchPreset(preset)
-        if (res.isSuccess) {
-            liveUpdatesController.refreshActiveNotifications()
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+        viewModelScope.launch(Dispatchers.IO) {
+            val supported = appIconManager.isPinShortcutSupported()
             internal.update {
                 it.copy(
-                    activePreset = preset,
-                    feedbackMessage = "已切换为「${preset.title}」图标，桌面与通知卡片头像已同步更新",
-                    isFeedbackError = false,
-                )
-            }
-        } else {
-            hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-            internal.update {
-                it.copy(
-                    feedbackMessage = "切换应用图标失败，请稍后重试",
-                    isFeedbackError = true,
+                    isPinSupported = supported,
+                    activePreset = appIconManager.getCurrentPreset(),
+                    customNotification = appIconManager.usingCustomNotification(),
                 )
             }
         }
     }
 
-    fun loadFromGalleryUri(uri: Uri) {
-        viewModelScope.launch {
-            internal.update { it.copy(isLoadingImage = true, feedbackMessage = null) }
-            val loaded = appIconManager.loadBitmapFromUri(uri)
-            if (loaded != null) {
-                val cropped = withContext(Dispatchers.Default) {
-                    AppIconManager.createAdaptiveIconBitmap(loaded)
-                }
-                if (cropped !== loaded) loaded.recycle()
-                appIconManager.saveCustomBrandIcon(cropped)
-                hapticEngine.perform(HapticEmotion.TAB_TICK)
-                internal.update {
-                    it.copy(
-                        customPreviewBitmap = cropped,
-                        isLoadingImage = false,
-                        feedbackMessage = "已加载相册图片，点击下方按钮即可添加到手机桌面",
-                        isFeedbackError = false,
-                    )
-                }
-            } else {
-                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                internal.update {
-                    it.copy(
-                        isLoadingImage = false,
-                        feedbackMessage = "无法读取所选图片，请换一张清晰照片重试",
-                        isFeedbackError = true,
-                    )
-                }
+    private fun selectNotification(preset: Boolean, commit: () -> Boolean): Job? {
+        if (internal.value.isSaving) return null
+        internal.update { it.copy(isSaving = true, feedbackMessage = null, feedbackForPreset = preset) }
+        return viewModelScope.launch(Dispatchers.IO) {
+            val saved = commit()
+            val custom = appIconManager.usingCustomNotification()
+            val current = appIconManager.getCurrentPreset()
+            if (saved) liveUpdatesController.refreshActiveNotifications()
+            internal.update {
+                it.copy(
+                    isSaving = false,
+                    activePreset = current,
+                    customNotification = custom,
+                    isFeedbackError = !saved,
+                    feedbackMessage = when {
+                        !saved -> "图标未能保存，请重试"
+                        custom -> "已用这张图作为通知头像"
+                        else -> "已切换为「${current.title}」图标，通知头像跟随预设"
+                    },
+                )
             }
+            hapticEngine.perform(if (saved) HapticEmotion.MOMENT_SENT else HapticEmotion.GENTLE_ALERT)
         }
     }
+
+    fun selectPreset(preset: AppIconPreset): Job? =
+        selectNotification(preset = true) { appIconManager.switchPreset(preset).isSuccess }
+
+    fun usePreviewForNotifications(): Job? {
+        val image = uiState.value.customPreviewBitmap ?: return null
+        if (internal.value.isLoadingImage) return null
+        return selectNotification(preset = false) { appIconManager.saveCustomBrandIcon(image) != null }
+    }
+
+    fun clearPreview() {
+        previewVersion.incrementAndGet()
+        previewJob?.cancel()
+        internal.update { it.copy(customPreviewBitmap = null, previewOwner = null, isLoadingImage = false, feedbackMessage = null) }
+    }
+
+    fun loadFromGalleryUri(uri: Uri) = preview { appIconManager.loadBitmapFromUri(uri) }
 
     fun loadFromCompanionAvatar() {
         val current = uiState.value
-        val candidateSources = buildCompanionAvatarCandidates(current.companionAvatarUrl)
-        if (candidateSources.isEmpty()) {
-            hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-            internal.update {
-                it.copy(
-                    feedbackMessage = AppIconManager.MSG_COMPANION_AVATAR_NOT_READY,
-                    isFeedbackError = true,
-                )
-            }
-            return
+        preview(current.pairingId) {
+            appIconManager.loadSyncedCompanionAvatarBitmap(listOf(current.companionAvatarUrl), current.pairingId)
         }
-        viewModelScope.launch {
-            internal.update { it.copy(isLoadingImage = true, feedbackMessage = null) }
-            val loaded = appIconManager.loadSyncedCompanionAvatarBitmap(candidateSources)
-            if (loaded != null) {
-                val polished = withContext(Dispatchers.Default) {
-                    AppIconManager.createCompanionAvatarAdaptiveBitmap(loaded)
+    }
+
+    private fun preview(owner: String? = null, load: suspend () -> Bitmap?) {
+        val version = previewVersion.incrementAndGet()
+        previewJob?.cancel()
+        internal.update { it.copy(isLoadingImage = true, feedbackMessage = null, feedbackForPreset = false) }
+        previewJob = viewModelScope.launch(Dispatchers.IO) {
+            val loaded = load()
+            val artwork = loaded?.let {
+                try {
+                    ensureActive()
+                    if (owner == null) AppIconManager.createAdaptiveIconBitmap(it)
+                    else AppIconManager.createCompanionAvatarAdaptiveBitmap(it)
+                } finally {
+                    it.recycle()
                 }
-                if (polished !== loaded) loaded.recycle()
-                withContext(Dispatchers.IO) {
-                    appIconManager.saveCustomBrandIcon(polished)
-                }
-                hapticEngine.perform(HapticEmotion.TAB_TICK)
-                internal.update {
-                    it.copy(
-                        customPreviewBitmap = polished,
-                        isLoadingImage = false,
-                        feedbackMessage = "已加载当前伙伴头像并完成微光润色，点击下方即可添加到桌面",
-                        isFeedbackError = false,
-                    )
-                }
-            } else {
-                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                internal.update {
-                    it.copy(
-                        isLoadingImage = false,
-                        feedbackMessage = "暂时无法获取伙伴头像，你也可以从相册选择照片",
-                        isFeedbackError = true,
-                    )
-                }
+            }
+            ensureActive()
+            if (version != previewVersion.get()) return@launch
+            val current = owner == null || privacySettingsRepository.currentSettings().pairingId == owner
+            internal.update {
+                if (version != previewVersion.get()) it
+                else it.copy(
+                    isLoadingImage = false,
+                    customPreviewBitmap = artwork.takeIf { current },
+                    previewOwner = owner,
+                    feedbackMessage = when {
+                        !current -> "伙伴已切换，请重新选择"
+                        artwork == null -> "无法读取这张图片，请重新选择"
+                        else -> "仅预览，桌面与通知头像均未更改"
+                    },
+                    isFeedbackError = !current || artwork == null,
+                )
             }
         }
     }
 
-    /**
-     * 1-Click "用「<当前伙伴名>」头像设为桌面图标":
-     * Automatically loads the live synced companion avatar (from local custom crop, live presence,
-     * or `CompanionAvatarSyncer` disk cache), applies adaptive squircle + botanical rim polish,
-     * and pins a home-screen shortcut labeled cleanly with the companion's display name (or `"陪伴空间"`).
-     */
     fun pinCompanionAvatarDirectly(
         displayNameOverride: String? = null,
         preferredAvatarOverride: String? = null,
     ) {
-        if (internal.value.isPinningCompanionAvatar) return
-        val snapshot = uiState.value
-        val effectiveDisplayName = displayNameOverride?.trim().takeIf { !it.isNullOrBlank() }
-            ?: snapshot.companionDisplayName
-        val candidateSources = buildCompanionAvatarCandidates(
-            preferredAvatarOverride.orEmpty(),
-            snapshot.companionAvatarUrl,
-        )
-        if (candidateSources.isEmpty()) {
-            hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-            internal.update {
-                it.copy(
-                    feedbackMessage = AppIconManager.MSG_COMPANION_AVATAR_NOT_READY,
-                    isFeedbackError = true,
-                )
-            }
-            return
-        }
-        viewModelScope.launch {
-            internal.update {
-                it.copy(
-                    isPinningCompanionAvatar = true,
-                    feedbackMessage = null,
-                )
-            }
-            val loaded = appIconManager.loadSyncedCompanionAvatarBitmap(candidateSources)
-            if (loaded == null) {
-                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                internal.update {
-                    it.copy(
-                        isPinningCompanionAvatar = false,
-                        feedbackMessage = AppIconManager.MSG_COMPANION_AVATAR_NOT_READY,
-                        isFeedbackError = true,
-                    )
+        val state = uiState.value
+        requestPin {
+            val sources = listOf(preferredAvatarOverride.orEmpty(), state.companionAvatarUrl)
+            val loaded = appIconManager.loadSyncedCompanionAvatarBitmap(sources, state.pairingId)
+                ?: return@requestPin PinIconResult.Failed(AppIconManager.MSG_COMPANION_AVATAR_NOT_READY)
+            try {
+                if (state.pairingId != privacySettingsRepository.currentSettings().pairingId) {
+                    PinIconResult.Failed("伙伴已切换，请重新选择")
+                } else {
+                    val label = displayNameOverride?.takeIf { it.isNotBlank() } ?: state.companionDisplayName
+                    appIconManager.pinCompanionAvatarDesktopIcon(label, loaded)
                 }
-                return@launch
-            }
-
-            val result = withContext(Dispatchers.Default) {
-                appIconManager.pinCompanionAvatarDesktopIcon(
-                    companionDisplayName = effectiveDisplayName,
-                    sourceBitmap = loaded,
-                )
-            }
-            loaded.recycle()
-            liveUpdatesController.refreshActiveNotifications()
-
-            val previewBitmap = withContext(Dispatchers.IO) {
-                appIconManager.getCustomBrandIconFile()?.let { file ->
-                    runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-                }
-            }
-
-            when (result) {
-                is PinIconResult.Requested -> {
-                    hapticEngine.perform(HapticEmotion.CALL_CONNECT)
-                    internal.update {
-                        it.copy(
-                            customPreviewBitmap = previewBitmap ?: it.customPreviewBitmap,
-                            isPinningCompanionAvatar = false,
-                            feedbackMessage = "已发起添加「${result.label}」伙伴头像桌面图标，请在系统弹窗中确认",
-                            isFeedbackError = false,
-                        )
-                    }
-                }
-
-                is PinIconResult.Unsupported -> {
-                    hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                    internal.update {
-                        it.copy(
-                            customPreviewBitmap = previewBitmap ?: it.customPreviewBitmap,
-                            isPinningCompanionAvatar = false,
-                            feedbackMessage = result.message,
-                            isFeedbackError = true,
-                        )
-                    }
-                }
-
-                is PinIconResult.Failed -> {
-                    hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                    internal.update {
-                        it.copy(
-                            customPreviewBitmap = previewBitmap ?: it.customPreviewBitmap,
-                            isPinningCompanionAvatar = false,
-                            feedbackMessage = result.message,
-                            isFeedbackError = true,
-                        )
-                    }
-                }
+            } finally {
+                loaded.recycle()
             }
         }
     }
 
     fun pinCustomIcon(label: String) {
-        val bitmap = internal.value.customPreviewBitmap
-        if (bitmap == null) {
-            hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
+        val bitmap = uiState.value.customPreviewBitmap ?: return
+        requestPin { appIconManager.pinCustomDesktopIcon(label, bitmap) }
+    }
+
+    private fun requestPin(action: suspend () -> PinIconResult) {
+        if (internal.value.isPinningCompanionAvatar || !internal.value.isPinSupported) return
+        internal.update { it.copy(isPinningCompanionAvatar = true, feedbackMessage = null, feedbackForPreset = false) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { action() }
+            val requested = result is PinIconResult.Requested
             internal.update {
                 it.copy(
-                    feedbackMessage = "请先从相册选一张图片，或点击使用当前伙伴头像",
-                    isFeedbackError = true,
+                    isPinningCompanionAvatar = false,
+                    isFeedbackError = !requested,
+                    feedbackMessage = when (result) {
+                        is PinIconResult.Requested -> "已请求添加「${result.label}」到桌面，请在系统弹窗中确认"
+                        is PinIconResult.Unsupported -> result.message
+                        is PinIconResult.Failed -> result.message
+                    },
                 )
             }
-            return
-        }
-        when (val result = appIconManager.pinCustomDesktopIcon(label, bitmap)) {
-            is PinIconResult.Requested -> {
-                liveUpdatesController.refreshActiveNotifications()
-                hapticEngine.perform(HapticEmotion.CALL_CONNECT)
-                internal.update {
-                    it.copy(
-                        feedbackMessage = "已向桌面发起添加「${result.label}」图标，请在系统弹窗中确认",
-                        isFeedbackError = false,
-                    )
-                }
-            }
-
-            is PinIconResult.Unsupported -> {
-                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                internal.update {
-                    it.copy(
-                        feedbackMessage = result.message,
-                        isFeedbackError = true,
-                    )
-                }
-            }
-
-            is PinIconResult.Failed -> {
-                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                internal.update {
-                    it.copy(
-                        feedbackMessage = result.message,
-                        isFeedbackError = true,
-                    )
-                }
-            }
+            hapticEngine.perform(if (requested) HapticEmotion.CALL_CONNECT else HapticEmotion.GENTLE_ALERT)
         }
     }
 
     fun clearFeedback() {
         internal.update { it.copy(feedbackMessage = null) }
     }
-
-    private fun buildCompanionAvatarCandidates(vararg sources: String): List<String> =
-        buildList {
-            sources.forEach { src ->
-                val clean = src.trim()
-                if (clean.isNotEmpty() && !contains(clean)) add(clean)
-            }
-            val cached = avatarSyncer.getExistingCachedAvatarPath()
-            if (cached.isNotEmpty() && !contains(cached)) add(cached)
-        }
 }

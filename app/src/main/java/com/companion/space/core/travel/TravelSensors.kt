@@ -56,7 +56,7 @@ object BarometerCabinAnalyzer {
         val valid = samples
             .filter {
                 it.pressureHpa in MIN_VALID_HPA..MAX_VALID_HPA &&
-                    (nowMs - it.timestampMs) <= WINDOW_MS
+                    (nowMs - it.timestampMs) in 0L..WINDOW_MS
             }
             .sortedBy { it.timestampMs }
 
@@ -76,11 +76,18 @@ object BarometerCabinAnalyzer {
         val drop = (maxPressure - latest).coerceAtLeast(0.0)
         val rise = (latest - minPressure).coerceAtLeast(0.0)
 
-        val climbDetected = valid.size >= 2 && (
+        // Two abrupt readings can reflect pressure sensor startup, not a sustained change.
+        val sustained = valid.size >= 3 && valid.last().timestampMs - valid.first().timestampMs >= 120_000L &&
+            valid.subList(1, valid.lastIndex).any { sample ->
+                sample.pressureHpa > minPressure + 5.0 && sample.pressureHpa < maxPressure - 5.0 &&
+                    sample.timestampMs - valid.first().timestampMs >= 30_000L &&
+                    valid.last().timestampMs - sample.timestampMs >= 30_000L
+            }
+        val climbDetected = sustained && (
             drop >= CABIN_CLIMB_DROP_HPA ||
                 (latest in CABIN_PLATEAU_LOW_HPA..CABIN_PLATEAU_HIGH_HPA && drop >= CABIN_PLATEAU_MIN_DROP_HPA)
             )
-        val descentDetected = valid.size >= 2 &&
+        val descentDetected = sustained &&
             minPressure in CABIN_PLATEAU_LOW_HPA..CABIN_PLATEAU_HIGH_HPA &&
             rise >= CABIN_DESCENT_RISE_HPA
 

@@ -43,6 +43,7 @@ import com.companion.space.feature.games.GameEmblemCatalog
 import com.companion.space.feature.games.GameRoomBridge
 import com.companion.space.feature.games.GamesViewModel
 import com.companion.space.feature.map.CompanionAndroidBridgeHelper
+import com.companion.space.feature.map.MapPageNavigation
 import com.companion.space.feature.map.MapTopSegment
 import com.companion.space.feature.map.RetainedMapWebViewHelper
 import com.companion.space.feature.notebook.NoteEditorViewModel
@@ -109,6 +110,31 @@ class V125FlagshipFeaturesTest {
         assertEquals(MapTopSegment.INDOOR, MapTopSegment.fromWebViewKey("floorplan"))
         assertNull(MapTopSegment.fromWebViewKey("unknown_view"))
 
+        val page = MapPageNavigation()
+        for (old in MapTopSegment.entries) {
+            for (next in MapTopSegment.entries) {
+                page.report(old)
+                page.invalidate()
+                val request = page.beginSwitch(next)
+                assertEquals(old == next, request == null)
+                if (request != null) page.confirm(request, next)
+                assertNull(page.beginSwitch(next))
+            }
+        }
+        page.report(MapTopSegment.MAP)
+        val pending = requireNotNull(page.beginSwitch(MapTopSegment.SCENE))
+        val backToMap = requireNotNull(page.beginSwitch(MapTopSegment.MAP))
+        page.confirm(backToMap, MapTopSegment.MAP)
+        page.confirm(pending, MapTopSegment.SCENE)
+        assertNull(page.beginSwitch(MapTopSegment.MAP))
+        val back = page.beginBack()
+        page.report(MapTopSegment.INDOOR)
+        assertFalse(page.isCurrent(back))
+        val oldPage = page.beginBack()
+        page.invalidate(clearView = true)
+        assertFalse(page.isCurrent(oldPage))
+        assertNotNull(page.beginSwitch(MapTopSegment.INDOOR))
+
         val switchIndoorJs = RetainedMapWebViewHelper.buildSwitchViewScript("indoor")
         assertTrue(switchIndoorJs.contains("window.__MC_SWITCH_VIEW__"))
         assertTrue(switchIndoorJs.contains("'indoor'"))
@@ -135,8 +161,20 @@ class V125FlagshipFeaturesTest {
                 return if (shouldFailMoment) {
                     GatewayResult.Error("离线不可达")
                 } else {
-                    GatewayResult.Success(MomentUploadResult(momentId = "mom_v125_1", kind = request.kind))
+                    GatewayResult.Success(MomentUploadResult(momentId = "mom_v125_1", kind = request.kind, deliveredToChat = true))
                 }
+            }
+            override suspend fun sendDiary(entry: DiaryEntry, request: MomentUploadRequest): GatewayResult<MomentUploadResult> {
+                val result = sendMoment(request)
+                if (result is GatewayResult.Error) journalRepo.markPendingSync(entry.id)
+                return result
+            }
+            override suspend fun retryDiary(id: Long): GatewayResult<MomentUploadResult> {
+                val result = sendMoment(sentRequests.first())
+                if (result is GatewayResult.Success && result.data.confirmedChat) {
+                    journalRepo.markSynced(id, result.data.momentId)
+                }
+                return result
             }
         }
         val editorVm = NoteEditorViewModel(
@@ -176,12 +214,20 @@ class V125FlagshipFeaturesTest {
         assertEquals("🍵", journalRepo.entries.value.first().moodEmoji)
         assertEquals(listOf("散步"), journalRepo.entries.value.first().tags)
 
+        val beforeViewing = journalRepo.entries.value.single()
+        editorVm.loadNote(savedId)
+        advanceUntilIdle()
+        editorVm.flushDraftNow()
+        advanceUntilIdle()
+        assertEquals(beforeViewing, journalRepo.entries.value.single())
+
         // Offline share queues note into PENDING_SYNC
         shouldFailMoment = true
         editorVm.shareToCompanion()
         advanceUntilIdle()
         assertEquals(NoteSyncStatus.PENDING_SYNC, editorVm.uiState.value.syncStatus)
         assertEquals(1, journalRepo.getPendingSync().size)
+        assertFalse(journalRepo.getPendingSync().single().pendingFor("other-pair"))
 
         // Online batch sync via NotebookViewModel flushes pending queue and marks SYNCED!
         shouldFailMoment = false
@@ -205,6 +251,10 @@ class V125FlagshipFeaturesTest {
         assertEquals("mom_v125_1", journalRepo.getById(savedId)?.syncMomentId)
         assertEquals(2, sentRequests.size)
         assertTrue(sentRequests.last().caption.contains("#散步"))
+        assertTrue(sentRequests.all { it.location == null })
+        editorVm.flushDraftNow()
+        advanceUntilIdle()
+        assertEquals(NoteSyncStatus.SYNCED, journalRepo.getById(savedId)?.syncStatus)
 
         // Navigation route hides FloatingNavIsland
         assertFalse(AppDestination.isMainTabRoute(AppDestination.NOTEBOOK))
@@ -386,7 +436,7 @@ private class V125InMemoryJournalRepo : LocalJournalRepository {
 
     override suspend fun markPendingSync(id: Long, updatedAtMs: Long) {
         entries.value = entries.value.map {
-            if (it.id == id) it.copy(syncedAtMs = 0L, syncMomentId = DiaryEntry.PENDING_SYNC_MARKER, isDraft = false, updatedAtMs = updatedAtMs) else it
+            if (it.id == id) it.copy(syncedAtMs = 0L, syncMomentId = DiaryEntry.PENDING_SYNC_MARKER, sharePairing = "test-pair", isDraft = false, updatedAtMs = updatedAtMs) else it
         }
     }
 
@@ -469,7 +519,7 @@ private class V125FakeSettingsRepo : PrivacySettingsRepository {
 }
 
 private class V125FakeAuthRepo(connectionState: ConnectionState) : AuthRepository {
-    override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = connectionState))
+    override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = connectionState, pairingId = "test-pair"))
     override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? = null
     override suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String) = GatewayResult.Error("unused")
     override suspend fun pairWithQr(uri: ParsedQrPairingUri) = GatewayResult.Error("unused")
@@ -492,8 +542,8 @@ private class V125FakeTogetherRepo : TogetherRepository {
     override suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) = Unit
     override suspend fun saveImportedBook(book: LocalBookRecord): Long = 1L
     override suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int) = Unit
-    override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
-    override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
+    override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
+    override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
 }
 
 private class V125NoOpHaptics : HapticFeedbackEngine {

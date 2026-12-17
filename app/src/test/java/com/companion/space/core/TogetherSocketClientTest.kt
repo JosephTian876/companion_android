@@ -1,6 +1,13 @@
 package com.companion.space.core
 
+import com.companion.space.core.model.AuthState
+import com.companion.space.core.model.ConnectionState
+import com.companion.space.data.repository.AuthRepository
 import com.companion.space.core.network.IoHostValidator
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.network.WatchMediaStatePayload
@@ -29,6 +36,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -160,6 +168,11 @@ class TogetherSocketClientTest {
             )
         ).jsonObject
         assertEquals("user_text", userTextObj["type"]?.jsonPrimitive?.content)
+        assertFalse(userTextObj.containsKey("text_only"))
+        val reading = json.parseToJsonElement(client.buildUserTextPayload(
+            text = "合成提问", source = "reader_input",
+        )).jsonObject
+        assertTrue(reading.getValue("text_only").jsonPrimitive.boolean)
         assertEquals("这段旋律真好听", userTextObj["text"]?.jsonPrimitive?.content)
         assertEquals("窗外飘起细雪", userTextObj["selected_text"]?.jsonPrimitive?.content)
         assertFalse(userTextObj["state"]!!.jsonObject["paused"]!!.jsonPrimitive.boolean)
@@ -268,6 +281,12 @@ class TogetherSocketClientTest {
         )
 
         // 3. bot_text & bot_delta
+        val fallback = async(start = CoroutineStart.UNDISPATCHED) { client.frames.take(2).toList() }
+        client.decodeTextFrameOnIo("""{"type":"audio","data":"!","display_text":"保留完整字幕"}""")
+        val fallbackFrames = withTimeout(2_000L) { fallback.await() }
+        assertEquals(TogetherSocketFrame.Transcript("保留完整字幕", fromCompanion = true), fallbackFrames.first())
+        assertTrue(fallbackFrames.none { it is TogetherSocketFrame.AudioChunk })
+
         val botTextDeferred = async(start = CoroutineStart.UNDISPATCHED) { client.frames.take(2).toList() }
         client.decodeTextFrameOnIo("""{"type":"bot_text","text":"我在听呢","source":"call"}""")
         val botTextFrames = withTimeout(2_000L) { botTextDeferred.await() }
@@ -288,12 +307,25 @@ class TogetherSocketClientTest {
         assertEquals(TogetherSocketFrame.StopAudio(interrupted = true), stopFrames[0])
         assertEquals(TogetherSocketFrame.SpeakingState(companionSpeaking = false), stopFrames[1])
 
+        val access = async(start = CoroutineStart.UNDISPATCHED) { client.frames.take(2).toList() }
+        client.decodeTextFrameOnIo("""{"type":"media_access","request_id":"a","available":"true","offer_id":"fake","expires_in_seconds":120}""")
+        client.decodeTextFrameOnIo("""{"type":"media_access","request_id":"b","available":true,"offer_id":"once","expires_in_seconds":120}""")
+        val responses = withTimeout(2_000L) { access.await() }.filterIsInstance<TogetherSocketFrame.MediaAccess>()
+        assertEquals(null, responses.first().offerId)
+        assertEquals("once", responses.last().offerId)
+        assertEquals(null, client.roomMediaUrl("file:///private"))
+        assertEquals(null, client.roomMediaUrl("//example.invalid/media/ticket"))
+        assertEquals(null, client.roomMediaUrl("/media/../room"))
+
         // 5. media_ready emits MediaReady + PlaybackSync
         val mediaDeferred = async(start = CoroutineStart.UNDISPATCHED) { client.frames.take(2).toList() }
         client.decodeTextFrameOnIo(
             """
             {
               "type": "media_ready",
+              "account_mode": "anonymous",
+              "account_reason": "authorization_changed",
+              "request_id": "request",
               "url": "/media/tok_123",
               "audio_url": "/media/tok_123/audio",
               "title": "雪夜音乐会",
@@ -306,6 +338,9 @@ class TogetherSocketClientTest {
         val mediaFrames = withTimeout(2_000L) { mediaDeferred.await() }
         val mediaReady = mediaFrames[0] as TogetherSocketFrame.MediaReady
         assertEquals("/media/tok_123", mediaReady.url)
+        assertEquals("anonymous", mediaReady.accountMode)
+        assertEquals("authorization_changed", mediaReady.accountReason)
+        assertEquals("request", mediaReady.requestId)
         assertEquals("/media/tok_123/audio", mediaReady.audioUrl)
         assertEquals("雪夜音乐会", mediaReady.title)
         assertEquals(360.5, mediaReady.durationSeconds, 1e-6)
@@ -370,6 +405,8 @@ class TogetherSocketClientTest {
         val firstUpgradeReq = server.takeRequest(5, TimeUnit.SECONDS)
         assertNotNull(firstUpgradeReq)
         assertEquals("/ws?ticket=tkt_live_99", firstUpgradeReq!!.path)
+        assertNull(firstUpgradeReq.getHeader("Authorization"))
+        assertNull(firstUpgradeReq.getHeader("X-Companion-Mobile-Token"))
         assertEquals("http://${server.hostName}:${server.port}", firstUpgradeReq.getHeader("Origin"))
 
         val audioFrame = withTimeout(5_000L) { audioReceived.await() }
@@ -428,6 +465,49 @@ class TogetherSocketClientTest {
         assertEquals("/ws?resume=res_live_42", reconnectReq!!.path)
         val resumedFrame = withTimeout(5_000L) { resumedReady.await() }
         assertTrue(resumedFrame.resumed)
+        client.disconnect()
+        assertNull(client.resumeToken.value)
+        assertNull(client.roomId.value)
+        assertTrue(client.reconnect().isFailure)
+    }
+
+    @Test
+    fun roomHeadersRequireTheCurrentPairingAndSamePort() = runBlocking {
+        val base = server.url("/").toString().trimEnd('/')
+        val state = MutableStateFlow(
+            AuthState(connectionState = ConnectionState.CONNECTED_V2, baseUrl = base, pairingId = "pair-a"),
+        )
+        val auth = mockk<AuthRepository>()
+        every { auth.authState } returns state
+        coEvery { auth.getGatewayBaseUrl() } answers { state.value.baseUrl }
+        coEvery { auth.getActiveSessionToken() } returns "sample-token"
+        val scoped = TogetherSocketClient(okHttpClient, json, IoHostValidator(), auth)
+        fun allowRoom() = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                serverSockets += webSocket
+                webSocket.send("""{"type":"ready","resume_token":"room-only","room":{"id":"local","mode":"call"},"member_role":"guest"}""")
+            }
+        })
+        try {
+            server.enqueue(allowRoom())
+            assertTrue(scoped.connect("$base/join/test", expectedMode = "call").isSuccess)
+            assertEquals("Bearer sample-token", server.takeRequest(3, TimeUnit.SECONDS)?.getHeader("Authorization"))
+            assertFalse(scoped.isOwner)
+            state.value = state.value.copy(pairingId = "pair-b", baseUrl = "http://localhost:2")
+            assertTrue(scoped.reconnect().isFailure)
+            scoped.disconnect()
+            server.enqueue(allowRoom())
+            assertTrue(scoped.connect("$base/join/foreign", expectedMode = "call").isSuccess)
+            val foreign = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertNull(foreign.getHeader("Authorization"))
+            assertNull(foreign.getHeader("X-Companion-Mobile-Token"))
+            server.enqueue(allowRoom())
+            assertTrue(scoped.connect("$base/join/mismatched", expectedMode = "novel").isFailure)
+            assertFalse(scoped.isConnected.value)
+            assertNull(scoped.resumeToken.value)
+        } finally {
+            scoped.disconnect()
+        }
     }
 
     @Test

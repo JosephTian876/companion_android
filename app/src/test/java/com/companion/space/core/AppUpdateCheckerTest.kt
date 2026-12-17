@@ -115,9 +115,14 @@ class AppUpdateCheckerTest {
             AppUpdateChecker.selectDownloadUrl(listOf(checksumFile, debugApk, releaseApk), htmlUrl),
         )
 
-        // Uses single APK asset even if named debug when no release APK exists
+        // Debug packages and unrelated hosts must not be offered as release downloads.
+        assertNull(AppUpdateChecker.selectPreferredApkAssetUrl(listOf(
+            releaseApk.copy(browserDownloadUrl = "https://other.invalid/app-release.apk"),
+        )))
+        assertNull(AppUpdateChecker.compareSemVer("1.2.3", "v1.3.0-debug"))
+        assertNull(AppUpdateChecker.compareSemVer("1.2.3", "1.3.0.1"))
         assertEquals(
-            debugApk.browserDownloadUrl,
+            htmlUrl,
             AppUpdateChecker.selectDownloadUrl(listOf(checksumFile, debugApk), htmlUrl),
         )
 
@@ -250,7 +255,7 @@ class AppUpdateCheckerTest {
         assertNull(fallbackReq.getHeader("Authorization"))
 
         // Ensure user-facing 404 copy never leaks raw "404"
-        assertEquals("当前已是最新版本（云端尚未发布新版本）", AboutCopy.UPDATE_NO_RELEASE)
+        assertEquals("最近的发布记录中没有适用版本", AboutCopy.UPDATE_NO_RELEASE)
         assertFalse(AboutCopy.UPDATE_NO_RELEASE.contains("404"))
     }
 
@@ -406,11 +411,11 @@ class AppUpdateCheckerTest {
                     """
                     [
                       {
-                        "tag_name": "v1.0.0-beta.1",
-                        "name": "陪伴空间 v1.0.0-beta.1",
+                        "tag_name": "v1.1.0-beta.1",
+                        "name": "陪伴空间 v1.1.0-beta.1",
                         "draft": false,
                         "prerelease": true,
-                        "html_url": "https://github.com/JosephTian876/companion_android/releases/tag/v1.0.0-beta.1",
+                        "html_url": "https://github.com/JosephTian876/companion_android/releases/tag/v1.1.0-beta.1",
                         "assets": []
                       }
                     ]
@@ -419,8 +424,12 @@ class AppUpdateCheckerTest {
         )
 
         val result = checker.checkLatestRelease("1.0.0")
-        assertTrue("Stable 1.0.0 must not downgrade to 1.0.0-beta.1 (got $result)", result is AppUpdateCheckResult.UpToDate)
-        assertEquals("1.0.0-beta.1", (result as AppUpdateCheckResult.UpToDate).latestVersion)
+        assertTrue(result is AppUpdateCheckResult.NoPublishedRelease)
+        val mixed = checker.parseReleasesListPayload(
+            """[{"tag_name":"v2.0.0-beta.2"},{"tag_name":"v1.9.0","prerelease":true},{"tag_name":"v1.1.0"}]""",
+            "1.0.0",
+        )
+        assertEquals("1.1.0", (mixed as AppUpdateCheckResult.UpdateAvailable).latestVersion)
         assertEquals("/repos/JosephTian876/companion_android/releases/latest", server.takeRequest().path)
         assertEquals("/repos/JosephTian876/companion_android/releases?per_page=5", server.takeRequest().path)
     }

@@ -11,6 +11,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.model.GatewayResult
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.util.concurrent.TimeUnit
@@ -33,8 +34,10 @@ class GentleRoutineWorker @AssistedInject constructor(
             cancelPeriodicCheck(applicationContext)
             return Result.success()
         }
-        runCatching { deviceContextSyncManager.syncDeviceActivity(force = false) }
-        return Result.success()
+        val result = deviceContextSyncManager.syncDeviceActivity(force = false)
+        return if (result is GatewayResult.Error && runAttemptCount < 2 && deviceContextSyncManager.mayRetryRoutine()) {
+            Result.retry()
+        } else Result.success()
     }
 
     companion object {

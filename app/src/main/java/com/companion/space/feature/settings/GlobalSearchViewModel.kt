@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import javax.inject.Inject
 
 enum class Tier2PermissionPrompt {
@@ -141,7 +140,24 @@ class GlobalSearchViewModel private constructor(
     )
 
     private val local = MutableStateFlow(GlobalSearchLocalState())
-    private var cachedRecordsEngine: CompanionSearchEngine<OfflineRecordSearchItem>? = null
+    @Volatile private var cachedRecordsEngine: CompanionSearchEngine<OfflineRecordSearchItem>? = null
+    private var recordsJob: kotlinx.coroutines.Job? = null
+    private var queryJob: kotlinx.coroutines.Job? = null
+    private var overlayId = 0L
+    val availableGames = companionRepository.availableGameCatalog
+
+    fun onOverlayClosed() {
+        overlayId++
+        queryJob?.cancel()
+        recordsJob?.cancel()
+        cachedRecordsEngine = null
+        local.update { GlobalSearchLocalState(recentQueries = it.recentQueries) }
+    }
+
+    fun updateAvailability(map: Boolean, games: Boolean) {
+        local.update { it.copy(effectiveMapEnabledOverride = map, effectiveGamesEnabledOverride = games) }
+        recomputeResults()
+    }
 
     val uiState: StateFlow<GlobalSearchUiState> = combine(
         privacySettingsRepository.settings,
@@ -189,12 +205,16 @@ class GlobalSearchViewModel private constructor(
             )
         }
         refreshPermissions()
-        viewModelScope.launch {
+        recordsJob?.cancel()
+        val owner = ++overlayId
+        cachedRecordsEngine = null
+        recordsJob = viewModelScope.launch {
             val snapshot = runCatching { offlineRecordsSearchRepository.loadSnapshot() }
                 .getOrDefault(OfflineRecordsSnapshot())
             val engine = withContext(computeDispatcher) {
                 offlineRecordsSearchRepository.buildEngine(snapshot)
             }
+            if (owner != overlayId) return@launch
             cachedRecordsEngine = engine
             local.update {
                 it.copy(
@@ -272,6 +292,7 @@ class GlobalSearchViewModel private constructor(
     }
 
     fun clearQuery() {
+        queryJob?.cancel()
         local.update {
             it.copy(
                 query = "",
@@ -301,6 +322,7 @@ class GlobalSearchViewModel private constructor(
         InlineToggleBinding.GENTLE_ROUTINE -> settings.gentleRoutineEnabled
         InlineToggleBinding.ACTIVITY_PRIVACY -> settings.activityPrivacyMode
         InlineToggleBinding.SCREEN_HEARTBEAT -> settings.screenHeartbeatEnabled
+        InlineToggleBinding.DEVICE_STATUS -> settings.deviceStatusSharingEnabled
         InlineToggleBinding.WATCH_AUTO_DUCK -> settings.watchTogetherAutoDuckAudio
         InlineToggleBinding.READ_EYE_CARE -> settings.readerEyeCareFilter
         InlineToggleBinding.READ_AUTO_SCROLL -> settings.readerAutoScroll
@@ -320,10 +342,12 @@ class GlobalSearchViewModel private constructor(
      *   required OS permission when turning ON without granted permission
      */
     fun onToggleInline(binding: InlineToggleBinding, enabled: Boolean) {
+        val owner = overlayId
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         viewModelScope.launch {
             val perms = runCatching { systemPermissionChecker.checkAll() }
                 .getOrDefault(local.value.permissions)
+            if (owner != overlayId) return@launch
             local.update { it.copy(permissions = perms) }
 
             when (binding) {
@@ -355,6 +379,11 @@ class GlobalSearchViewModel private constructor(
                     showInlineFeedback(if (enabled) "已开启活动隐私保护模式" else "已关闭活动隐私保护模式")
                 }
 
+                InlineToggleBinding.DEVICE_STATUS -> {
+                    privacySettingsRepository.update { it.copy(deviceStatusSharingEnabled = enabled) }
+                    showInlineFeedback(if (enabled) "已开启设备状态共享" else "已关闭设备状态共享")
+                }
+
                 InlineToggleBinding.SCREEN_HEARTBEAT -> {
                     privacySettingsRepository.update { it.copy(screenHeartbeatEnabled = enabled) }
                     showInlineFeedback(if (enabled) "已开启在线状态同步" else "已关闭在线状态同步")
@@ -382,43 +411,8 @@ class GlobalSearchViewModel private constructor(
 
                 // ---- Tier 2: 6 Permission / Action-Aware Switches ----
                 InlineToggleBinding.HEALTH_MASTER -> {
-                    privacySettingsRepository.update { cur ->
-                        val allSubOff = !cur.healthStepsEnabled &&
-                            !cur.healthSleepEnabled &&
-                            !cur.healthHeartRateEnabled &&
-                            !cur.healthBloodPressureEnabled &&
-                            !cur.healthExerciseEnabled
-                        cur.copy(
-                            healthConnectEnabled = enabled,
-                            healthStepsEnabled = when {
-                                !enabled -> false
-                                allSubOff -> true
-                                else -> cur.healthStepsEnabled
-                            },
-                            healthSleepEnabled = if (!enabled) false else cur.healthSleepEnabled,
-                            healthHeartRateEnabled = if (!enabled) false else cur.healthHeartRateEnabled,
-                            healthBloodPressureEnabled = if (!enabled) false else cur.healthBloodPressureEnabled,
-                            healthExerciseEnabled = if (!enabled) false else cur.healthExerciseEnabled,
-                        )
-                    }
-                    if (enabled) {
-                        val needsStepPerm = perms.hasStepCounterSensor && !perms.hasActivityRecognitionPermission
-                        val hcAvail = runCatching { healthTelemetryRepository.isHealthConnectAvailable() }.getOrDefault(false)
-                        val needsHcPerm = hcAvail && !perms.hasHealthConnectPermission
-                        if (needsStepPerm || needsHcPerm) {
-                            local.update {
-                                it.copy(
-                                    pendingPermissionPrompt = Tier2PermissionPrompt.HEALTH_PERMISSION,
-                                    inlineFeedback = "已开启健康守护，请完成授权以同步步数与健康摘要",
-                                )
-                            }
-                        } else {
-                            runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
-                            showInlineFeedback("已开启健康作息守护并开始同步")
-                        }
-                    } else {
-                        showInlineFeedback("已关闭健康作息守护")
-                    }
+                    privacySettingsRepository.update { it.withHealthEnabled(enabled) }
+                    showInlineFeedback(if (enabled) "已开启健康守护，请选择希望共享的项目" else "已关闭健康作息守护")
                 }
 
                 InlineToggleBinding.NOW_PLAYING -> {
@@ -426,7 +420,7 @@ class GlobalSearchViewModel private constructor(
                     if (enabled && !perms.hasNotificationListenerPermission) {
                         local.update {
                             it.copy(
-                                pendingPermissionPrompt = Tier2PermissionPrompt.NOTIFICATION_ACCESS,
+                                pendingPermissionPrompt = Tier2PermissionPrompt.NOTIFICATION_ACCESS.takeIf { owner == overlayId },
                                 inlineFeedback = "已开启听歌感知，按三步开启通知使用权即可生效",
                             )
                         }
@@ -438,12 +432,11 @@ class GlobalSearchViewModel private constructor(
                 InlineToggleBinding.LIFE_SIGNALS_MASTER -> {
                     privacySettingsRepository.update { it.copy(lifeSignalsEnabled = enabled) }
                     if (!enabled) {
-                        lifeSignalPipeline?.clearAllState()
                         showInlineFeedback("已关闭生活小动态感知")
                     } else if (!perms.hasNotificationListenerPermission) {
                         local.update {
                             it.copy(
-                                pendingPermissionPrompt = Tier2PermissionPrompt.NOTIFICATION_ACCESS,
+                                pendingPermissionPrompt = Tier2PermissionPrompt.NOTIFICATION_ACCESS.takeIf { owner == overlayId },
                                 inlineFeedback = "已开启生活小动态，请先完成通知使用权引导",
                             )
                         }
@@ -467,7 +460,7 @@ class GlobalSearchViewModel private constructor(
                     if (enabled && !perms.hasUsageAccessPermission) {
                         local.update {
                             it.copy(
-                                pendingPermissionPrompt = Tier2PermissionPrompt.USAGE_ACCESS,
+                                pendingPermissionPrompt = Tier2PermissionPrompt.USAGE_ACCESS.takeIf { owner == overlayId },
                                 inlineFeedback = "已开启「当前在忙什么」，需要授予应用使用情况权限",
                             )
                         }
@@ -498,9 +491,8 @@ class GlobalSearchViewModel private constructor(
         if (enabled) {
             val custom = currentSettings.customAvatarPath.trim()
             val fromPresence = companionRepository.presence.value.avatarUrl.trim()
-            val synced = File(ctx.filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
             val source = custom.ifBlank { fromPresence }.ifBlank {
-                if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
+                CompanionAvatarSyncer.localPath(ctx, currentSettings.pairingId)
             }
             val seedArgb = if (source.isNotBlank()) {
                 runCatching { AvatarDynamicThemeEngine.extractSeedFromAvatarSource(source)?.seedColor }
@@ -528,7 +520,12 @@ class GlobalSearchViewModel private constructor(
     }
 
     private fun recomputeResults() {
+        queryJob?.cancel()
         val cur = local.value
+        queryJob = viewModelScope.launch(computeDispatcher) { search(cur) }
+    }
+
+    private suspend fun search(cur: GlobalSearchLocalState) {
         val q = cur.query
         if (q.isBlank()) {
             local.update {
@@ -552,7 +549,7 @@ class GlobalSearchViewModel private constructor(
             rawQuery = q,
             effectiveMapEnabled = effectiveMap,
             bucket = SearchResultBucket.ALL,
-            limit = 40,
+            limit = Int.MAX_VALUE,
             effectiveGamesEnabled = effectiveGames,
             dynamicGames = liveCatalog,
         )
@@ -568,13 +565,15 @@ class GlobalSearchViewModel private constructor(
             SearchResultBucket.MY_RECORDS -> emptyList()
         }
 
-        val allRecords = cachedRecordsEngine?.search(rawQuery = q, limit = 15).orEmpty()
+        val allRecords = cachedRecordsEngine?.search(rawQuery = q, limit = Int.MAX_VALUE).orEmpty()
         val filteredRecords = when (cur.selectedBucket) {
             SearchResultBucket.ALL, SearchResultBucket.MY_RECORDS -> allRecords
             SearchResultBucket.SETTINGS, SearchResultBucket.FEATURES_AND_GAMES -> emptyList()
         }
 
+        if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != true) return
         local.update {
+            if (it.query != q || it.selectedBucket != cur.selectedBucket) return@update it
             it.copy(
                 staticHits = filteredStatic,
                 recordHits = filteredRecords,

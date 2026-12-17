@@ -31,6 +31,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -60,7 +63,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +91,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.companion.space.core.audio.WatchMediaSourceHelper
 import com.companion.space.ui.components.CompanionSwitch
+import com.companion.space.core.model.WatchMediaOffer
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.theme.BotanicalTheme
 import com.companion.space.ui.theme.CompanionPredictiveBackHandler
@@ -119,10 +125,27 @@ fun WatchTogetherScreen(
     val exoPlayer = remember(context) {
         ExoPlayer.Builder(context).build()
     }
+    var boundMedia by remember(exoPlayer) { mutableStateOf("") }
+    var visible by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+
+    fun savePlayerPosition(playing: Boolean = exoPlayer.playWhenReady) {
+        if (boundMedia.isBlank()) return
+        viewModel.reportPlaybackState(
+            isPlaying = playing,
+            positionMs = exoPlayer.currentPosition,
+            durationMs = exoPlayer.duration.coerceAtLeast(0L),
+            playbackRate = exoPlayer.playbackParameters.speed,
+            mediaUrl = boundMedia,
+            localOnly = true,
+        )
+    }
 
     fun performExit() {
         if (hasExited) return
         hasExited = true
+        savePlayerPosition(playing = false)
         viewModel.leaveWatch()
         onNavigateBack()
     }
@@ -178,14 +201,17 @@ fun WatchTogetherScreen(
                 audioUrl = state.audioUrl.takeIf { it.isNotBlank() },
                 source = state.mediaSource,
             )
+            boundMedia = ""
             exoPlayer.setMediaSource(mediaSource)
             exoPlayer.prepare()
             if (state.initialSeekPositionMs > 0L) {
                 exoPlayer.seekTo(state.initialSeekPositionMs)
             }
-            exoPlayer.playWhenReady = true
+            boundMedia = state.mediaUrl
+            exoPlayer.playWhenReady = visible && state.playOnOpen
             viewModel.reportPlaybackState(
-                isPlaying = true,
+                isPlaying = exoPlayer.isPlaying,
+                mediaUrl = boundMedia,
                 positionMs = state.initialSeekPositionMs,
                 durationMs = exoPlayer.duration.coerceAtLeast(0L),
                 playbackRate = exoPlayer.playbackParameters.speed,
@@ -204,8 +230,18 @@ fun WatchTogetherScreen(
     }
 
     // Apply incoming remote sync events
+    LaunchedEffect(state.isResolvingMedia) {
+        if (state.isResolvingMedia) {
+            savePlayerPosition()
+            exoPlayer.pause()
+        }
+    }
+
     LaunchedEffect(state.latestSyncEvent) {
         val ev = state.latestSyncEvent ?: return@LaunchedEffect
+        if (!visible || boundMedia.isBlank() || state.isResolvingMedia ||
+            (ev.mediaUrl != null && ev.mediaUrl != boundMedia)
+        ) return@LaunchedEffect
         ev.positionMs?.let { remotePos ->
             val diff = kotlin.math.abs(exoPlayer.currentPosition - remotePos)
             if (diff > 2500L) {
@@ -230,6 +266,7 @@ fun WatchTogetherScreen(
                     durationMs = exoPlayer.duration.coerceAtLeast(0L),
                     playbackRate = exoPlayer.playbackParameters.speed,
                     event = null,
+                    mediaUrl = boundMedia,
                 )
             }
         }
@@ -237,11 +274,20 @@ fun WatchTogetherScreen(
 
     DisposableEffect(lifecycleOwner, exoPlayer, activity) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                val inPip = activity?.isInPictureInPictureMode == true
-                if (!inPip && exoPlayer.isPlaying) {
-                    exoPlayer.pause()
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    visible = true
+                    viewModel.setVisible(true)
                 }
+                Lifecycle.Event.ON_STOP -> if (activity?.isInPictureInPictureMode != true) {
+                    visible = false
+                    viewModel.setVisible(false)
+                    if (activity?.isChangingConfigurations != true) {
+                        savePlayerPosition(playing = false)
+                        exoPlayer.pause()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -258,6 +304,7 @@ fun WatchTogetherScreen(
                     positionMs = exoPlayer.currentPosition,
                     durationMs = exoPlayer.duration.coerceAtLeast(0L),
                     playbackRate = exoPlayer.playbackParameters.speed,
+                    mediaUrl = boundMedia,
                     event = if (isPlaying) "play" else "pause",
                 )
             }
@@ -273,6 +320,7 @@ fun WatchTogetherScreen(
                         positionMs = newPosition.positionMs,
                         durationMs = exoPlayer.duration.coerceAtLeast(0L),
                         playbackRate = exoPlayer.playbackParameters.speed,
+                        mediaUrl = boundMedia,
                         event = "seeked",
                     )
                 }
@@ -280,16 +328,9 @@ fun WatchTogetherScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            viewModel.reportPlaybackState(
-                isPlaying = false,
-                positionMs = exoPlayer.currentPosition,
-                durationMs = exoPlayer.duration.coerceAtLeast(0L),
-                playbackRate = exoPlayer.playbackParameters.speed,
-                event = "pause",
-            )
+            if (!hasExited) savePlayerPosition()
             exoPlayer.removeListener(listener)
             exoPlayer.release()
-            viewModel.leaveWatch()
         }
     }
 
@@ -771,11 +812,10 @@ fun WatchTogetherScreen(
                 onClick = {
                     val clean = commentInput.trim()
                     if (clean.isNotBlank()) {
-                        viewModel.sendComment(clean)
-                        commentInput = ""
+                        viewModel.sendComment(clean) { if (commentInput.trim() == clean) commentInput = "" }
                     }
                 },
-                enabled = commentInput.isNotBlank(),
+                enabled = state.isConnectedToRoom && commentInput.isNotBlank(),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Send,
@@ -787,11 +827,20 @@ fun WatchTogetherScreen(
     }
 
     if (showUrlDialog) {
+        val offer by produceState<WatchMediaOffer?>(null, visible, state.isConnectedToRoom) {
+            value = null
+            if (!visible || !state.isConnectedToRoom) return@produceState
+            val access = viewModel.requestMediaAccess() ?: return@produceState
+            value = access
+            delay(access.expiresInSeconds * 1_000L)
+            value = null
+        }
         WatchUrlInputDialog(
+            offer = offer,
             onDismiss = { showUrlDialog = false },
-            onConfirm = { url, title ->
+            onConfirm = { url, title, selectedOffer ->
                 showUrlDialog = false
-                viewModel.selectMedia(url, title)
+                viewModel.selectMedia(url, title, selectedOffer)
             },
         )
     }
@@ -799,46 +848,66 @@ fun WatchTogetherScreen(
 
 @Composable
 private fun WatchUrlInputDialog(
+    offer: WatchMediaOffer?,
     onDismiss: () -> Unit,
-    onConfirm: (url: String, title: String) -> Unit,
+    onConfirm: (String, String, WatchMediaOffer?) -> Unit,
 ) {
     var urlInput by remember { mutableStateOf("") }
     var titleInput by remember { mutableStateOf("") }
+    val link = remember(urlInput) { WatchMediaSourceHelper.networkLink(urlInput) }
+    val isSiteLink = remember(link) { link != null && WatchMediaSourceHelper.isBilibiliUrl(link) }
+    var useAccount by remember(offer, link) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("贴入 B站 或网络视频链接") },
+        title = { Text("添加视频链接") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
-                    label = { Text("视频链接（支持 bilibili.com / b23.tv / MP4）") },
-                    placeholder = { Text("https://www.bilibili.com/video/BV...") },
+                    label = { Text("视频链接") },
+                    placeholder = { Text("B 站或视频直链") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = titleInput,
-                    onValueChange = { titleInput = it },
-                    label = { Text("影片标题（可选，B站将自动识别）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (isSiteLink) {
+                    if (offer != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .toggleable(useAccount, role = Role.Switch) { useAccount = it },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("使用已授权账号", modifier = Modifier.weight(1f))
+                            CompanionSwitch(checked = useAccount, onCheckedChange = null)
+                        }
+                    }
+                    Text(
+                        if (useAccount) "仅本次由小屋使用已授权账号解析，授权失效后改为访客。"
+                        else "小屋将以访客身份解析这个链接。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = { titleInput = it },
+                        label = { Text("影片标题（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Text("房间成员会看到影片标题和播放进度。", style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(urlInput.trim(), titleInput.trim()) },
-                enabled = urlInput.isNotBlank(),
-            ) {
-                Text("开始播放", maxLines = 1, softWrap = false)
-            }
+                onClick = { link?.let { onConfirm(it, titleInput.trim(), offer.takeIf { useAccount && isSiteLink }) } },
+                enabled = link != null,
+            ) { Text("开始播放") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", maxLines = 1, softWrap = false)
-            }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 

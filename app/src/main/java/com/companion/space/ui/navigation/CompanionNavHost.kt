@@ -1,6 +1,5 @@
 package com.companion.space.ui.navigation
 
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -37,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -80,6 +80,7 @@ import com.companion.space.feature.together.TogetherHubScreen
 import com.companion.space.feature.together.TogetherHubSegment
 import com.companion.space.feature.together.WatchTogetherScreen
 import com.companion.space.feature.together.WorkRoomWebEnhancer
+import com.companion.space.ui.components.FloatingNavIslandMetrics
 import com.companion.space.ui.components.MainTab
 import com.companion.space.ui.components.SafeWebView
 import com.companion.space.ui.theme.BotanicalMotion
@@ -102,6 +103,8 @@ fun CompanionNavHost(
     companionRepository: CompanionRepository,
     togetherRepository: TogetherRepository? = null,
     companionDisplayName: String = "伙伴",
+    customRoleAliasSet: Boolean = false,
+    pairingId: String = "",
     effectiveMapEnabledOverride: Boolean? = null,
     effectiveGamesEnabledOverride: Boolean? = null,
     modifier: Modifier = Modifier,
@@ -117,6 +120,8 @@ fun CompanionNavHost(
     val effectiveMapEnabled = effectiveMapEnabledOverride ?: gateMapEnabled
     val effectiveGamesEnabled = effectiveGamesEnabledOverride ?: gateGamesEnabled
 
+    var historyItem by remember { mutableStateOf<com.companion.space.core.model.MomentHistoryRecord?>(null) }
+    var pendingPairing by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var showMomentSnapSheet by remember { mutableStateOf(false) }
     var showGlobalSearchOverlay by remember { mutableStateOf(false) }
     var avatarZoomPayload by remember { mutableStateOf<AvatarZoomPayload?>(null) }
@@ -129,6 +134,17 @@ fun CompanionNavHost(
     val settingsFocusCoordinator = rememberSettingsFocusCoordinator()
     val navScope = rememberCoroutineScope()
     val navContext = LocalContext.current
+    val roomStore = androidx.lifecycle.viewmodel.compose.viewModel<RoomLaunchStore>()
+    val launchArg = navArgument("launch") { type = NavType.LongType; defaultValue = 0L }
+    var accepting by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val latestPairing by androidx.compose.runtime.rememberUpdatedState(pairingId)
+    val gamesVisible by androidx.compose.runtime.rememberUpdatedState(effectiveGamesEnabled)
+
+    LaunchedEffect(pairingId, currentRoute) {
+        roomStore.keepOnly(pairingId)
+        if (currentRoute != MainTab.HOME.route) accepting?.cancel()
+    }
+
 
     fun navigateToTabRoute(route: String) {
         navController.navigate(route) {
@@ -145,12 +161,19 @@ fun CompanionNavHost(
     }
 
     fun navigateSingleTop(route: String) {
-        navController.navigate(route) {
+        val target = when (route) {
+            AppDestination.call() -> AppDestination.call(roomStore.hold(RoomLaunch(pairingId)))
+            AppDestination.watch() -> AppDestination.watch(roomStore.hold(RoomLaunch(pairingId)))
+            AppDestination.read() -> AppDestination.read(launch = roomStore.hold(RoomLaunch(pairingId)))
+            else -> route
+        }
+        navController.navigate(target) {
             launchSingleTop = true
         }
     }
 
     fun popRoomOrReturnTo(routePattern: String, fallbackRoute: String) {
+        navController.currentBackStackEntry?.arguments?.getLong("launch")?.let(roomStore::release)
         val popped = navController.popBackStack(routePattern, inclusive = true)
         if (!popped && !navController.popBackStack()) {
             navigateToTabRoute(fallbackRoute)
@@ -173,57 +196,90 @@ fun CompanionNavHost(
         }
     }
 
-    fun openResolvedHandoff(kind: String, title: String, resolvedUrl: String) {
-        when (kind.lowercase()) {
-            "call" -> navigateSingleTop(AppDestination.call(resolvedUrl))
-            "watch" -> navigateSingleTop(AppDestination.watch(roomUrl = resolvedUrl))
-            "read", "novel" -> navigateSingleTop(AppDestination.read(roomUrl = resolvedUrl))
-            "game" -> navigateSingleTop(
-                AppDestination.gameRoom("handoff", title.ifBlank { "接力对局" }, resolvedUrl),
-            )
-            else -> if (resolvedUrl.isNotBlank()) {
-                navigateSingleTop(AppDestination.workRoom(resolvedUrl))
-            }
-        }
+    fun launchGame(type: String, title: String, url: String) {
+        if (!gamesVisible || pairingId != latestPairing) return
+        val id = roomStore.hold(RoomLaunch(pairingId, url, gameType = type, title = title))
+        navigateSingleTop(AppDestination.gameRoom(id))
     }
 
     fun handleHandoff(offer: HandoffOffer) {
-        if (offer.url.isNotBlank()) {
-            openResolvedHandoff(offer.kind, offer.title, offer.url)
+        val origin = navController.currentBackStackEntry ?: return
+        if (accepting?.isActive == true) return
+        fun active() = origin === navController.currentBackStackEntry &&
+            origin.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED &&
+            companionRepository.handoffOffer.value == offer && pairingId == latestPairing &&
+            (offer.expiresAt <= 0.0 || offer.expiresAt * 1_000 > System.currentTimeMillis()) &&
+            (offer.kind != "game" || gamesVisible)
+
+        if (!active()) {
+            Toast.makeText(navContext, "邀请已变化，请重新确认", Toast.LENGTH_SHORT).show()
             return
         }
-        if (offer.invitationId.isBlank() || togetherRepository == null) {
-            runCatching {
-                Toast.makeText(navContext, "房间连接信息不完整，请从一起做页面重新发起", Toast.LENGTH_SHORT).show()
+        accepting = navScope.launch {
+            val result = when {
+                offer.invitationId.isNotBlank() && togetherRepository != null ->
+                    togetherRepository.joinRoomInvitation(offer.invitationId)
+                offer.url.isNotBlank() -> GatewayResult.Success(
+                    com.companion.space.core.model.RoomCreateResult(url = offer.url, mode = offer.kind),
+                )
+                else -> GatewayResult.Error("邀请缺少房间地址")
             }
-            return
+            if (!active()) return@launch
+            if (result is GatewayResult.Error) {
+                Toast.makeText(navContext, result.message, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val room = (result as GatewayResult.Success).data
+            val expected = offer.kind.lowercase().let { if (it == "read") "novel" else it }
+            val mode = room.mode.lowercase().ifBlank { expected }.let { if (it == "read") "novel" else it }
+            val url = companionRepository.validateRoomUrlOnIo(room.resolvedUrl).getOrNull()
+            if (!active()) return@launch
+            if (mode != expected || url.isNullOrBlank() || mode !in setOf("call", "watch", "novel", "work", "game")) {
+                Toast.makeText(navContext, "房间类型或地址不匹配，请核对邀请", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (mode == "game") {
+                launchGame("handoff", offer.title.ifBlank { "接力对局" }, url)
+            } else {
+                val id = roomStore.hold(RoomLaunch(pairingId, url))
+                navigateSingleTop(
+                    when (mode) {
+                        "call" -> AppDestination.call(id)
+                        "watch" -> AppDestination.watch(id)
+                        "novel" -> AppDestination.read(launch = id)
+                        else -> AppDestination.workRoom(id)
+                    },
+                )
+            }
+            if (companionRepository.handoffOffer.value == offer) companionRepository.dismissHandoff()
         }
-        navScope.launch {
-            when (val res = togetherRepository.joinRoomInvitation(offer.invitationId)) {
-                is GatewayResult.Success -> {
-                    val resolvedUrl = res.data.resolvedUrl
-                    if (resolvedUrl.isBlank()) {
-                        runCatching {
-                            Toast.makeText(navContext, "未能获取房间链接，请稍后重试", Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        val resolvedKind = res.data.mode.ifBlank { offer.kind }
-                        openResolvedHandoff(resolvedKind, offer.title, resolvedUrl)
-                    }
-                }
-                is GatewayResult.Error -> {
-                    val msg = res.message.ifBlank { "加入房间失败，请检查网络连接或重试" }
-                    runCatching {
-                        Toast.makeText(navContext, msg, Toast.LENGTH_LONG).show()
-                    }
+    }
+
+    @Composable
+    fun roomFor(entry: androidx.navigation.NavBackStackEntry): RoomLaunch? {
+        val id = entry.arguments?.getLong("launch") ?: 0L
+        if (id == 0L && entry.destination.route == AppDestination.READ_PATTERN && (entry.arguments?.getLong("bookId") ?: 0L) > 0L) {
+            return RoomLaunch(pairingId)
+        }
+        val request = roomStore.read(id, pairingId)
+        if (request == null) {
+            LaunchedEffect(entry) {
+                if (entry == navController.currentBackStackEntry) {
+                    Toast.makeText(navContext, "请重新选择房间", Toast.LENGTH_SHORT).show()
+                    if (!navController.popBackStack()) navigateToTab(MainTab.TOGETHER)
                 }
             }
         }
+        return request
     }
 
     LaunchedEffect(incomingAction, effectiveMapEnabled) {
         val action = incomingAction ?: return@LaunchedEffect
         when (action) {
+            IncomingAppAction.OpenLocationPrivacy -> {
+                navigateToTab(MainTab.HOME)
+                openHomePrivacySheetSignal++
+            }
             is IncomingAppAction.OpenMomentSnap -> {
                 showMomentSnapSheet = true
             }
@@ -247,7 +303,7 @@ fun CompanionNavHost(
             }
 
             is IncomingAppAction.OpenCall -> {
-                navController.navigate(AppDestination.call())
+                navigateSingleTop(AppDestination.call())
             }
 
             is IncomingAppAction.OpenSettingsTab -> {
@@ -255,7 +311,13 @@ fun CompanionNavHost(
             }
 
             is IncomingAppAction.OpenPairingQr -> {
-                navController.navigate(AppDestination.pairing(action.rawUri))
+                val request = ++signalSeq
+                pendingPairing = request.toLong() to action.rawUri
+                navController.navigate(AppDestination.pairing(request.toLong())) {
+                    if (currentRoute == AppDestination.PAIRING_PATTERN) {
+                        popUpTo(AppDestination.PAIRING_PATTERN) { inclusive = true }
+                    }
+                }
             }
         }
         onConsumeIncomingAction()
@@ -331,6 +393,7 @@ fun CompanionNavHost(
                 }
             }
 
+            is SearchDestination.OfflineMoment -> historyItem = destination.record
             is SearchDestination.OfflineNote -> {
                 navigateSingleTop(AppDestination.noteEditor(destination.noteId))
             }
@@ -341,7 +404,32 @@ fun CompanionNavHost(
         }
     }
 
+    historyItem?.let { moment ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { historyItem = null },
+            title = { androidx.compose.material3.Text("此刻回忆") },
+            text = {
+                androidx.compose.material3.Text(
+                    listOf(
+                        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(moment.createdAtMs)),
+                        moment.locationLabel,
+                        moment.caption.ifBlank { "已记录" },
+                        if (moment.pinnedToMap) "已保存到地图" else "",
+                    ).filter(String::isNotBlank).joinToString("\n"),
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { historyItem = null }) {
+                    androidx.compose.material3.Text("关闭")
+                }
+            },
+        )
+    }
+
     val showBottomIsland = AppDestination.isMainTabRoute(currentRoute)
+    val useMapRail = with(LocalConfiguration.current) {
+        FloatingNavIslandMetrics.useMapRail(screenWidthDp, screenHeightDp)
+    }
 
     CompositionLocalProvider(LocalSettingsFocusCoordinator provides settingsFocusCoordinator) {
         SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
@@ -404,6 +492,7 @@ fun CompanionNavHost(
                         onOpenSettingsTab = { navigateToTab(MainTab.SETTINGS) },
                         onOpenPairing = { navController.navigate(AppDestination.pairing()) },
                         onAcceptHandoff = ::handleHandoff,
+                        showGameHandoffs = effectiveGamesEnabled,
                         onOpenNotebook = {
                             if (!effectiveMapEnabled) {
                                 navigateToTabRoute(AppDestination.MOMENTS_TAB)
@@ -427,12 +516,21 @@ fun CompanionNavHost(
                 composable(MainTab.TOGETHER.route) {
                     TogetherHubScreen(
                         onOpenCall = { navigateSingleTop(AppDestination.call()) },
-                        onOpenWatch = { mediaUrl -> navigateSingleTop(AppDestination.watch(mediaUrl = mediaUrl)) },
-                        onOpenRead = { bookId -> navigateSingleTop(AppDestination.read(bookId)) },
-                        onOpenWorkRoom = { url -> navigateSingleTop(AppDestination.workRoom(url)) },
+                        onOpenWatch = { mediaUrl ->
+                            val id = roomStore.hold(RoomLaunch(pairingId, mediaUrl = mediaUrl))
+                            navigateSingleTop(AppDestination.watch(id))
+                        },
+                        onOpenRead = { bookId ->
+                            val id = roomStore.hold(RoomLaunch(pairingId))
+                            navigateSingleTop(AppDestination.read(bookId, id))
+                        },
+                        onOpenWorkRoom = { url ->
+                            val id = roomStore.hold(RoomLaunch(pairingId, url))
+                            navigateSingleTop(AppDestination.workRoom(id))
+                        },
                         showMergedGamesSegment = !effectiveMapEnabled && effectiveGamesEnabled,
                         onOpenGameRoom = { type, title, url ->
-                            navigateSingleTop(AppDestination.gameRoom(type, title, url))
+                            launchGame(type, title, url)
                         },
                         selectSegmentSignal = togetherSegmentSignal,
                         onConsumeSelectSegment = { togetherSegmentSignal = null },
@@ -458,7 +556,7 @@ fun CompanionNavHost(
                     if (effectiveGamesEnabled) {
                         GamesScreen(
                             onOpenGameRoom = { type, title, url ->
-                                navigateSingleTop(AppDestination.gameRoom(type, title, url))
+                                launchGame(type, title, url)
                             },
                             focusGameIdSignal = focusGameIdSignal,
                             onConsumeFocusGameId = { focusGameIdSignal = null },
@@ -473,6 +571,7 @@ fun CompanionNavHost(
                 composable(MainTab.MAP.route) {
                     if (effectiveMapEnabled) {
                         MapStageScreen(
+                            useNavigationRail = useMapRail,
                             onNavigateToCottage = { navigateToTab(MainTab.HOME) },
                             onCloseMapView = { navigateToTab(MainTab.HOME) },
                         )
@@ -526,14 +625,18 @@ fun CompanionNavHost(
 
                 composable(
                     route = AppDestination.PAIRING_PATTERN,
-                    arguments = listOf(navArgument("qr") { type = NavType.StringType; defaultValue = "" }),
+                    arguments = listOf(navArgument("request") { type = NavType.LongType; defaultValue = 0L }),
                 ) { entry ->
-                    val qr = Uri.decode(entry.arguments?.getString("qr").orEmpty()).ifBlank { null }
+                    val request = entry.arguments?.getLong("request") ?: 0L
                     PairingScreen(
-                        initialQrUri = qr,
+                        initialQrUri = pendingPairing?.takeIf { it.first == request }?.second,
+                        onConsumeExternalQr = { if (pendingPairing?.first == request) pendingPairing = null },
                         onPairedSuccess = {
-                            navController.popBackStack()
-                            navigateToTab(MainTab.HOME)
+                            pendingPairing = null
+                            navController.navigate(MainTab.HOME.route) {
+                                popUpTo(navController.graph.findStartDestination().id)
+                                launchSingleTop = true
+                            }
                         },
                         onNavigateBack = { navController.popBackStack() },
                     )
@@ -541,9 +644,9 @@ fun CompanionNavHost(
 
                 composable(
                     route = AppDestination.CALL_PATTERN,
-                    arguments = listOf(navArgument("roomUrl") { type = NavType.StringType; defaultValue = "" }),
+                    arguments = listOf(launchArg),
                 ) { entry ->
-                    val url = Uri.decode(entry.arguments?.getString("roomUrl").orEmpty()).ifBlank { null }
+                    val url = (roomFor(entry) ?: return@composable).roomUrl
                     CallScreen(
                         roomUrl = url,
                         onEnterPip = onEnterPip,
@@ -553,13 +656,11 @@ fun CompanionNavHost(
 
                 composable(
                     route = AppDestination.WATCH_PATTERN,
-                    arguments = listOf(
-                        navArgument("roomUrl") { type = NavType.StringType; defaultValue = "" },
-                        navArgument("mediaUrl") { type = NavType.StringType; defaultValue = "" },
-                    ),
+                    arguments = listOf(launchArg),
                 ) { entry ->
-                    val roomUrl = Uri.decode(entry.arguments?.getString("roomUrl").orEmpty()).ifBlank { null }
-                    val mediaUrl = Uri.decode(entry.arguments?.getString("mediaUrl").orEmpty()).ifBlank { null }
+                    val target = roomFor(entry) ?: return@composable
+                    val roomUrl = target.roomUrl
+                    val mediaUrl = target.mediaUrl
                     WatchTogetherScreen(
                         roomUrl = roomUrl,
                         initialMediaUrl = mediaUrl,
@@ -572,11 +673,11 @@ fun CompanionNavHost(
                     route = AppDestination.READ_PATTERN,
                     arguments = listOf(
                         navArgument("bookId") { type = NavType.LongType; defaultValue = -1L },
-                        navArgument("roomUrl") { type = NavType.StringType; defaultValue = "" },
+                        launchArg,
                     ),
                 ) { entry ->
                     val bookId = entry.arguments?.getLong("bookId")?.takeIf { it > 0L }
-                    val roomUrl = Uri.decode(entry.arguments?.getString("roomUrl").orEmpty()).ifBlank { null }
+                    val roomUrl = (roomFor(entry) ?: return@composable).roomUrl
                     ReadTogetherScreen(
                         initialBookId = bookId,
                         initialRoomUrl = roomUrl,
@@ -586,12 +687,13 @@ fun CompanionNavHost(
 
                 composable(
                     route = AppDestination.WORK_PATTERN,
-                    arguments = listOf(navArgument("roomUrl") { type = NavType.StringType; defaultValue = "" }),
+                    arguments = listOf(launchArg),
                 ) { entry ->
-                    val url = Uri.decode(entry.arguments?.getString("roomUrl").orEmpty())
+                    val url = (roomFor(entry) ?: return@composable).roomUrl.orEmpty()
                     WorkRoomScreen(
                         roomUrl = url,
                         roleName = companionDisplayName,
+                        customRoleAliasSet = customRoleAliasSet,
                         validateUrlOnIo = companionRepository::validateRoomUrlOnIo,
                         onNavigateBack = { popRoomOrReturnTo(AppDestination.WORK_PATTERN, MainTab.TOGETHER.route) },
                     )
@@ -599,15 +701,12 @@ fun CompanionNavHost(
 
                 composable(
                     route = AppDestination.GAME_ROOM_PATTERN,
-                    arguments = listOf(
-                        navArgument("type") { type = NavType.StringType; defaultValue = "" },
-                        navArgument("title") { type = NavType.StringType; defaultValue = "" },
-                        navArgument("url") { type = NavType.StringType; defaultValue = "" },
-                    ),
+                    arguments = listOf(launchArg),
                 ) { entry ->
-                    val type = Uri.decode(entry.arguments?.getString("type").orEmpty())
-                    val title = Uri.decode(entry.arguments?.getString("title").orEmpty())
-                    val url = Uri.decode(entry.arguments?.getString("url").orEmpty())
+                    val target = roomFor(entry) ?: return@composable
+                    val type = target.gameType
+                    val title = target.title
+                    val url = target.roomUrl.orEmpty()
                     val gameFallbackRoute = if (effectiveMapEnabled && effectiveGamesEnabled) {
                         MainTab.GAMES.route
                     } else {
@@ -626,14 +725,16 @@ fun CompanionNavHost(
             }
 
             if (showBottomIsland) {
+                val rail = useMapRail && currentRoute == MainTab.MAP.route
                 GoldenNavIsland(
+                    useRail = rail,
                     effectiveMapEnabled = effectiveMapEnabled,
                     effectiveGamesEnabled = effectiveGamesEnabled,
                     currentRoute = currentRoute,
                     onSelectRoute = ::navigateToTabRoute,
                     onHaptic = hapticEngine::perform,
                     enableBackdropBlur = enableNavBackdropSource,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier.align(if (rail) Alignment.CenterStart else Alignment.BottomCenter),
                 )
             }
 
@@ -686,13 +787,14 @@ fun CompanionNavHost(
 private fun WorkRoomScreen(
     roomUrl: String,
     roleName: String,
+    customRoleAliasSet: Boolean,
     validateUrlOnIo: suspend (String) -> Result<String>,
     onNavigateBack: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
     var hasExited by remember { mutableStateOf(false) }
-    val polishScript = remember(roleName, colors.isDark) {
-        WorkRoomWebEnhancer.buildPolishScript(roleName = roleName, isDark = colors.isDark)
+    val polishScript = remember(roleName, colors.isDark, customRoleAliasSet) {
+        WorkRoomWebEnhancer.buildPolishScript(roleName, colors.isDark, customRoleAliasSet)
     }
 
     fun performExit() {
@@ -738,7 +840,7 @@ private fun WorkRoomScreen(
         SafeWebView(
             url = roomUrl,
             validateUrlOnIo = validateUrlOnIo,
-            onPageFinishedScript = polishScript,
+            visibleDocumentScript = polishScript,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),

@@ -7,7 +7,8 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.InfiniteRepeatableSpec
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -16,6 +17,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Shapes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -27,7 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.unit.dp
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.pow
@@ -183,21 +187,31 @@ fun CompanionPredictiveBackHandler(
 fun rememberPredictiveBackTransform(
     state: PredictiveBackVisualState,
     maxScaleDelta: Float = BotanicalMotion.PREDICTIVE_BACK_MAX_SCALE_DELTA,
-): PredictiveBackTransform {
-    val animatedProgress by animateFloatAsState(
-        targetValue = if (state.isActive) state.progress else 0f,
-        animationSpec = if (state.isActive) {
-            BotanicalMotion.spatialFast()
-        } else {
-            BotanicalMotion.spatialExpressive()
-        },
-        label = "predictive_back_progress",
-    )
-    return BotanicalMotion.computePredictiveBackTransform(
-        progress = animatedProgress,
-        swipeEdge = state.swipeEdge,
-        maxScaleDelta = maxScaleDelta,
-    )
+): State<PredictiveBackTransform> {
+    if (LocalReducedMotion.current) return remember { mutableStateOf(PredictiveBackTransform.Identity) }
+    val animated = remember(state) { Animatable(0f) }
+    LaunchedEffect(state) {
+        snapshotFlow { state.isActive to state.progress }.collectLatest { (active, progress) ->
+            if (active) animated.snapTo(progress)
+            else animated.animateTo(0f, BotanicalMotion.spatialExpressive())
+        }
+    }
+    return remember(animated, maxScaleDelta) {
+        derivedStateOf {
+            BotanicalMotion.computePredictiveBackTransform(animated.value, state.swipeEdge, maxScaleDelta)
+        }
+    }
+}
+
+@Composable
+internal fun rememberDecorativeFloat(
+    initialValue: Float,
+    targetValue: Float,
+    animationSpec: InfiniteRepeatableSpec<Float>,
+    label: String,
+): State<Float> {
+    if (LocalReducedMotion.current) return remember(initialValue) { mutableFloatStateOf(initialValue) }
+    return rememberInfiniteTransition(label = label).animateFloat(initialValue, targetValue, animationSpec, label)
 }
 
 /**
@@ -213,10 +227,7 @@ fun rememberBreathingPulseScale(
     durationMillis: Int = 1800,
     respectReducedMotion: Boolean = true,
 ): State<Float> {
-    val context = LocalContext.current
-    val reducedMotion = remember(context, respectReducedMotion) {
-        respectReducedMotion && isSystemReducedMotionEnabled(context)
-    }
+    val reducedMotion = respectReducedMotion && LocalReducedMotion.current
     if (!active || reducedMotion) {
         return remember(minScale) { mutableFloatStateOf(minScale) }
     }
@@ -236,9 +247,9 @@ fun rememberBreathingPulseScale(
  * GPU-only `graphicsLayer` modifier rendering smooth predictive back scale, horizontal peel,
  * and dynamic rounded corners with zero layout invalidations.
  */
-fun Modifier.predictiveBackGraphics(transform: PredictiveBackTransform): Modifier {
-    if (transform.progress <= 0.001f) return this
+fun Modifier.predictiveBackGraphics(state: State<PredictiveBackTransform>): Modifier {
     return graphicsLayer {
+        val transform = state.value
         scaleX = transform.scale
         scaleY = transform.scale
         translationX = size.width * transform.translationXFraction
@@ -246,6 +257,8 @@ fun Modifier.predictiveBackGraphics(transform: PredictiveBackTransform): Modifie
         if (transform.cornerRadiusDp > 0.5f) {
             shape = RoundedCornerShape(transform.cornerRadiusDp.dp)
             clip = true
+        } else {
+            clip = false
         }
     }
 }

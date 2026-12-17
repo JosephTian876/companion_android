@@ -141,7 +141,7 @@ class AppUpdateChecker internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     private val endpointUrl: String,
     private val releasesListEndpointUrl: String = deriveReleasesListUrl(endpointUrl),
-    timeoutSeconds: Long = AboutMetadata.UPDATE_TIMEOUT_SECONDS,
+    private val timeoutSeconds: Long = AboutMetadata.UPDATE_TIMEOUT_SECONDS,
 ) {
     @Inject
     constructor(
@@ -167,6 +167,7 @@ class AppUpdateChecker internal constructor(
     suspend fun checkLatestRelease(currentVersionName: String): AppUpdateCheckResult =
         withContext(ioDispatcher) {
             val normalizedCurrent = normalizedDisplayVersion(currentVersionName)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
 
             // Preview / pre-release builds (e.g. 1.0.0-beta.1) directly inspect the recent releases
             // feed so users seamlessly receive both newer beta/rc builds and the final stable release.
@@ -174,10 +175,11 @@ class AppUpdateChecker internal constructor(
                 return@withContext fetchHighestFromReleasesList(
                     currentVersionName = currentVersionName,
                     normalizedCurrent = normalizedCurrent,
+                    deadline = deadline,
                 )
             }
 
-            val response = executeGet(endpointUrl)
+            val response = executeGet(endpointUrl, deadline)
                 ?: return@withContext AppUpdateCheckResult.NetworkError()
 
             var fallbackToReleasesList = false
@@ -207,6 +209,7 @@ class AppUpdateChecker internal constructor(
                 fetchHighestFromReleasesList(
                     currentVersionName = currentVersionName,
                     normalizedCurrent = normalizedCurrent,
+                    deadline = deadline,
                 )
             } else {
                 primaryResult ?: AppUpdateCheckResult.NetworkError()
@@ -216,8 +219,9 @@ class AppUpdateChecker internal constructor(
     private suspend fun fetchHighestFromReleasesList(
         currentVersionName: String,
         normalizedCurrent: String,
+        deadline: Long,
     ): AppUpdateCheckResult {
-        val response = executeGet(releasesListEndpointUrl)
+        val response = executeGet(releasesListEndpointUrl, deadline)
             ?: return AppUpdateCheckResult.NetworkError()
 
         return response.use { httpResponse ->
@@ -244,7 +248,8 @@ class AppUpdateChecker internal constructor(
         }
     }
 
-    private suspend fun executeGet(url: String): Response? {
+    private suspend fun executeGet(url: String, deadline: Long): Response? {
+        if (System.nanoTime() >= deadline) return null
         val request = Request.Builder()
             .url(url)
             .get()
@@ -252,7 +257,11 @@ class AppUpdateChecker internal constructor(
             .header("User-Agent", AboutMetadata.UPDATE_USER_AGENT)
             .build()
         return try {
-            executeCancellable(updateHttpClient.newCall(request))
+            val call = updateHttpClient.newCall(request)
+            call.timeout().deadlineNanoTime(deadline)
+            executeCancellable(call)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (_: IOException) {
             null
         } catch (_: Exception) {
@@ -279,18 +288,18 @@ class AppUpdateChecker internal constructor(
             json.parseToJsonElement(rawBody) as? JsonArray
         }.getOrNull() ?: return AppUpdateCheckResult.NetworkError()
 
-        val bestCandidate = array
-            .mapNotNull { it as? JsonObject }
-            .filterNot { it.booleanValue("draft") }
-            .mapNotNull { obj ->
-                val tag = obj.stringValue("tag_name")
-                val semVer = parseSemVer(tag) ?: return@mapNotNull null
-                obj to semVer
-            }
-            .maxWithOrNull(compareBy { it.second })
+        val published = array.filterIsInstance<JsonObject>().filterNot { it.booleanValue("draft") }
+        val releases = published.mapNotNull { obj ->
+            val version = releaseVersion(obj.stringValue("tag_name")) ?: return@mapNotNull null
+            obj to version
+        }
+        if (published.isNotEmpty() && releases.isEmpty()) return AppUpdateCheckResult.NetworkError()
+        val allowPreview = isPreReleaseVersion(currentVersionName)
+        val best = releases.filter { (entry, version) ->
+            allowPreview || (!entry.booleanValue("prerelease") && version.preRelease.isEmpty())
+        }.maxByOrNull { it.second }
             ?: return AppUpdateCheckResult.NoPublishedRelease(currentVersion = normalizedCurrent)
-
-        return parseReleaseObject(bestCandidate.first, currentVersionName)
+        return parseReleaseObject(best.first, currentVersionName)
     }
 
     private fun parseReleaseObject(
@@ -302,13 +311,20 @@ class AppUpdateChecker internal constructor(
             return AppUpdateCheckResult.NetworkError()
         }
 
-        val comparison = compareSemVer(currentVersionName, tagName)
-            ?: return AppUpdateCheckResult.NetworkError()
+        val remote = releaseVersion(tagName) ?: return AppUpdateCheckResult.NetworkError()
+        val local = parseSemVer(currentVersionName) ?: return AppUpdateCheckResult.NetworkError()
+        if (root.booleanValue("draft") || (local.preRelease.isEmpty() &&
+                (remote.preRelease.isNotEmpty() || root.booleanValue("prerelease")))
+        ) {
+            return AppUpdateCheckResult.NoPublishedRelease(normalizedDisplayVersion(currentVersionName))
+        }
+        val comparison = local.compareTo(remote)
 
         val normalizedCurrent = normalizedDisplayVersion(currentVersionName)
         val normalizedRemote = normalizedDisplayVersion(tagName)
         val htmlUrl = root.stringValue("html_url")
-        val releasePageUrl = htmlUrl.takeIf(::isSafeHttpsUrl) ?: AboutMetadata.GITHUB_RELEASES_URL
+        val releasePageUrl = htmlUrl.takeIf { it == AboutMetadata.GITHUB_RELEASES_URL + "/tag/" + tagName }
+            ?: AboutMetadata.GITHUB_RELEASES_URL
 
         if (comparison >= 0) {
             return AppUpdateCheckResult.UpToDate(
@@ -319,7 +335,9 @@ class AppUpdateChecker internal constructor(
         }
 
         val assets = parseAssets(root["assets"] as? JsonArray)
-        val selectedApkUrl = selectPreferredApkAssetUrl(assets)
+        val selectedApkUrl = selectPreferredApkAssetUrl(assets.filter {
+            it.browserDownloadUrl.startsWith(AboutMetadata.GITHUB_RELEASES_URL + "/download/" + tagName + "/")
+        })
         val downloadUrl = selectedApkUrl ?: releasePageUrl
         val releaseTitle = root.stringValue("name").ifBlank { "v$normalizedRemote" }
         val notesPreview = formatReleaseNotesPreview(root.stringValue("body"))
@@ -433,7 +451,7 @@ class AppUpdateChecker internal constructor(
             val preReleasePart = if (dashIndex >= 0) cleaned.substring(dashIndex + 1).trim() else ""
 
             val numericParts = corePart.split('.')
-            if (numericParts.isEmpty() || numericParts.size > 4) return null
+            if (numericParts.isEmpty() || numericParts.size > 3) return null
             val numbers = numericParts.map { segment ->
                 if (segment.isEmpty() || !segment.all { it.isDigit() }) return null
                 segment.toIntOrNull() ?: return null
@@ -462,7 +480,7 @@ class AppUpdateChecker internal constructor(
          */
         fun compareSemVer(localVersion: String, remoteVersion: String): Int? {
             val local = parseSemVer(localVersion) ?: return null
-            val remote = parseSemVer(remoteVersion) ?: return null
+            val remote = releaseVersion(remoteVersion) ?: return null
             return local.compareTo(remote)
         }
 
@@ -477,39 +495,42 @@ class AppUpdateChecker internal constructor(
          * 2. Falls back to [htmlUrl] if valid HTTPS
          * 3. Falls back to [AboutMetadata.GITHUB_RELEASES_URL]
          */
+        private val releaseTag = Regex(
+            """[vV]?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:alpha|beta|rc)(?:\.\d+)?)?(?:\+[0-9A-Za-z.-]+)?""",
+        )
+
+        private fun releaseVersion(tag: String): SemVer? =
+            if (releaseTag.matches(tag)) parseSemVer(tag) else null
+
         fun selectDownloadUrl(
             assets: List<GitHubReleaseAsset>,
             htmlUrl: String?,
         ): String {
             selectPreferredApkAssetUrl(assets)?.let { return it }
-            val safeHtml = htmlUrl?.trim()?.takeIf(::isSafeHttpsUrl)
+            val prefix = AboutMetadata.GITHUB_RELEASES_URL + "/tag/"
+            val safeHtml = htmlUrl?.trim()?.takeIf { it.startsWith(prefix) && releaseTag.matches(it.removePrefix(prefix)) }
             return safeHtml ?: AboutMetadata.GITHUB_RELEASES_URL
         }
 
         fun selectPreferredApkAssetUrl(assets: List<GitHubReleaseAsset>): String? {
-            val apkAssets = assets.filter { asset ->
-                isSafeHttpsUrl(asset.browserDownloadUrl) && isApkAsset(asset)
-            }
-            if (apkAssets.isEmpty()) return null
-            val preferredReleaseApk = apkAssets.firstOrNull { asset ->
-                !asset.name.contains("debug", ignoreCase = true) &&
-                    !asset.browserDownloadUrl.contains("debug", ignoreCase = true)
-            }
-            return (preferredReleaseApk ?: apkAssets.first()).browserDownloadUrl.trim()
+            val prefix = AboutMetadata.GITHUB_RELEASES_URL + "/download/"
+            return assets.firstOrNull { asset ->
+                val url = asset.browserDownloadUrl
+                val path = url.removePrefix(prefix).split('/')
+                url.startsWith(prefix) && path.size == 2 && releaseTag.matches(path.first()) &&
+                    isReleaseApk(asset.name) && isReleaseApk(path.last())
+            }?.browserDownloadUrl
         }
 
-        private fun isApkAsset(asset: GitHubReleaseAsset): Boolean {
-            val cleanUrlPath = asset.browserDownloadUrl.trim().substringBefore('?').substringBefore('#')
-            return asset.name.trim().endsWith(".apk", ignoreCase = true) ||
-                cleanUrlPath.endsWith(".apk", ignoreCase = true)
-        }
+        private fun isReleaseApk(name: String): Boolean =
+            name.matches(Regex("""[a-zA-Z0-9+._-]+\.apk""", RegexOption.IGNORE_CASE)) &&
+                !name.contains("debug", true) && !name.contains("unsigned", true) &&
+                (name.contains("release", true) || name.startsWith("companion-space-", true))
 
-        fun isSafeHttpsUrl(url: String?): Boolean {
-            val trimmed = url?.trim().orEmpty()
-            return trimmed.startsWith("https://", ignoreCase = true) &&
-                trimmed.length > "https://".length &&
-                trimmed.none { it.isWhitespace() || it.isISOControl() }
-        }
+        fun isSafeHttpsUrl(url: String?): Boolean = runCatching {
+            val uri = java.net.URI(url?.trim().orEmpty())
+            uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.port in setOf(-1, 443)
+        }.getOrDefault(false)
 
         fun formatReleaseNotesPreview(
             rawBody: String?,

@@ -358,9 +358,7 @@ fun BotanicalAtmosphereCanvas(
     if (!enabled) return
 
     val context = LocalContext.current
-    val reducedMotion = remember(context, respectReducedMotion) {
-        respectReducedMotion && isSystemReducedMotionEnabled(context)
-    }
+    val reducedMotion = respectReducedMotion && LocalReducedMotion.current
     val powerSaveMode = remember(context) {
         runCatching {
             (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
@@ -376,7 +374,7 @@ fun BotanicalAtmosphereCanvas(
     val weatherKind = remember(weather.weatherCode, weather.condition, weather.icon, weather.label) {
         classifyAtmosphereWeather(weather)
     }
-    val isNight = weather.isNight
+    val isNight = weather.isNight ?: colors.isDark
 
     val phaseField = remember(weatherKind, isNight, powerSaveMode) {
         AtmospherePhaseField(

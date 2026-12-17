@@ -46,6 +46,7 @@ import com.companion.space.ui.components.CompanionSwitch
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.theme.BotanicalTheme
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun GentleSettingsCategoryCard(
     icon: ImageVector,
@@ -96,17 +97,15 @@ internal fun GentleSettingsCategoryCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    androidx.compose.foundation.layout.FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
                             text = title,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
                         if (badgeText.isNotBlank()) {
                             Surface(
@@ -118,8 +117,6 @@ internal fun GentleSettingsCategoryCard(
                                     text = badgeText,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.accentPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
                             }
@@ -129,8 +126,6 @@ internal fun GentleSettingsCategoryCard(
                         text = summary,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 

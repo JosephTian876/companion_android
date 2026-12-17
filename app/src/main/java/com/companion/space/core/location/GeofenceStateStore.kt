@@ -4,14 +4,11 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
-import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -39,9 +36,7 @@ class GeofenceStateStore(
     constructor(@ApplicationContext context: Context) : this(context.geofenceStateDataStore)
 
     suspend fun read(): PersistedGeofenceState {
-        val prefs = dataStore.data
-            .catch { cause -> if (cause is IOException) emit(emptyPreferences()) else throw cause }
-            .first()
+        val prefs = dataStore.data.first()
         val activeId = prefs[KEY_ACTIVE_PLACE_ID]?.takeIf { it > 0L }
         val dwellId = prefs[KEY_DWELL_REPORTED_PLACE_ID]?.takeIf { it > 0L }
         return PersistedGeofenceState(

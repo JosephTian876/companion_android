@@ -110,7 +110,7 @@ fun SettingsSearchPillBar(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onHaptic: ((HapticEmotion) -> Unit)? = null,
-    placeholder: String = "搜设置、省电、换头像、生活卡片或小游戏…",
+    placeholder: String = "搜设置或功能",
 ) {
     val colors = BotanicalTheme.colors
     val frostedDepth = BotanicalTheme.frostedDepth
@@ -233,18 +233,19 @@ fun SettingsSearchOverlay(
         onBack = ::dismissCleanly,
     )
 
-    LaunchedEffect(visible, effectiveMapEnabled, effectiveGamesEnabled) {
+    val catalog by viewModel.availableGames.collectAsStateWithLifecycle()
+    LaunchedEffect(visible) {
         if (visible) {
-            viewModel.onOverlayOpened(
-                effectiveMapEnabledOverride = effectiveMapEnabled,
-                effectiveGamesEnabledOverride = effectiveGamesEnabled,
-            )
-            delay(80L)
+            viewModel.onOverlayOpened(effectiveMapEnabled, effectiveGamesEnabled)
+            androidx.compose.runtime.withFrameNanos { }
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
         } else {
-            keyboardController?.hide()
+            viewModel.onOverlayClosed()
         }
+    }
+    LaunchedEffect(visible, effectiveMapEnabled, effectiveGamesEnabled, catalog) {
+        if (visible) viewModel.updateAvailability(effectiveMapEnabled, effectiveGamesEnabled)
     }
 
     AnimatedVisibility(
@@ -328,7 +329,7 @@ fun SettingsSearchOverlay(
                             ) {
                                 if (state.query.isEmpty()) {
                                     Text(
-                                        text = "搜设置、拼音首字母、小游戏或手记…",
+                                        text = "搜设置或手记",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.textTertiary,
                                         maxLines = 1,
@@ -527,9 +528,10 @@ fun SettingsSearchOverlay(
     }
 
     // Tier 2 Permission Prompts inside the overlay so inline toggles always stay genuinely effective
-    when (state.pendingPermissionPrompt) {
+    when (state.pendingPermissionPrompt.takeIf { visible }) {
         Tier2PermissionPrompt.NOTIFICATION_ACCESS -> {
             NotificationAccessOnboardingSheet(
+                enabled = state.settings.lifeSignalsEnabled || state.settings.nowPlayingEnabled,
                 onPermissionVerified = {
                     viewModel.refreshPermissions()
                     viewModel.dismissPermissionPrompt()

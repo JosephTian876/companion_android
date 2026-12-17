@@ -157,19 +157,8 @@ object IndoorFloorplanModels {
         currentRoomName: String,
         currentRoomId: String = "",
     ): IndoorRoomLayout? {
-        if (rooms.isEmpty()) return null
-        val cleanId = currentRoomId.trim()
-        if (cleanId.isNotBlank()) {
-            rooms.firstOrNull { it.id.equals(cleanId, ignoreCase = true) }?.let { return it }
-        }
-        val cleanName = currentRoomName.trim()
-        if (cleanName.isNotBlank()) {
-            rooms.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }?.let { return it }
-            rooms.firstOrNull {
-                cleanName.contains(it.name, ignoreCase = true) || it.name.contains(cleanName, ignoreCase = true)
-            }?.let { return it }
-        }
-        return rooms.first()
+        if (currentRoomId.isNotBlank()) return rooms.singleOrNull { it.id == currentRoomId }
+        return rooms.singleOrNull { it.name.isNotBlank() && it.name == currentRoomName.trim() }
     }
 
     fun resolveActiveSpace(
@@ -288,18 +277,17 @@ fun IndoorFloorplanCanvas(
         }
     }
 
-    // Companion is shown on this floor ONLY if their space & floor match (or on single-space fallback)
-    val isCompanionOnThisSpace = !isUsingLiveSpaces ||
-        activeSpaceId.isBlank() ||
-        activeSpace.id.equals(activeSpaceId, ignoreCase = true) ||
-        rooms.any {
-            (currentRoomId.isNotBlank() && it.id.equals(currentRoomId, ignoreCase = true)) ||
-                (currentRoomName.isNotBlank() && it.name.equals(currentRoomName, ignoreCase = true))
-        }
-    val companionRoom = remember(rooms, currentRoomName, currentRoomId, isCompanionOnThisSpace) {
-        if (!isCompanionOnThisSpace) null
-        else IndoorFloorplanModels.resolveCompanionRoom(rooms, currentRoomName, currentRoomId)
+    val isCompanionOnThisSpace = isUsingLiveSpaces && when {
+        activeSpaceId.isNotBlank() -> activeSpace.id == activeSpaceId
+        else -> effectiveSpaces.size == 1
     }
+    val confirmedFloor = floors.singleOrNull { floor ->
+        isCompanionOnThisSpace && (currentFloorId.isBlank() || floor.floorId == currentFloorId) &&
+            IndoorFloorplanModels.resolveCompanionRoom(floor.rooms, currentRoomName, currentRoomId) != null
+    }
+    val companionRoom = if (activeFloor == confirmedFloor) {
+        IndoorFloorplanModels.resolveCompanionRoom(activeFloor.rooms, currentRoomName, currentRoomId)
+    } else null
 
     var inspectedRoomId by remember(activeSpace.id, activeFloor.floorId) { mutableStateOf<String?>(null) }
     val inspectedRoom = rooms.firstOrNull { it.id == inspectedRoomId }
@@ -388,10 +376,7 @@ fun IndoorFloorplanCanvas(
                 )
                 floors.forEach { floor ->
                     val selected = floor.floorId == activeFloor.floorId
-                    val hasCompanion = isCompanionOnThisSpace && floor.rooms.any {
-                        (currentRoomId.isNotBlank() && it.id.equals(currentRoomId, ignoreCase = true)) ||
-                            (currentRoomName.isNotBlank() && it.name.equals(currentRoomName, ignoreCase = true))
-                    }
+                    val hasCompanion = floor == confirmedFloor
                     Surface(
                         onClick = {
                             selectedFloorId = floor.floorId
@@ -732,7 +717,8 @@ fun IndoorFloorplanCanvas(
                                     append("（内有：$furnSummary）")
                                 }
                                 if (isEmpty()) {
-                                    append("轻点其他房间可查看陈设或邀请${roleName}过来陪伴")
+                                    if (!isUsingLiveSpaces) append("示例公寓 · 仅供查看陈设")
+                                    else append("轻点其他房间可查看陈设或邀请${roleName}过来陪伴")
                                 }
                             }
                             Text(
@@ -743,7 +729,7 @@ fun IndoorFloorplanCanvas(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (!alreadyHere) {
+                        if (!alreadyHere && isUsingLiveSpaces && activeSpace.placeId.isNotBlank() && target in activeFloor.rooms) {
                             Button(
                                 onClick = {
                                     onInviteToRoom(target, activeSpace.placeId)

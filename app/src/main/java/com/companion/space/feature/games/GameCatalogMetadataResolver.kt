@@ -49,7 +49,8 @@ object GameCatalogMetadataResolver {
             title = title,
             builtInFallback = builtIn?.category,
         )
-        val categoryTag = resolveCategoryTag(descriptor.category, resolvedCategory, builtIn?.categoryTag)
+        val categoryTag = builtIn?.categoryTag?.takeIf { builtIn.category == resolvedCategory }
+            ?: resolvedCategory.label
         val emoji = descriptor.icon.trim().ifBlank {
             builtIn?.emoji ?: defaultEmojiForCategory(resolvedCategory)
         }
@@ -112,19 +113,6 @@ object GameCatalogMetadataResolver {
             "party", "casual", "coop", "arcade", "rhythm", "word", "interactive", "派对", "休闲", "互动", "协作", "聚会" -> GameCategory.PARTY
             else -> null
         }
-    }
-
-    private fun resolveCategoryTag(
-        serverCategory: String,
-        resolved: GameCategory,
-        builtInTag: String?,
-    ): String {
-        val clean = serverCategory.trim()
-        if (clean.length in 1..6 && clean.any { it.code in 0x4E00..0x9FFF }) {
-            return clean
-        }
-        if (!builtInTag.isNullOrBlank()) return builtInTag
-        return resolved.label
     }
 
     private fun defaultEmojiForCategory(category: GameCategory): String = when (category) {

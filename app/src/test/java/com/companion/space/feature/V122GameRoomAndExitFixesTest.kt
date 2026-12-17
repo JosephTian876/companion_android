@@ -578,8 +578,8 @@ private class V122FakeTogetherRepo(
     override suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) = Unit
     override suspend fun saveImportedBook(book: LocalBookRecord): Long = 1L
     override suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int) = Unit
-    override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
-    override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
+    override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
+    override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
 }
 
 private class V122FakeCompanionRepo(
@@ -639,10 +639,12 @@ private class V122FakeBookDao : LocalBookDao {
     override suspend fun getById(id: Long): LocalBookEntity? = null
     override suspend fun upsert(entity: LocalBookEntity): Long = 1L
     override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
-    override suspend fun markSynced(bookId: Long, updatedAtMs: Long) = Unit
+    override suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String) = 1
 }
 
 private class V122FakeGameStatsDao : GameStatsDao {
+    override suspend fun claimRound(round: com.companion.space.core.database.GameRoundEntity) = 1L
+    override suspend fun roundOutcome(identity: String): String? = null
     override fun observeAll(): Flow<List<GameStatsEntity>> = flowOf(emptyList())
     override suspend fun getAll(): List<GameStatsEntity> = emptyList()
     override suspend fun getByType(gameType: String): GameStatsEntity? = null

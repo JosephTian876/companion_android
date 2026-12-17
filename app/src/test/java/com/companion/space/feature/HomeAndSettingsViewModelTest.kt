@@ -23,6 +23,7 @@ import com.companion.space.core.model.HealthSummarySnapshot
 import com.companion.space.core.model.LiveUpdatesController
 import com.companion.space.core.model.LocalBookRecord
 import com.companion.space.core.model.LocationSnapshot
+import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.LocationTrailPoint
 import com.companion.space.core.model.MapSceneState
 import com.companion.space.core.model.NowPlayingInfo
@@ -144,7 +145,7 @@ class HomeAndSettingsViewModelTest {
         val settingsRepo = FakePrivacySettingsRepository()
         val authRepo = FakeAuthRepository()
         val companionRepo = FakeCompanionRepository()
-        val locationRepo = FakeLocationRepository()
+        val locationRepo = FakeLocationRepository(settingsRepo)
         val healthRepo = FakeHealthTelemetryRepository()
         val diagnosticsRepo = FakeDiagnosticsRepository()
         val haptics = RecordingHapticEngine()
@@ -193,9 +194,15 @@ class HomeAndSettingsViewModelTest {
         assertTrue(updated.nowPlayingEnabled)
         assertTrue(updated.gentleRoutineEnabled)
         assertTrue(updated.locationSharingEnabled)
+        assertEquals(LocationShareMode.FOREGROUND_ONLY, updated.effectiveLocationShareMode)
         assertEquals(CoordSystemMode.GCJ02, updated.coordSystemMode)
         assertEquals(ThemeMode.ATMOSPHERE_AUTO, updated.themeMode)
         assertEquals(HapticIntensity.SUBTLE, updated.hapticIntensity)
+        assertEquals(listOf(HapticIntensity.SUBTLE), haptics.previews)
+        viewModel.setHapticIntensity(HapticIntensity.STANDARD)
+        viewModel.setHapticIntensity(HapticIntensity.OFF)
+        assertEquals(listOf(HapticIntensity.SUBTLE, HapticIntensity.STANDARD), haptics.previews)
+        assertEquals(HapticIntensity.OFF, viewModel.uiState.value.settings.hapticIntensity)
         assertTrue(locationRepo.isSharingActive.value)
 
         // Turning off Health Connect master switch cascades OFF to sub-metrics
@@ -303,17 +310,22 @@ private class FakeTogetherRepository(
         resumeToken: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> = GatewayResult.Success(true)
+    ): GatewayResult<String> = GatewayResult.Success("test-book")
 
     override suspend fun importBookToTogetherRoom(
         roomUrl: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> = GatewayResult.Success(true)
+    ): GatewayResult<String> = GatewayResult.Success("test-book")
 }
 
 private class RecordingHapticEngine : HapticFeedbackEngine {
     val performed = mutableListOf<HapticEmotion>()
+    val previews = mutableListOf<HapticIntensity>()
+    override fun preview(intensity: HapticIntensity) {
+        previews += intensity
+        super.preview(intensity)
+    }
     override fun perform(emotion: HapticEmotion) {
         performed += emotion
     }
@@ -383,7 +395,12 @@ private class FakeCompanionRepository(
     override suspend fun validateRoomUrlOnIo(url: String): Result<String> = Result.success(url)
 }
 
-private class FakeLocationRepository : LocationRepository {
+private class FakeLocationRepository(private val preferences: PrivacySettingsRepository? = null) : LocationRepository {
+    override suspend fun setLocationShareMode(mode: LocationShareMode) {
+        isSharingActive.value = mode != LocationShareMode.OFF
+        preferences?.update { it.copy(locationSharingEnabled = isSharingActive.value, locationShareMode = mode) }
+    }
+
     override val latestSnapshot = MutableStateFlow<LocationSnapshot?>(null)
     override val isSharingActive = MutableStateFlow(false)
     override val motionState = MutableStateFlow("stationary")

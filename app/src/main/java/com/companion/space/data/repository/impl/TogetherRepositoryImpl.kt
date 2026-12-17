@@ -3,7 +3,6 @@ package com.companion.space.data.repository.impl
 import android.content.Context
 import android.content.SharedPreferences
 import com.companion.space.core.database.GameStatsDao
-import com.companion.space.core.database.GameStatsEntity
 import com.companion.space.core.database.LocalBookDao
 import com.companion.space.core.database.LocalBookEntity
 import com.companion.space.core.database.WatchResumeDao
@@ -22,6 +21,7 @@ import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.network.IoHostValidator
 import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
 import com.companion.space.data.repository.TogetherRepository
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -47,6 +47,7 @@ interface IdempotentRequestStore {
 class PrefsIdempotentRequestStore(
     private val prefs: SharedPreferences,
 ) : IdempotentRequestStore {
+    @Synchronized
     override fun getOrCreate(key: String, prefix: String): String {
         val existing = prefs.getString(key, null)?.trim()
         if (!existing.isNullOrEmpty()) return existing
@@ -55,6 +56,7 @@ class PrefsIdempotentRequestStore(
         return created
     }
 
+    @Synchronized
     override fun clear(key: String) {
         prefs.edit().remove(key).apply()
     }
@@ -129,37 +131,31 @@ class TogetherRepositoryImpl(
         watchResumeDao.observeLatest().map { it?.toDomain() }
 
     override val localBooks: Flow<List<LocalBookRecord>> =
-        localBookDao.observeAll().map { list -> list.map { it.toDomain() } }
+        kotlinx.coroutines.flow.combine(localBookDao.observeAll(), authRepository.authState) { list, auth ->
+            list.map { entity ->
+                val confirmed = auth.hasSession && entity.serverBookId.isNotBlank() && auth.pairingId == entity.syncPairing
+                entity.toDomain().copy(syncedToServer = confirmed)
+            }
+        }
 
     override val gameStats: Flow<List<GameStatsRecord>> =
         gameStatsDao.observeAll().map { list -> list.map { it.toDomain() } }
 
     override suspend fun createTogetherRoom(mode: String): GatewayResult<RoomCreateResult> {
-        var baseUrl = authRepository.getGatewayBaseUrl()
-        if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-
-        val reqKey = "together_${mode.trim().lowercase()}"
+        val pairing = authRepository.authState.value.pairingId
+        val reqKey = "$pairing/together/${mode.trim().lowercase()}"
         val requestId = requestStore.getOrCreate(reqKey, "req")
-        val request = RoomCreateRequest(
-            mode = mode,
-            requestId = requestId,
-            client = "android_native",
-        )
-        var result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+        val request = RoomCreateRequest(mode = mode, requestId = requestId, client = "android_native")
+        val result = authRepository.executeWithAutoAuthRetry(allowEndpointFailover = true) { activeBase, token ->
             apiClient.createRoom(activeBase, token, request)
         }
-        baseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
-        if (result is GatewayResult.Error && result.httpCode == 0) {
-            val switched = authRepository.probeAndSwitchHealthyEndpoint()
-            if (!switched.isNullOrBlank() && switched != baseUrl) {
-                baseUrl = switched
-                result = withAutoAuthRetry(baseUrl) { activeBase, token ->
-                    apiClient.createRoom(activeBase, token, request)
-                }
-            }
+        val checked = validateRoomResultUrl(authRepository.getGatewayBaseUrl(), result)
+        if (pairing != authRepository.authState.value.pairingId) return GatewayResult.Error("配对已变更")
+        if (checked is GatewayResult.Success && checked.data.mode.isNotBlank() && checked.data.mode != mode) {
+            return GatewayResult.Error("小屋返回了其他类型的房间", uncertain = true)
         }
-        handleRequestIdLifecycle(reqKey, result)
-        return validateRoomResultUrl(baseUrl, result)
+        handleRequestIdLifecycle(reqKey, checked)
+        return checked
     }
 
     override suspend fun createGameRoom(gameType: String): GatewayResult<RoomCreateResult> {
@@ -283,7 +279,7 @@ class TogetherRepositoryImpl(
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
         val cleanId = invitationId.trim()
         if (cleanId.isBlank()) return GatewayResult.Error("房间邀请编号无效")
-        val reqKey = "join_$cleanId"
+        val reqKey = authRepository.authState.value.pairingId + "/join/" + cleanId
         val requestId = requestStore.getOrCreate(reqKey, "join")
         val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.joinRoom(
@@ -293,25 +289,20 @@ class TogetherRepositoryImpl(
             )
         }
         val effectiveBase = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
-        handleRequestIdLifecycle(reqKey, res)
-        return validateRoomResultUrl(effectiveBase, res)
+        val validated = validateRoomResultUrl(effectiveBase, res)
+        handleRequestIdLifecycle(reqKey, validated)
+        return validated
     }
 
     override suspend fun saveWatchProgress(record: WatchResumeRecord) {
         watchResumeDao.upsert(WatchResumeEntity.fromDomain(record))
     }
 
+    override suspend fun recordRound(identity: String, gameType: String, title: String, outcome: String): String =
+        gameStatsDao.recordRound(identity, gameType, title, outcome)
+
     override suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) {
-        val existing = gameStatsDao.getByType(gameType)
-        val updated = GameStatsEntity(
-            gameType = gameType,
-            gameTitle = gameTitle.ifBlank { existing?.gameTitle ?: gameType },
-            userWins = (existing?.userWins ?: 0) + if (outcome == "win") 1 else 0,
-            companionWins = (existing?.companionWins ?: 0) + if (outcome == "loss") 1 else 0,
-            draws = (existing?.draws ?: 0) + if (outcome == "draw") 1 else 0,
-            lastPlayedAtMs = System.currentTimeMillis(),
-        )
-        gameStatsDao.upsert(updated)
+        recordRound(UUID.randomUUID().toString(), gameType, gameTitle, outcome)
     }
 
     override suspend fun saveImportedBook(book: LocalBookRecord): Long =
@@ -331,10 +322,12 @@ class TogetherRepositoryImpl(
         resumeToken: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> {
+    ): GatewayResult<String> {
+        val owner = authRepository.authState.value
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
         return withAutoAuthRetry(baseUrl) { activeBase, token ->
+            if (authRepository.authState.value.pairingId != owner.pairingId) return@withAutoAuthRetry GatewayResult.Error("已更换小屋")
             apiClient.importNovelToTogether(
                 baseUrl = activeBase,
                 sessionToken = token,
@@ -350,17 +343,20 @@ class TogetherRepositoryImpl(
         roomUrl: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> {
-        val sessionToken = authRepository.getActiveSessionToken()
+    ): GatewayResult<String> {
+        val owner = authRepository.authState.value.pairingId
         val handshake = togetherSocketClient.openAndAwaitReady(
             roomUrl = roomUrl,
-            sessionToken = sessionToken,
+            expectedMode = "novel",
             timeoutMs = 10_000L,
         )
         val ready = handshake.getOrElse { err ->
             return GatewayResult.Error(err.message ?: "共读房间握手失败，无法获取上传凭证")
         }
         return try {
+            if (owner != authRepository.authState.value.pairingId || ready.memberRole != "owner" || !togetherSocketClient.onPairedGateway) {
+                return GatewayResult.Error("请在自己的共读房间里选择上传")
+            }
             uploadBookToTogether(
                 roomId = ready.roomId,
                 resumeToken = ready.resumeToken,
@@ -370,6 +366,11 @@ class TogetherRepositoryImpl(
         } finally {
             togetherSocketClient.disconnect()
         }
+    }
+
+    override suspend fun markBookSynced(book: LocalBookRecord, pairing: String, remoteId: String): Boolean {
+        if (pairing.isBlank() || remoteId.isBlank() || authRepository.authState.value.pairingId != pairing) return false
+        return localBookDao.markSynced(book.id, book.localPath, pairing, remoteId) == 1
     }
 
     private fun handleRequestIdLifecycle(
@@ -397,32 +398,20 @@ class TogetherRepositoryImpl(
     ): GatewayResult<RoomCreateResult> {
         if (result !is GatewayResult.Success) return result
         val rawUrl = result.data.resolvedUrl.trim()
-        if (rawUrl.isBlank()) return result
+        if (rawUrl.isBlank()) return GatewayResult.Error("小屋未确认房间地址，请稍后重试", uncertain = true)
 
         val rewritten = rewriteLoopbackRoomUrl(baseUrl, rawUrl)
         val validated = hostValidator.validateUrl(rewritten)
         return validated.fold(
             onSuccess = { safeUrl -> GatewayResult.Success(result.data.copy(url = safeUrl)) },
-            onFailure = { err -> GatewayResult.Error(err.message ?: "房间地址未通过安全校验") },
+            onFailure = { GatewayResult.Error("房间地址未通过安全校验", uncertain = true) },
         )
     }
 
     private suspend fun <T> withAutoAuthRetry(
         initialBaseUrl: String,
         call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val token = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
-        val first = call(initialBaseUrl, token)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = token)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
-                return call(latestBase, refreshed.data.sessionToken)
-            }
-        }
-        return first
-    }
+    ): GatewayResult<T> = authRepository.executeWithAutoAuthRetry(initialBaseUrl, call = call)
 
     companion object {
         private const val PREFS_ROOM_REQUESTS = "companion_requests"

@@ -165,10 +165,34 @@ class ReadTogetherViewModel @Inject constructor(
 
     private val internal = MutableStateFlow(ReadInternalState())
     private val navSeq = AtomicInteger(0)
+    private var pendingChapter: ChapterRequest? = null
+    private var chapterTimeout: Job? = null
+    private var openingJob: Job? = null
+    private var questionTimeout: Job? = null
+    private var pendingQuestion: String? = null
+    private data class ChapterRequest(val bookId: String, val chapter: Int, val sequence: Int)
+
+    private fun changeSelection() {
+        pendingChapter = null
+        openingJob?.cancel()
+        chapterTimeout?.cancel()
+        progressDebounceJob?.cancel()
+        questionTimeout?.cancel()
+        pendingQuestion = null
+        streamingBuffer.clear()
+        internal.update {
+            it.copy(
+                quotedParagraph = null, quotedParagraphIndex = null, streamingReply = "",
+                isSendingChat = false, isImporting = false, jumpToParagraphTarget = null,
+            )
+        }
+    }
+
     private val progressSeq = AtomicInteger(0)
     private val msgIdSeq = AtomicLong(1L)
     private val streamingBuffer = StringBuilder()
 
+    private var connectionJob: Job? = null
     private var wsSessionActive = false
     private var wsInitialized = false
     private var activeRoomUrl: String? = null
@@ -200,7 +224,9 @@ class ReadTogetherViewModel @Inject constructor(
             reconnectingInSeconds = local.reconnectingInSeconds,
             activeServerBook = local.activeServerBook,
             activeServerChapter = local.activeServerChapter,
-            activeLocalBook = local.activeLocalBook,
+            activeLocalBook = local.activeLocalBook?.let { selected ->
+                localBooks.firstOrNull { it.id == selected.id && it.localPath == selected.localPath } ?: selected
+            },
             activeLocalContent = local.activeLocalContent,
             chapterIndex = local.chapterIndex,
             paragraphIndex = local.paragraphIndex,
@@ -227,6 +253,30 @@ class ReadTogetherViewModel @Inject constructor(
         initialValue = ReadTogetherUiState(),
     )
 
+    init {
+        viewModelScope.launch {
+            var owner = authRepository.authState.value.pairingId
+            authRepository.authState.collect { auth ->
+                if (auth.pairingId == owner) return@collect
+                owner = auth.pairingId
+                connectionJob?.cancel()
+                wsReconnectJob?.cancel()
+                wsSessionActive = false
+                activeRoomUrl = null
+                wsInitialized = false
+                togetherSocketClient.disconnect()
+                changeSelection()
+                internal.update {
+                    it.copy(
+                        serverBooks = emptyList(), activeServerBook = null, activeServerChapter = null,
+                        isWsConnected = false, isConnectingRoom = false, shelfTab = BookshelfTab.LOCAL,
+                        chatMessages = emptyList(), statusMessage = "配对已变更，请重新连接共读房间",
+                    )
+                }
+            }
+        }
+    }
+
     fun startNovelSessionIfNeeded(initialRoomUrl: String? = null) {
         val cleanUrl = initialRoomUrl?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanUrl != null && cleanUrl != activeRoomUrl) {
@@ -250,7 +300,8 @@ class ReadTogetherViewModel @Inject constructor(
     }
 
     private fun connectNovelRoom(explicitRoomUrl: String? = null) {
-        viewModelScope.launch {
+        connectionJob?.cancel()
+        connectionJob = viewModelScope.launch {
             val cleanExplicitUrl = explicitRoomUrl?.trim()?.takeIf { it.isNotEmpty() }
             val baseUrl = authRepository.getGatewayBaseUrl()
             if (cleanExplicitUrl == null && baseUrl.isBlank()) {
@@ -283,14 +334,13 @@ class ReadTogetherViewModel @Inject constructor(
                     is GatewayResult.Success -> roomRes.data.resolvedUrl.ifBlank { roomRes.data.url }
                 }
             }
-            val token = authRepository.getActiveSessionToken()
             activeRoomUrl = resolvedRoomUrl
             wsSessionActive = true
             reconnectAttempt = 0
             attachSocketCollectors()
             val connRes = togetherSocketClient.connect(
                 roomUrl = resolvedRoomUrl,
-                sessionToken = token,
+                expectedMode = "novel",
                 nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_CALL,
             )
             if (connRes.isFailure) {
@@ -318,7 +368,6 @@ class ReadTogetherViewModel @Inject constructor(
                 }
                 if (connected) {
                     reconnectAttempt = 0
-                    wsReconnectJob?.cancel()
                     wsReconnectJob = null
                 }
             }
@@ -327,6 +376,11 @@ class ReadTogetherViewModel @Inject constructor(
         wsDisconnectJob?.cancel()
         wsDisconnectJob = viewModelScope.launch {
             togetherSocketClient.disconnectEvents.collect {
+                pendingQuestion = null
+                pendingChapter = null
+                questionTimeout?.cancel()
+                chapterTimeout?.cancel()
+                internal.update { it.copy(isSendingChat = false, streamingReply = "") }
                 if (wsSessionActive) {
                     scheduleReconnectCountdown()
                 }
@@ -356,7 +410,6 @@ class ReadTogetherViewModel @Inject constructor(
             is TogetherSocketFrame.Ready -> {
                 internal.update { it.copy(isConnectingRoom = false, reconnectingInSeconds = null) }
                 // Protocol handshake: set_mode("novel") -> novel_library_request
-                togetherSocketClient.sendSetMode("novel")
                 togetherSocketClient.sendNovelLibraryRequest()
             }
 
@@ -374,6 +427,17 @@ class ReadTogetherViewModel @Inject constructor(
 
                     "novel_chapter" -> {
                         val chapter = NovelProtocolParser.parseChapter(frame.payload) ?: return
+                        val request = pendingChapter ?: return
+                        if (chapter.book.id != request.bookId || chapter.chapterIndex != request.chapter ||
+                            (chapter.navigationSequence != null && chapter.navigationSequence != request.sequence)
+                        ) return
+                        chapterTimeout?.cancel()
+                        pendingChapter = null
+                        if (chapter.paragraphs.isEmpty()) {
+                            internal.update { it.copy(statusMessage = "这一章没有可阅读的正文") }
+                            return
+                        }
+                        val restored = chapter.paragraphIndex.coerceIn(chapter.paragraphs.indices)
                         internal.update {
                             it.copy(
                                 activeServerBook = chapter.book,
@@ -381,8 +445,10 @@ class ReadTogetherViewModel @Inject constructor(
                                 activeLocalBook = null,
                                 activeLocalContent = null,
                                 chapterIndex = chapter.chapterIndex,
-                                paragraphIndex = chapter.paragraphIndex,
-                                jumpToParagraphTarget = chapter.paragraphIndex.takeIf { p -> p > 0 },
+                                paragraphIndex = restored,
+                                jumpToParagraphTarget = restored,
+                                quotedParagraph = null,
+                                quotedParagraphIndex = null,
                                 statusMessage = null,
                             )
                         }
@@ -390,23 +456,29 @@ class ReadTogetherViewModel @Inject constructor(
 
                     "novel_state" -> {
                         val progress = NovelProtocolParser.parseState(frame.payload) ?: return
-                        internal.update {
-                            it.copy(
-                                chapterIndex = progress.chapterIndex,
-                                paragraphIndex = progress.paragraphIndex,
-                            )
-                        }
+                        val current = internal.value.activeServerChapter ?: return
+                        if (pendingChapter != null || progress.bookId != current.book.id ||
+                            progress.chapterIndex != current.chapterIndex ||
+                            progress.progressSequence != progressSeq.get() ||
+                            progress.paragraphIndex !in current.paragraphs.indices
+                        ) return
+                        internal.update { it.copy(paragraphIndex = progress.paragraphIndex) }
                     }
                 }
             }
 
             is TogetherSocketFrame.Transcript -> {
-                if (!frame.fromCompanion) return
+                val current = pendingQuestion ?: return
+                if (!frame.fromCompanion || frame.replayed ||
+                    (frame.utteranceId.isNotBlank() && frame.utteranceId != current)
+                ) return
                 if (frame.isDelta) {
                     streamingBuffer.append(frame.text)
                     val partial = TogetherTextSanitizer.cleanStreamBuffer(streamingBuffer.toString())
                     internal.update { it.copy(streamingReply = partial, isSendingChat = true) }
                 } else {
+                    pendingQuestion = null
+                    questionTimeout?.cancel()
                     streamingBuffer.clear()
                     val clean = TogetherTextSanitizer.cleanForDisplay(frame.text)
                     if (clean.isNotBlank()) {
@@ -424,6 +496,10 @@ class ReadTogetherViewModel @Inject constructor(
             }
 
             is TogetherSocketFrame.ErrorNotice -> {
+                pendingQuestion = null
+                questionTimeout?.cancel()
+                chapterTimeout?.cancel()
+                pendingChapter = null
                 internal.update {
                     it.copy(
                         isConnectingRoom = false,
@@ -453,8 +529,7 @@ class ReadTogetherViewModel @Inject constructor(
             }
             if (!wsSessionActive || togetherSocketClient.isConnected.value) return@launch
             internal.update { it.copy(reconnectingInSeconds = 0) }
-            val freshToken = authRepository.getActiveSessionToken()
-            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
+            val res = togetherSocketClient.reconnect()
             if (res.isFailure && wsSessionActive) {
                 wsReconnectJob = null
                 scheduleReconnectCountdown()
@@ -468,8 +543,7 @@ class ReadTogetherViewModel @Inject constructor(
         wsReconnectJob = null
         viewModelScope.launch {
             internal.update { it.copy(reconnectingInSeconds = null) }
-            val freshToken = authRepository.getActiveSessionToken()
-            val res = togetherSocketClient.reconnect(sessionTokenOverride = freshToken)
+            val res = togetherSocketClient.reconnect()
             if (res.isFailure) {
                 connectNovelRoom(explicitRoomUrl = activeRoomUrl)
             }
@@ -486,20 +560,28 @@ class ReadTogetherViewModel @Inject constructor(
     }
 
     fun openServerBook(book: ServerNovelBook, chapterIndex: Int = 0) {
-        hapticEngine.perform(HapticEmotion.TAB_TICK)
-        internal.update {
-            it.copy(
-                activeServerBook = book,
-                statusMessage = "正在打开《${book.title}》…",
-            )
+        requestChapter(book, chapterIndex, opening = true)
+    }
+
+    private fun requestChapter(book: ServerNovelBook, chapterIndex: Int, opening: Boolean) {
+        if (pendingChapter != null) return
+        if (!internal.value.isWsConnected) {
+            internal.update { it.copy(statusMessage = "请先连接共读房间") }
+            return
         }
-        viewModelScope.launch {
-            val seq = navSeq.incrementAndGet()
-            togetherSocketClient.sendNovelOpen(
-                bookId = book.id,
-                chapterIndex = chapterIndex.coerceAtLeast(0),
-                navigationSequence = seq,
-            )
+        changeSelection()
+        val target = ChapterRequest(book.id, chapterIndex.coerceAtLeast(0), navSeq.incrementAndGet())
+        pendingChapter = target
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        internal.update { it.copy(statusMessage = "正在打开《${book.title}》…") }
+        chapterTimeout = viewModelScope.launch {
+            if (opening) togetherSocketClient.sendNovelOpen(target.bookId, target.chapter, target.sequence)
+            else togetherSocketClient.sendNovelChapterRequest(target.bookId, target.chapter, target.sequence)
+            delay(10_000L)
+            if (pendingChapter == target) {
+                pendingChapter = null
+                internal.update { it.copy(statusMessage = "章节尚未返回，稍后可重试") }
+            }
         }
     }
 
@@ -515,83 +597,84 @@ class ReadTogetherViewModel @Inject constructor(
 
     fun importLocalBook(uri: Uri) {
         if (internal.value.isImporting) return
-        viewModelScope.launch {
-            internal.update { it.copy(isImporting = true, statusMessage = "正在解析本地电子书…") }
-            val importedResult = withContext(Dispatchers.IO) {
-                bookFileImporter.importFromUri(uri)
-            }
-            importedResult.fold(
-                onSuccess = { content ->
-                    val savedPath = withContext(Dispatchers.IO) {
-                        val dir = File(appContext.filesDir, "books").apply { mkdirs() }
-                        val safeName = content.fileName.replace(Regex("[^A-Za-z0-9._\\-\\u4e00-\\u9fa5]"), "_")
-                            .ifBlank { "book-${System.currentTimeMillis()}.txt" }
-                        val target = File(dir, safeName)
-                        if (!target.exists() && content.rawBytes.isNotEmpty()) {
-                            target.writeBytes(content.rawBytes)
-                        }
-                        target.absolutePath
+        changeSelection()
+        internal.update { it.copy(isImporting = true, statusMessage = "正在解析本地电子书…") }
+        openingJob = viewModelScope.launch {
+            try {
+                val content = withContext(Dispatchers.IO) { bookFileImporter.importFromUri(uri).getOrThrow() }
+                val record = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    val dir = File(appContext.filesDir, "books").apply { mkdirs() }
+                    val extension = if (content.mimeType == "application/epub+zip") ".epub" else ".txt"
+                    val target = File.createTempFile("book-", extension, dir)
+                    var committed = false
+                    try {
+                        target.writeBytes(content.rawBytes)
+                        val book = LocalBookRecord(
+                            title = content.title.ifBlank { content.fileName },
+                            fileName = content.fileName,
+                            mimeType = content.mimeType,
+                            chapterTitle = content.chapters.first().title,
+                            totalParagraphs = content.chapters.sumOf { it.paragraphs.size },
+                            localPath = target.absolutePath,
+                        )
+                        val id = togetherRepository.saveImportedBook(book)
+                        check(id > 0L)
+                        committed = true
+                        book.copy(id = id)
+                    } finally {
+                        if (!committed) target.delete()
                     }
-                    val totalParagraphs = content.chapters.sumOf { it.paragraphs.size }
-                    val record = LocalBookRecord(
-                        title = content.title.ifBlank { content.fileName },
-                        fileName = content.fileName,
-                        mimeType = content.mimeType,
-                        chapterTitle = content.chapters.firstOrNull()?.title.orEmpty(),
-                        paragraphIndex = 0,
-                        totalParagraphs = totalParagraphs,
-                        localPath = savedPath,
-                        syncedToServer = false,
-                        updatedAtMs = System.currentTimeMillis(),
+                }
+                hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+                internal.update {
+                    it.copy(
+                        shelfTab = BookshelfTab.LOCAL, activeServerBook = null, activeServerChapter = null,
+                        activeLocalBook = record, activeLocalContent = content.copy(rawBytes = ByteArray(0)),
+                        chapterIndex = 0, paragraphIndex = 0, jumpToParagraphTarget = 0,
+                        statusMessage = "已导入《${record.title}》",
                     )
-                    val insertedId = togetherRepository.saveImportedBook(record)
-                    hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                    internal.update {
-                        it.copy(
-                            isImporting = false,
-                            shelfTab = BookshelfTab.LOCAL,
-                            activeServerBook = null,
-                            activeServerChapter = null,
-                            activeLocalBook = record.copy(id = insertedId),
-                            activeLocalContent = content,
-                            chapterIndex = 0,
-                            paragraphIndex = 0,
-                            statusMessage = "已导入《${record.title}》",
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                    internal.update {
-                        it.copy(
-                            isImporting = false,
-                            statusMessage = err.message ?: "无法读取该电子书文件，请确认是 .txt 或 .epub 格式",
-                        )
-                    }
-                },
-            )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
+                val reason = (failure as? IllegalArgumentException)?.message ?: "无法保存电子书，请检查文件格式或剩余空间"
+                internal.update { it.copy(statusMessage = reason) }
+            } finally {
+                internal.update { it.copy(isImporting = false) }
+            }
         }
     }
 
     fun openLocalBook(book: LocalBookRecord) {
-        viewModelScope.launch {
+        changeSelection()
+        openingJob = viewModelScope.launch {
             internal.update { it.copy(isImporting = true, statusMessage = null) }
             val loadRes = withContext(Dispatchers.IO) {
                 bookFileImporter.loadSavedBook(book.localPath)
             }
             loadRes.fold(
                 onSuccess = { content ->
-                    val restoredChapter = content.chapters.indexOfFirst { it.title == book.chapterTitle }
-                        .takeIf { it >= 0 } ?: 0
+                    var startIndex = 0
+                    val restoredChapter = content.chapters.indexOfFirst { chapter ->
+                        val range = startIndex until startIndex + chapter.paragraphs.size
+                        startIndex += chapter.paragraphs.size
+                        book.paragraphIndex in range && chapter.title == book.chapterTitle
+                    }.takeIf { it >= 0 }
+                        ?: content.chapters.indexOfFirst { it.title == book.chapterTitle }.coerceAtLeast(0)
+                    val start = content.chapters.take(restoredChapter).sumOf { it.paragraphs.size }
+                    val last = content.chapters[restoredChapter].paragraphs.lastIndex.coerceAtLeast(0)
+                    val restoredParagraph = (book.paragraphIndex - start).coerceIn(0, last)
                     internal.update {
                         it.copy(
                             isImporting = false,
                             activeServerBook = null,
                             activeServerChapter = null,
                             activeLocalBook = book,
-                            activeLocalContent = content,
+                            activeLocalContent = content.copy(rawBytes = ByteArray(0)),
                             chapterIndex = restoredChapter,
-                            paragraphIndex = 0,
+                            paragraphIndex = restoredParagraph,
+                            jumpToParagraphTarget = restoredParagraph,
                             quotedParagraph = null,
                             quotedParagraphIndex = null,
                         )
@@ -610,6 +693,7 @@ class ReadTogetherViewModel @Inject constructor(
     }
 
     fun closeReaderToShelf() {
+        changeSelection()
         internal.update {
             it.copy(
                 activeServerBook = null,
@@ -629,20 +713,12 @@ class ReadTogetherViewModel @Inject constructor(
         if (serverBook != null) {
             val total = state.activeServerChapter?.chapters?.size ?: serverBook.chapterCount
             val safeIdx = if (total > 0) index.coerceIn(0, total - 1) else index.coerceAtLeast(0)
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-            internal.update { it.copy(chapterIndex = safeIdx, paragraphIndex = 0) }
-            viewModelScope.launch {
-                val seq = navSeq.incrementAndGet()
-                togetherSocketClient.sendNovelChapterRequest(
-                    bookId = serverBook.id,
-                    chapterIndex = safeIdx,
-                    navigationSequence = seq,
-                )
-            }
+            requestChapter(serverBook, safeIdx, opening = false)
             return
         }
 
         val content = state.activeLocalContent ?: return
+        changeSelection()
         val safeIdx = index.coerceIn(0, (content.chapters.size - 1).coerceAtLeast(0))
         val chapterTitle = content.chapters.getOrNull(safeIdx)?.title.orEmpty()
         hapticEngine.perform(HapticEmotion.TAB_TICK)
@@ -663,13 +739,25 @@ class ReadTogetherViewModel @Inject constructor(
         if (safePara == internal.value.paragraphIndex) return
         internal.update { it.copy(paragraphIndex = safePara) }
 
-        val serverBook = internal.value.activeServerBook
-        if (serverBook != null && internal.value.isWsConnected) {
+        val state = internal.value
+        val local = state.activeLocalBook
+        val chapter = state.chapterIndex
+        if (local != null) {
+            val chapters = state.activeLocalContent?.chapters ?: return
+            val absolute = chapters.take(chapter).sumOf { it.paragraphs.size } + safePara
+            viewModelScope.launch {
+                togetherRepository.updateBookProgress(local.id, chapters[chapter].title, absolute)
+            }
+            return
+        }
+        val serverBook = state.activeServerBook
+        if (serverBook != null && state.isWsConnected) {
             progressDebounceJob?.cancel()
             progressDebounceJob = viewModelScope.launch {
                 delay(PROGRESS_SYNC_DEBOUNCE_MS)
                 val cur = internal.value
                 val book = cur.activeServerBook ?: return@launch
+                if (book.id != serverBook.id || cur.chapterIndex != chapter || pendingChapter != null) return@launch
                 val seq = progressSeq.incrementAndGet()
                 togetherSocketClient.sendNovelProgress(
                     bookId = book.id,
@@ -689,7 +777,6 @@ class ReadTogetherViewModel @Inject constructor(
                 quotedParagraphIndex = index,
             )
         }
-        onVisibleParagraphChanged(index)
     }
 
     fun clearQuote() {
@@ -704,108 +791,117 @@ class ReadTogetherViewModel @Inject constructor(
         internal.update { it.copy(jumpToParagraphTarget = null) }
     }
 
-    fun sendReaderChat(message: String) {
-        val clean = message.trim()
-        val quoted = internal.value.quotedParagraph
-        val quotedIdx = internal.value.quotedParagraphIndex
-        if (clean.isEmpty() && quoted.isNullOrBlank()) return
-
-        val effectiveText = clean.ifBlank { "这段写得很有意思，展开说说？" }
-        appendChatMessage(
-            ReaderChatMessage(
-                id = msgIdSeq.getAndIncrement(),
-                fromCompanion = false,
-                text = effectiveText,
-                quotedParagraph = quoted,
-                quotedParagraphIndex = quotedIdx,
-            ),
-        )
-        internal.update {
-            it.copy(
-                quotedParagraph = null,
-                quotedParagraphIndex = null,
-                isSendingChat = true,
-                streamingReply = "",
-            )
+    fun sendReaderChat(message: String, onSent: () -> Unit = {}) {
+        val state = internal.value
+        if (state.isSendingChat || pendingChapter != null) return
+        if (!state.isWsConnected || !togetherSocketClient.isConnected.value) {
+            internal.update { it.copy(statusMessage = "当前未连接共读房间，草稿已保留") }
+            return
         }
-
-        viewModelScope.launch {
-            if (!internal.value.isWsConnected) {
-                internal.update {
-                    it.copy(
-                        isSendingChat = false,
-                        statusMessage = "当前未连接到共读房间，请先点击重连后再聊",
-                    )
-                }
+        val quoted = state.quotedParagraph
+        val quotedIdx = state.quotedParagraphIndex
+        val clean = message.trim()
+        if (clean.isEmpty() && quoted.isNullOrBlank()) return
+        val effectiveText = clean.ifBlank { "展开说说这一段吧" }
+        val id = java.util.UUID.randomUUID().toString()
+        pendingQuestion = id
+        streamingBuffer.clear()
+        internal.update { it.copy(isSendingChat = true, streamingReply = "") }
+        questionTimeout = viewModelScope.launch {
+            // An earlier quote is context for the question, never a reading-progress change.
+            val book = state.activeServerBook
+            if (book != null && togetherSocketClient.isOwner && progressDebounceJob?.isActive == true) {
+                progressDebounceJob?.cancel()
+                togetherSocketClient.sendNovelProgress(
+                    bookId = book.id,
+                    chapterIndex = state.chapterIndex,
+                    paragraphIndex = state.paragraphIndex,
+                    progressSequence = progressSeq.incrementAndGet(),
+                )
+            }
+            if (pendingQuestion != id) return@launch
+            if (internal.value.activeServerBook?.id != book?.id || internal.value.chapterIndex != state.chapterIndex) {
+                pendingQuestion = null
+                internal.update { it.copy(isSendingChat = false, statusMessage = "阅读位置已变化，请确认后再提问") }
                 return@launch
             }
-            streamingBuffer.clear()
-            togetherSocketClient.sendTextPrompt(
-                text = effectiveText,
-                selectedText = quoted,
-                source = "reader_input",
+            val sent = togetherSocketClient.sendTextPrompt(
+                text = effectiveText, selectedText = quoted, source = "reader_input", utteranceId = id,
+                readerPosition = state.activeServerBook?.let {
+                    com.companion.space.core.network.ReaderPosition(it.id, state.chapterIndex, quotedIdx ?: state.paragraphIndex)
+                },
             )
+            if (pendingQuestion != id) return@launch
+            if (!sent) {
+                pendingQuestion = null
+                internal.update { it.copy(isSendingChat = false, statusMessage = "提问未发出，请检查连接后重试") }
+                return@launch
+            }
+            appendChatMessage(ReaderChatMessage(
+                id = msgIdSeq.getAndIncrement(), fromCompanion = false, text = effectiveText,
+                quotedParagraph = quoted, quotedParagraphIndex = quotedIdx,
+            ))
+            if (internal.value.quotedParagraph == quoted && internal.value.quotedParagraphIndex == quotedIdx) clearQuote()
+            onSent()
             hapticEngine.perform(HapticEmotion.TAB_TICK)
+            delay(90_000L)
+            if (pendingQuestion == id) {
+                pendingQuestion = null
+                internal.update { it.copy(isSendingChat = false, statusMessage = "回复尚未确认，请先核对对话") }
+            }
         }
     }
 
     fun syncActiveLocalBookToCloud() {
-        val content = internal.value.activeLocalContent ?: return
         val record = internal.value.activeLocalBook ?: return
+        val owner = authRepository.authState.value
         if (internal.value.isSyncingBook) return
-
+        if (!owner.hasSession || owner.pairingId.isBlank()) {
+            internal.update { it.copy(statusMessage = "请先配对小屋，本机书籍不会自动上传") }
+            return
+        }
+        internal.update { it.copy(isSyncingBook = true, statusMessage = "正在同步到小屋书架…") }
         viewModelScope.launch {
-            internal.update { it.copy(isSyncingBook = true, statusMessage = "正在同步到云端共读书库…") }
-            val existingRoomId = togetherSocketClient.roomId.value.orEmpty()
-            val existingResume = togetherSocketClient.resumeToken.value.orEmpty()
-
-            val uploadRes = if (internal.value.isWsConnected && existingRoomId.isNotBlank() && existingResume.isNotBlank()) {
-                togetherRepository.uploadBookToTogether(
-                    roomId = existingRoomId,
-                    resumeToken = existingResume,
-                    fileName = content.fileName.ifBlank { "${record.title}.txt" },
-                    bytes = content.rawBytes,
-                )
-            } else {
-                when (val roomRes = togetherRepository.createTogetherRoom("novel")) {
-                    is GatewayResult.Error -> GatewayResult.Error(roomRes.message)
-                    is GatewayResult.Success -> togetherRepository.importBookToTogetherRoom(
-                        roomUrl = roomRes.data.url,
-                        fileName = content.fileName.ifBlank { "${record.title}.txt" },
-                        bytes = content.rawBytes,
-                    )
-                }
-            }
-
-            when (uploadRes) {
-                is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                    val updated = record.copy(syncedToServer = true)
-                    togetherRepository.saveImportedBook(updated)
-                    if (internal.value.isWsConnected) {
-                        togetherSocketClient.sendNovelLibraryRequest()
-                    }
-                    internal.update {
-                        it.copy(
-                            isSyncingBook = false,
-                            activeLocalBook = updated,
-                            statusMessage = "已同步至云端书架，${uiState.value.roleName}现在也能和你一起无剧透伴读了",
-                        )
+            try {
+                val bytes = bookFileImporter.readOriginal(record.localPath).getOrThrow()
+                if (owner.pairingId != authRepository.authState.value.pairingId) return@launch
+                val roomId = togetherSocketClient.roomId.value
+                val resume = togetherSocketClient.resumeToken.value
+                val result = if (togetherSocketClient.onPairedGateway && togetherSocketClient.isOwner &&
+                    !roomId.isNullOrBlank() && !resume.isNullOrBlank()
+                ) {
+                    togetherRepository.uploadBookToTogether(roomId, resume, record.fileName, bytes)
+                } else {
+                    when (val room = togetherRepository.createTogetherRoom("novel")) {
+                        is GatewayResult.Error -> room
+                        is GatewayResult.Success -> {
+                            if (owner.pairingId != authRepository.authState.value.pairingId) return@launch
+                            togetherRepository.importBookToTogetherRoom(room.data.resolvedUrl, record.fileName, bytes)
+                        }
                     }
                 }
-                is GatewayResult.Error -> {
-                    internal.update {
-                        it.copy(
-                            isSyncingBook = false,
-                            statusMessage = uploadRes.message.ifBlank { "上传书库失败，请稍后重试" },
-                        )
+                if (owner.pairingId != authRepository.authState.value.pairingId) return@launch
+                val note = when (result) {
+                    is GatewayResult.Success -> {
+                        if (togetherRepository.markBookSynced(record, owner.pairingId, result.data)) {
+                            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+                            if (togetherSocketClient.onPairedGateway) togetherSocketClient.sendNovelLibraryRequest()
+                            "《${record.title}》已加入小屋书架"
+                        } else "小屋已收到书籍，本机关联待确认"
                     }
+                    is GatewayResult.Error -> result.message.ifBlank { "上传未确认，请先核对小屋书架" }
                 }
+                internal.update { it.copy(statusMessage = note) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                internal.update { it.copy(statusMessage = "书籍未能同步，请检查书源和小屋书架") }
+            } finally {
+                internal.update { it.copy(isSyncingBook = false) }
             }
         }
     }
 
-    // Persisted Reader Typography & P1 Polish Setters
     fun adjustFontSize(deltaSp: Float) {
         viewModelScope.launch {
             privacySettingsRepository.update {
@@ -858,14 +954,7 @@ class ReadTogetherViewModel @Inject constructor(
     }
 
     private fun appendChatMessage(msg: ReaderChatMessage) {
-        internal.update { cur ->
-            val last = cur.chatMessages.lastOrNull()
-            if (last != null && last.fromCompanion == msg.fromCompanion && last.text == msg.text) {
-                cur
-            } else {
-                cur.copy(chatMessages = (cur.chatMessages + msg).takeLast(80))
-            }
-        }
+        internal.update { it.copy(chatMessages = (it.chatMessages + msg).takeLast(80)) }
     }
 
     override fun onCleared() {

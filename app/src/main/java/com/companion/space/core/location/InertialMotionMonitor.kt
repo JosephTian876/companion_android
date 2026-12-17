@@ -15,6 +15,17 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.sqrt
 
+/** Convert measurement time rather than delivery time, including batched sensor events. */
+internal fun sensorSampleTimeMs(
+    eventNanos: Long,
+    elapsedNanos: Long = android.os.SystemClock.elapsedRealtimeNanos(),
+    wallMs: Long = System.currentTimeMillis(),
+): Long? {
+    val age = elapsedNanos - eventNanos
+    if (eventNanos <= 0L || age !in 0L..15_000_000_000L) return null
+    return wallMs - age / 1_000_000L
+}
+
 /**
  * Snapshot of recent inertial sensor evidence used for Zero-Velocity Update (ZVU) stationary
  * locking and anti-false-cycling motion gating.
@@ -206,7 +217,7 @@ class InertialMotionMonitor @Inject constructor(
         override fun onSensorChanged(event: SensorEvent?) {
             val values = event?.values ?: return
             if (values.size < 3) return
-            val nowMs = System.currentTimeMillis()
+            val nowMs = sensorSampleTimeMs(event.timestamp) ?: return
             if (usingLinearAccel) {
                 analyzer.recordLinearAcceleration(values[0], values[1], values[2], nowMs)
             } else {
@@ -235,7 +246,8 @@ class InertialMotionMonitor @Inject constructor(
 
     private val stepListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
-            analyzer.recordHardwareStep(System.currentTimeMillis())
+            val measuredAt = sensorSampleTimeMs(event?.timestamp ?: return) ?: return
+            analyzer.recordHardwareStep(measuredAt)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

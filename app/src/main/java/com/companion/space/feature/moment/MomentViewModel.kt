@@ -1,10 +1,7 @@
 package com.companion.space.feature.moment
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.space.core.model.CompanionPresence
@@ -14,6 +11,8 @@ import com.companion.space.core.model.GatewayStatusData
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LocationSnapshot
+import com.companion.space.core.model.asSharePreview
+import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.MomentHistoryRecord
 import com.companion.space.core.model.MomentLocationPayload
 import com.companion.space.core.model.MomentUploadRequest
@@ -39,10 +38,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import javax.inject.Inject
-import kotlin.math.max
 
 enum class MomentCaptureMode {
     PHOTO,
@@ -93,6 +90,9 @@ data class MomentUiState(
     val saveToNotebook: Boolean = true,
     val effectiveMapEnabled: Boolean = false,
     val locationPreview: String = "",
+    val preview: MomentLocationPayload? = null,
+    val pairingId: String = "",
+    val grantId: String = "",
     val weatherTag: String = "",
     val isSending: Boolean = false,
     val statusMessage: String? = null,
@@ -102,6 +102,9 @@ data class MomentUiState(
 )
 
 private data class MomentDraftState(
+    val selectedLocation: MomentLocationPayload? = null,
+    val selectedGrant: String = "",
+    val selectedWeather: String = "",
     val mode: MomentCaptureMode = MomentCaptureMode.PHOTO,
     val caption: String = "",
     val selectedPhotoUri: Uri? = null,
@@ -158,6 +161,11 @@ class MomentViewModel private constructor(
     )
 
     private val draft = MutableStateFlow(MomentDraftState())
+    private var sending: kotlinx.coroutines.Job? = null
+
+    fun cancelSending() {
+        sending?.cancel()
+    }
 
     private val contextBundle = combine(
         companionRepository.presence,
@@ -201,7 +209,14 @@ class MomentViewModel private constructor(
                 presence = ctx.presence,
             )
         }
+        val locationAllowed = settings.effectiveLocationShareMode != LocationShareMode.OFF &&
+            !settings.isLocationStealthActive()
+        val selected = d.selectedLocation?.takeIf { locationAllowed && d.selectedGrant == settings.locationGrantId }
+        val preview = selected ?: ctx.location?.takeIf { locationAllowed }?.asSharePreview()
         MomentUiState(
+            pairingId = settings.pairingId,
+            grantId = settings.locationGrantId,
+            preview = preview,
             roleName = role,
             mode = d.mode,
             caption = d.caption,
@@ -209,12 +224,12 @@ class MomentViewModel private constructor(
             recordedVoicePath = d.recordedVoicePath,
             voiceDurationMs = d.voiceDurationMs,
             isRecordingVoice = d.isRecordingVoice,
-            attachLocation = d.attachLocation,
+            attachLocation = d.attachLocation && selected != null,
             pinToMap = MomentFallbackPolicy.resolveEffectivePinToMap(effectiveMap, d.pinToMap),
             saveToNotebook = d.saveToNotebook,
             effectiveMapEnabled = effectiveMap,
-            locationPreview = ctx.location?.takeIf { it.available }?.resolvedPreview.orEmpty(),
-            weatherTag = weatherTag,
+            locationPreview = preview?.label.orEmpty(),
+            weatherTag = if (selected != null) d.selectedWeather else weatherTag,
             isSending = d.isSending,
             statusMessage = d.statusMessage,
             sentSuccess = d.sentSuccess,
@@ -228,14 +243,17 @@ class MomentViewModel private constructor(
     )
 
     fun setMode(mode: MomentCaptureMode) {
+        if (draft.value.isSending) return
         draft.update { it.copy(mode = mode, statusMessage = null) }
     }
 
     fun updateCaption(value: String) {
+        if (draft.value.isSending) return
         draft.update { it.copy(caption = value, statusMessage = null) }
     }
 
     fun setPhotoUri(uri: Uri?) {
+        if (draft.value.isSending) return
         draft.update {
             it.copy(
                 mode = MomentCaptureMode.PHOTO,
@@ -246,6 +264,7 @@ class MomentViewModel private constructor(
     }
 
     fun setVoiceRecordingState(isRecording: Boolean, durationMs: Long = draft.value.voiceDurationMs) {
+        if (draft.value.isSending) return
         draft.update {
             it.copy(
                 isRecordingVoice = isRecording,
@@ -255,6 +274,7 @@ class MomentViewModel private constructor(
     }
 
     fun setRecordedVoice(path: String?, durationMs: Long) {
+        if (draft.value.isSending) return
         draft.update {
             it.copy(
                 mode = MomentCaptureMode.VOICE,
@@ -267,14 +287,32 @@ class MomentViewModel private constructor(
     }
 
     fun setAttachLocation(attach: Boolean) {
-        draft.update { it.copy(attachLocation = attach) }
+        if (draft.value.isSending) return
+        val current = uiState.value
+        val preview = current.preview?.takeIf { attach }
+        draft.update {
+            it.copy(
+                attachLocation = preview != null, selectedLocation = preview,
+                selectedGrant = if (attach) current.grantId else "",
+                selectedWeather = if (attach) current.weatherTag else "",
+            )
+        }
+    }
+
+    fun clearShareOptions() {
+        draft.update {
+            it.copy(attachLocation = false, pinToMap = false, selectedLocation = null,
+                selectedGrant = "", selectedWeather = "", isRecordingVoice = false)
+        }
     }
 
     fun setPinToMap(pin: Boolean) {
+        if (draft.value.isSending) return
         draft.update { it.copy(pinToMap = pin) }
     }
 
     fun setSaveToNotebook(save: Boolean) {
+        if (draft.value.isSending) return
         draft.update { it.copy(saveToNotebook = save) }
     }
 
@@ -284,298 +322,137 @@ class MomentViewModel private constructor(
 
     fun sendMoment(effectiveMapEnabledOverride: Boolean? = null) {
         val current = draft.value
-        if (current.isSending) return
-        val hasPhoto = current.mode == MomentCaptureMode.PHOTO && current.selectedPhotoUri != null
-        val hasVoice = current.mode == MomentCaptureMode.VOICE && !current.recordedVoicePath.isNullOrBlank()
-        val hasCaption = current.caption.trim().isNotBlank()
-
-        if (!hasPhoto && !hasVoice && !hasCaption) {
-            draft.update { it.copy(statusMessage = "请先拍一张照片、录一段语音，或写下一句话") }
+        if (current.isSending || current.isRecordingVoice) return
+        val ui = uiState.value
+        val photo = current.selectedPhotoUri?.takeIf { current.mode == MomentCaptureMode.PHOTO }
+        val voice = current.recordedVoicePath?.takeIf { current.mode == MomentCaptureMode.VOICE && it.isNotBlank() }
+        val caption = current.caption.trim()
+        if (photo == null && voice == null && caption.isBlank()) {
+            draft.update { it.copy(statusMessage = "请先选择照片、录制语音或写下一句话") }
             return
         }
-
-        val currentUi = uiState.value
-        val effectiveMap = effectiveMapEnabledOverride ?: currentUi.effectiveMapEnabled
-        val effectivePinToMap = MomentFallbackPolicy.resolveEffectivePinToMap(
-            effectiveMapEnabled = effectiveMap,
-            requestedPinToMap = current.pinToMap,
-        )
-
-        viewModelScope.launch {
-            draft.update {
-                it.copy(
-                    isSending = true,
-                    statusMessage = null,
-                    sentSuccess = false,
-                    savedLocalFallback = false,
-                )
-            }
-            val (kind, encodedMedia, mimeType) = if (hasPhoto || hasVoice) {
-                withContext(ioDispatcher) {
-                    if (hasPhoto) {
-                        val b64 = encodePhotoUriToBase64(current.selectedPhotoUri!!)
-                        Triple("photo", b64, "image/jpeg")
-                    } else {
-                        val b64 = encodeVoiceFileToBase64(current.recordedVoicePath!!)
-                        Triple("voice", b64, "audio/mp4")
-                    }
+        if (caption.length > 1500) {
+            draft.update { it.copy(statusMessage = "文字超过 1500 字，请精简后再分享") }
+            return
+        }
+        val selected = current.selectedLocation?.takeIf { ui.attachLocation && it.isRecent() }
+        val pin = (effectiveMapEnabledOverride ?: ui.effectiveMapEnabled) && ui.pinToMap
+        val now = System.currentTimeMillis()
+        draft.update { it.copy(isSending = true, statusMessage = null, savedLocalFallback = false) }
+        sending = viewModelScope.launch {
+            var noteId = 0L
+            var imagePath = ""
+            var copiedVoice = ""
+            var saved = false
+            try {
+                if (photo != null) {
+                    imagePath = appContext?.let { NotebookMediaStorage.copyPickedPhotoToLocal(it, photo) }.orEmpty()
+                    if (imagePath.isBlank()) throw java.io.IOException()
                 }
-            } else {
-                Triple("text", null, null)
-            }
-
-            if ((hasPhoto || hasVoice) && encodedMedia.isNullOrBlank()) {
-                draft.update {
-                    it.copy(
-                        isSending = false,
-                        statusMessage = "读取本地媒体失败，请重新选择或录制",
+                val audioPath = if (voice != null && current.saveToNotebook) copyVoiceToNotesMedia(voice) else voice.orEmpty()
+                if (audioPath != voice) copiedVoice = audioPath
+                val attachment = NotebookMediaStorage.encodeAttachmentForMoment(imagePath, audioPath)
+                if ((photo != null || voice != null) && attachment == null) {
+                    draft.update { it.copy(statusMessage = "附件无法读取或超过 3 MB，请重新选择") }
+                    return@launch
+                }
+                val kind = when {
+                    photo != null -> "photo"
+                    voice != null -> "voice"
+                    else -> "text"
+                }
+                val request = MomentUploadRequest(
+                    kind = kind,
+                    caption = caption,
+                    mediaBase64 = attachment?.first,
+                    mimeType = attachment?.second,
+                    durationMs = if (voice != null) current.voiceDurationMs else 0L,
+                    capturedAt = now / 1000.0,
+                    location = selected,
+                    weatherHint = current.selectedWeather.takeIf { selected != null }.orEmpty(),
+                    pinToMap = pin,
+                    mediaType = when (kind) {
+                        "photo" -> "image"
+                        "voice" -> "audio"
+                        else -> null
+                    },
+                    audioBase64 = attachment?.first?.takeIf { voice != null },
+                    pairingId = ui.pairingId,
+                    locationGrantId = ui.grantId,
+                )
+                val result = if (current.saveToNotebook) {
+                    val entry = DiaryEntry(
+                        title = caption.lineSequence().first().take(24).ifBlank {
+                            if (photo != null) "此刻留影" else "此刻语音"
+                        },
+                        content = caption,
+                        moodEmoji = if (photo != null) "☀️" else "✨",
+                        authorRole = ui.roleName,
+                        createdAtMs = now,
+                        tagsCsv = "此刻",
+                        weatherLabel = request.weatherHint,
+                        locationLabel = selected?.label.orEmpty(),
+                        imageUri = imagePath,
+                        audioUri = audioPath,
                     )
+                    val id = localJournalRepository.upsert(entry)
+                    check(id > 0)
+                    saved = true
+                    noteId = id
+                    momentRepository.sendDiary(entry.copy(id = id), request)
+                } else momentRepository.sendMoment(request)
+
+                val receipt = (result as? GatewayResult.Success)?.data
+                val unsupported = receipt?.isSavedLocalOnly == true ||
+                    (result is GatewayResult.Error && MomentFallbackPolicy.isServerMomentUnsupported(result))
+                val delivered = receipt?.confirmedChat == true
+                val status = when {
+                    unsupported && saved -> "小屋暂不支持直传，已保存在「时光」手记中"
+                    unsupported -> "小屋暂不支持直传，请选择留存手记后再试"
+                    receipt != null -> receipt.receiptLabel(pin) + if (receipt.historySaved) "" else "，本机历史保存失败"
+                    result is GatewayResult.Error -> result.message
+                    else -> "请核对分享状态"
                 }
-                return@launch
-            }
-
-            val locSnap = locationRepository.latestSnapshot.value
-            val locPayload = if (current.attachLocation && locSnap != null && locSnap.available) {
-                MomentLocationPayload(
-                    latitude = locSnap.exactLatitude ?: locSnap.latitude,
-                    longitude = locSnap.exactLongitude ?: locSnap.longitude,
-                    coordSystem = locSnap.coordSystem.ifBlank { "wgs84" },
-                    label = locSnap.resolvedPreview,
-                )
-            } else {
-                null
-            }
-
-            val voiceDurationMs = if (kind == "voice") current.voiceDurationMs else 0L
-            val voiceDurationSec = if (kind == "voice" && voiceDurationMs > 0L) {
-                kotlin.math.round((voiceDurationMs / 1000.0) * 10.0) / 10.0
-            } else {
-                null
-            }
-            val request = MomentUploadRequest(
-                kind = kind,
-                caption = current.caption.trim(),
-                mediaBase64 = encodedMedia,
-                mimeType = mimeType,
-                durationMs = voiceDurationMs,
-                durationSeconds = voiceDurationSec,
-                capturedAt = System.currentTimeMillis() / 1000.0,
-                location = locPayload,
-                weatherHint = currentUi.weatherTag,
-                pinToMap = effectivePinToMap,
-                deliverToChat = true,
-                mediaType = when (kind) {
-                    "voice" -> "audio"
-                    "photo" -> "image"
-                    else -> null
-                },
-                audioBase64 = if (kind == "voice") encodedMedia else null,
-                audioDurationSec = voiceDurationSec,
-            )
-
-            when (val result = momentRepository.sendMoment(request)) {
-                is GatewayResult.Success -> {
-                    if (result.data.isSavedLocalOnly) {
-                        // Graceful degradation when server does not expose /moment (S1 upstream):
-                        // persist directly into「时光」notebook locally with warm confirmation.
-                        saveMomentToLocalNotebook(
-                            draftState = current,
-                            roleName = currentUi.roleName,
-                            weatherTag = currentUi.weatherTag,
-                            locationLabel = locPayload?.label.orEmpty(),
-                            syncMomentId = "",
-                            markSynced = false,
-                        )
-                        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                        draft.update {
-                            MomentDraftState(
-                                pinToMap = false,
-                                attachLocation = it.attachLocation,
-                                saveToNotebook = it.saveToNotebook,
-                                statusMessage = "当前电脑端暂不支持此刻直传，已为你温柔保存在「时光」手记中",
-                                sentSuccess = true,
-                                savedLocalFallback = true,
-                            )
-                        }
-                    } else {
-                        if (current.saveToNotebook) {
-                            saveMomentToLocalNotebook(
-                                draftState = current,
-                                roleName = currentUi.roleName,
-                                weatherTag = currentUi.weatherTag,
-                                locationLabel = locPayload?.label.orEmpty(),
-                                syncMomentId = result.data.momentId.ifBlank { "mom_${System.currentTimeMillis()}" },
-                                markSynced = true,
-                            )
-                        }
-                        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                        val suffix = when {
-                            effectiveMap && result.data.pinnedToMap -> "，并已留存在地图照片墙"
-                            current.saveToNotebook -> "，已同步收进「时光」手记"
-                            else -> ""
-                        }
-                        draft.update {
-                            MomentDraftState(
-                                pinToMap = it.pinToMap,
-                                attachLocation = it.attachLocation,
-                                saveToNotebook = it.saveToNotebook,
-                                statusMessage = "已发给${currentUi.roleName}$suffix",
-                                sentSuccess = true,
-                            )
-                        }
+                hapticEngine.perform(if (delivered) HapticEmotion.MOMENT_SENT else HapticEmotion.TAB_TICK)
+                if ((saved || delivered) && voice != null && appContext != null) {
+                    withContext(ioDispatcher) {
+                        val file = File(voice)
+                        if (file.parentFile == appContext.cacheDir && file.name.startsWith("voice-moment-")) file.delete()
                     }
                 }
-
-                is GatewayResult.Error -> {
-                    val isUnsupported = MomentFallbackPolicy.isServerMomentUnsupported(result)
-                    if (isUnsupported) {
-                        // Graceful degradation for S1 pure-upstream gateways: save locally into「时光」with ZERO harsh error!
-                        saveMomentToLocalNotebook(
-                            draftState = current,
-                            roleName = currentUi.roleName,
-                            weatherTag = currentUi.weatherTag,
-                            locationLabel = locPayload?.label.orEmpty(),
-                            syncMomentId = "",
-                            markSynced = false,
-                        )
-                        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                        draft.update {
-                            MomentDraftState(
-                                pinToMap = false,
-                                attachLocation = it.attachLocation,
-                                saveToNotebook = it.saveToNotebook,
-                                statusMessage = "当前电脑端暂不支持此刻直传，已为你温柔保存在「时光」手记中",
-                                sentSuccess = true,
-                                savedLocalFallback = true,
-                            )
-                        }
-                    } else if (current.saveToNotebook) {
-                        saveMomentToLocalNotebook(
-                            draftState = current,
-                            roleName = currentUi.roleName,
-                            weatherTag = currentUi.weatherTag,
-                            locationLabel = locPayload?.label.orEmpty(),
-                            syncMomentId = DiaryEntry.PENDING_SYNC_MARKER,
-                            markSynced = false,
-                        )
-                        hapticEngine.perform(HapticEmotion.TAB_TICK)
-                        draft.update {
-                            MomentDraftState(
-                                pinToMap = it.pinToMap,
-                                attachLocation = it.attachLocation,
-                                saveToNotebook = it.saveToNotebook,
-                                statusMessage = "暂未连上电脑端小屋，已先帮你温柔存进「时光」手记",
-                                sentSuccess = true,
-                                savedLocalFallback = true,
-                            )
-                        }
-                    } else {
-                        hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                        draft.update {
-                            it.copy(
-                                isSending = false,
-                                statusMessage = result.message.ifBlank { "发送失败，请检查电脑端连接" },
-                            )
-                        }
-                    }
+                draft.update {
+                    if (saved || delivered) MomentDraftState(
+                        saveToNotebook = current.saveToNotebook, statusMessage = status,
+                        sentSuccess = delivered || (saved && unsupported), savedLocalFallback = saved && !delivered,
+                    ) else it.copy(isSending = false, statusMessage = status)
                 }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                if (noteId > 0L) withContext(kotlinx.coroutines.NonCancellable) {
+                    momentRepository.cancelDiary(noteId)
+                }
+                draft.update { it.copy(statusMessage = "已停止发送，已发出的内容无法撤回") }
+                throw cancel
+            } catch (_: Exception) {
+                val message = if (saved) "手记已保存，请先核对送达状态" else "保存失败，已保留草稿，请检查附件和存储空间"
+                draft.update { it.copy(statusMessage = message) }
+            } finally {
+                if (!saved) withContext(kotlinx.coroutines.NonCancellable + ioDispatcher) {
+                    NotebookMediaStorage.deleteLocalFileSafely(imagePath)
+                    NotebookMediaStorage.deleteLocalFileSafely(copiedVoice)
+                }
+                draft.update { it.copy(isSending = false) }
             }
         }
-    }
-
-    private suspend fun saveMomentToLocalNotebook(
-        draftState: MomentDraftState,
-        roleName: String,
-        weatherTag: String,
-        locationLabel: String,
-        syncMomentId: String,
-        markSynced: Boolean,
-    ) {
-        val nowMs = System.currentTimeMillis()
-        val copiedPhotoPath = if (draftState.mode == MomentCaptureMode.PHOTO && draftState.selectedPhotoUri != null && appContext != null) {
-            NotebookMediaStorage.copyPickedPhotoToLocal(appContext, draftState.selectedPhotoUri).orEmpty()
-        } else {
-            ""
-        }
-        val copiedVoicePath = if (draftState.mode == MomentCaptureMode.VOICE && !draftState.recordedVoicePath.isNullOrBlank()) {
-            copyVoiceToNotesMedia(draftState.recordedVoicePath)
-        } else {
-            ""
-        }
-        val cleanCaption = draftState.caption.trim()
-        val resolvedTitle = when {
-            cleanCaption.isNotBlank() -> cleanCaption.lineSequence().first().take(24)
-            copiedPhotoPath.isNotBlank() || draftState.selectedPhotoUri != null -> "此刻留影"
-            copiedVoicePath.isNotBlank() || !draftState.recordedVoicePath.isNullOrBlank() -> "此刻语音"
-            else -> "此刻片段"
-        }
-        val mood = when {
-            copiedPhotoPath.isNotBlank() || draftState.selectedPhotoUri != null -> "☀️"
-            copiedVoicePath.isNotBlank() || !draftState.recordedVoicePath.isNullOrBlank() -> "🎵"
-            else -> "✨"
-        }
-        val entry = DiaryEntry(
-            title = resolvedTitle,
-            content = cleanCaption,
-            moodEmoji = mood,
-            authorRole = roleName,
-            createdAtMs = nowMs,
-            updatedAtMs = nowMs,
-            tagsCsv = "此刻",
-            weatherLabel = weatherTag,
-            locationLabel = locationLabel,
-            imageUri = copiedPhotoPath,
-            audioUri = copiedVoicePath,
-            isPinned = false,
-            isDraft = false,
-            syncedAtMs = if (markSynced) nowMs else 0L,
-            syncMomentId = syncMomentId,
-        )
-        runCatching { localJournalRepository.upsert(entry) }
     }
 
     private suspend fun copyVoiceToNotesMedia(sourcePath: String): String = withContext(ioDispatcher) {
         val src = File(sourcePath)
-        if (!src.exists() || src.length() <= 0L) return@withContext ""
+        require(src.isFile && src.length() in 1L..3L * 1024 * 1024)
         val ctx = appContext ?: return@withContext sourcePath
-        runCatching {
-            val dest = NotebookMediaStorage.newVoiceMemoFile(ctx)
-            src.copyTo(dest, overwrite = true)
-            dest.absolutePath
-        }.getOrDefault(sourcePath)
+        val dest = NotebookMediaStorage.newVoiceMemoFile(ctx)
+        src.copyTo(dest, overwrite = false)
+        dest.absolutePath
     }
-
-    private fun encodePhotoUriToBase64(uri: Uri): String? = runCatching {
-        val ctx = appContext ?: return null
-        val rawBytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: return null
-        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-            ?: return Base64.encodeToString(rawBytes, Base64.NO_WRAP)
-        val maxDim = 1280
-        val longest = max(decoded.width, decoded.height)
-        val scaled = if (longest > maxDim) {
-            val ratio = maxDim.toFloat() / longest.toFloat()
-            Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * ratio).toInt().coerceAtLeast(1),
-                (decoded.height * ratio).toInt().coerceAtLeast(1),
-                true,
-            )
-        } else {
-            decoded
-        }
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-        if (scaled !== decoded) scaled.recycle()
-        decoded.recycle()
-        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-    }.getOrNull()
-
-    private fun encodeVoiceFileToBase64(path: String): String? = runCatching {
-        val file = File(path)
-        if (!file.exists()) return null
-        Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-    }.getOrNull()
 
     companion object {
         internal fun createForTest(

@@ -31,6 +31,8 @@ private val Context.healthStateDataStore: DataStore<Preferences> by preferencesD
 data class StepCounterLedgerState(
     val dateIso: String = "",
     val baselineRawCounter: Float = -1f,
+    val grantId: String = "",
+    val estimated: Boolean = false,
     val lastRawCounter: Float = -1f,
     val accumulatedBeforeReboot: Int = 0,
     val lastBootCount: Int = -1,
@@ -62,6 +64,8 @@ class HealthStateStore(
             .first()
         return StepCounterLedgerState(
             dateIso = prefs[KEY_STEP_DATE_ISO] ?: "",
+            grantId = prefs[KEY_STEP_GRANT].orEmpty(),
+            estimated = prefs[KEY_STEP_ESTIMATED] ?: false,
             baselineRawCounter = prefs[KEY_STEP_BASELINE_RAW] ?: -1f,
             lastRawCounter = prefs[KEY_STEP_LAST_RAW] ?: -1f,
             accumulatedBeforeReboot = prefs[KEY_STEP_ACCUMULATED_REBOOT] ?: 0,
@@ -74,6 +78,8 @@ class HealthStateStore(
     suspend fun saveStepLedger(state: StepCounterLedgerState) {
         dataStore.edit { prefs ->
             prefs[KEY_STEP_DATE_ISO] = state.dateIso
+            prefs[KEY_STEP_GRANT] = state.grantId
+            prefs[KEY_STEP_ESTIMATED] = state.estimated
             prefs[KEY_STEP_BASELINE_RAW] = state.baselineRawCounter
             prefs[KEY_STEP_LAST_RAW] = state.lastRawCounter
             prefs[KEY_STEP_ACCUMULATED_REBOOT] = state.accumulatedBeforeReboot
@@ -120,6 +126,8 @@ class HealthStateStore(
     }
 
     companion object {
+        private val KEY_STEP_GRANT = stringPreferencesKey("step_grant")
+        private val KEY_STEP_ESTIMATED = androidx.datastore.preferences.core.booleanPreferencesKey("step_estimated")
         private val KEY_STEP_DATE_ISO = stringPreferencesKey("hw_step_date_iso")
         private val KEY_STEP_BASELINE_RAW = floatPreferencesKey("hw_step_baseline_raw")
         private val KEY_STEP_LAST_RAW = floatPreferencesKey("hw_step_last_raw")

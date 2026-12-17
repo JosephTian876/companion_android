@@ -13,6 +13,8 @@ import com.companion.space.core.health.HealthConnectBridge
 import com.companion.space.core.health.HealthFusionEngine
 import com.companion.space.core.health.HealthFusionInput
 import com.companion.space.core.location.BootRecoveryReceiver
+import com.companion.space.core.location.LocationRecovery
+import com.companion.space.core.location.locationRecovery
 import com.companion.space.core.location.CoordinateSystemDetector
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.network.SafeWebViewProxyHelper
@@ -42,6 +44,17 @@ class P2BackgroundHealthAudioOomTest {
 
     @Test
     fun bootRecoveryFgsPolicy_requiresBackgroundLocationOnApi29Plus() {
+        val pause = com.companion.space.core.model.PrivacySettings(
+            locationSharingEnabled = true, locationGrantId = "current",
+            locationShareMode = com.companion.space.core.model.LocationShareMode.CONTINUOUS_BACKGROUND,
+            locationPausedUntilEpochMs = 60L * 60_000,
+        )
+        assertEquals(LocationRecovery.WAIT, pause.locationRecovery(59L * 60_000, true, false, "current"))
+        assertEquals(LocationRecovery.START, pause.locationRecovery(60L * 60_000, true, false, "current"))
+        assertEquals(LocationRecovery.RUNNING, pause.locationRecovery(61L * 60_000, true, true, "current"))
+        assertEquals(LocationRecovery.STOP, pause.locationRecovery(61L * 60_000, true, false, "old"))
+        assertEquals(LocationRecovery.NEEDS_FOREGROUND, pause.locationRecovery(61L * 60_000, false, false))
+        assertEquals(LocationRecovery.STOP, pause.copy(locationSharingEnabled = false).locationRecovery(59L * 60_000, true, false))
         assertFalse(
             BootRecoveryReceiver.canStartLocationFgsFromBackground(
                 hasForegroundLocation = false,
@@ -110,6 +123,7 @@ class P2BackgroundHealthAudioOomTest {
                     healthConnectEnabled = true,
                     healthStepsEnabled = false,
                     healthHeartRateEnabled = true,
+                    healthAverageRateEnabled = true,
                 ),
                 todayDateIso = "2026-12-11",
                 isHealthConnectAvailable = true,
@@ -131,6 +145,7 @@ class P2BackgroundHealthAudioOomTest {
                     healthConnectEnabled = true,
                     healthStepsEnabled = false,
                     healthHeartRateEnabled = true,
+                    healthAverageRateEnabled = true,
                 ),
                 todayDateIso = "2026-12-11",
                 isHealthConnectAvailable = true,
@@ -144,6 +159,29 @@ class P2BackgroundHealthAudioOomTest {
         )
         assertNull("24h exercise-inflated avg HR must NEVER be written into restingHeartRateBpm", avgOnlyFused.restingHeartRateBpm)
         assertEquals(88, avgOnlyFused.avgHeartRateBpm)
+
+        val restingOnly = HealthFusionEngine.fuse(
+            HealthFusionInput(
+                settings = PrivacySettings(healthConnectEnabled = true, healthHeartRateEnabled = true),
+                todayDateIso = "2026-12-11", isHealthConnectAvailable = true,
+                hasAnyHealthConnectPermission = true, hasHealthStepsPermission = false,
+                hcHeartRateBpm = 58, hcAvgHeartRateBpm = 92,
+                hasStepCounterSensor = false, hasActivityRecognitionPermission = false,
+            ),
+        )
+        assertNull(restingOnly.avgHeartRateBpm)
+        val stepInput = HealthFusionInput(
+            settings = PrivacySettings(healthConnectEnabled = true, healthStepsEnabled = true),
+            todayDateIso = "2026-12-11", isHealthConnectAvailable = true,
+            hasAnyHealthConnectPermission = true, hasHealthStepsPermission = true,
+            hcSteps = 500, hasStepCounterSensor = true,
+            hasActivityRecognitionPermission = true, hardwareSteps = 100,
+        )
+        val counted = HealthFusionEngine.fuse(stepInput)
+        val missed = HealthFusionEngine.fuse(stepInput.copy(hcSteps = null, previousTodaySnapshot = counted))
+        val missedAgain = HealthFusionEngine.fuse(stepInput.copy(hcSteps = null, previousTodaySnapshot = missed))
+        assertEquals(500, missedAgain.todaySteps)
+        assertEquals(counted.stepsSource, missedAgain.stepsSource)
 
         // Check permission constants exist for resting HR + sleep + HR
         assertTrue(HealthPermission.getReadPermission(RestingHeartRateRecord::class).contains("RESTING_HEART_RATE"))

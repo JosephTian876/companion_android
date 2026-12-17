@@ -142,6 +142,7 @@ data class LocationTrailEntity(
     indices = [
         Index(value = ["created_at_ms"]),
         Index(value = ["updated_at_ms"]),
+        Index(value = ["stable_id"], unique = true),
     ],
 )
 data class DiaryEntryEntity(
@@ -162,6 +163,11 @@ data class DiaryEntryEntity(
     @ColumnInfo(name = "is_draft", defaultValue = "0") val isDraft: Boolean = false,
     @ColumnInfo(name = "synced_at_ms", defaultValue = "0") val syncedAtMs: Long = 0L,
     @ColumnInfo(name = "sync_moment_id", defaultValue = "") val syncMomentId: String = "",
+    @ColumnInfo(name = "stable_id", defaultValue = "") val stableId: String = java.util.UUID.randomUUID().toString(),
+    @ColumnInfo(name = "share_id", defaultValue = "") val shareId: String = "",
+    @ColumnInfo(name = "share_pairing", defaultValue = "") val sharePairing: String = "",
+    @ColumnInfo(name = "share_payload", defaultValue = "") val sharePayload: String = "",
+    @ColumnInfo(name = "delivery", defaultValue = "") val delivery: String = "",
 ) {
     fun toDomain(): DiaryEntry = DiaryEntry(
         id = id,
@@ -180,6 +186,9 @@ data class DiaryEntryEntity(
         isDraft = isDraft,
         syncedAtMs = syncedAtMs,
         syncMomentId = syncMomentId,
+        stableId = stableId,
+        delivery = delivery,
+        sharePairing = sharePairing,
     )
 
     companion object {
@@ -200,6 +209,8 @@ data class DiaryEntryEntity(
             isDraft = model.isDraft,
             syncedAtMs = model.syncedAtMs,
             syncMomentId = model.syncMomentId.trim(),
+            stableId = model.stableId,
+            delivery = model.delivery,
         )
     }
 }
@@ -231,6 +242,12 @@ data class AnniversaryEntity(
         )
     }
 }
+
+@Entity(tableName = "game_rounds")
+data class GameRoundEntity(
+    @PrimaryKey val identity: String,
+    val outcome: String,
+)
 
 @Entity(tableName = "game_stats")
 data class GameStatsEntity(
@@ -306,6 +323,8 @@ data class LocalBookEntity(
     @ColumnInfo(name = "total_paragraphs") val totalParagraphs: Int = 0,
     @ColumnInfo(name = "local_path") val localPath: String = "",
     @ColumnInfo(name = "synced_to_server") val syncedToServer: Boolean = false,
+    @ColumnInfo(name = "sync_pairing", defaultValue = "''") val syncPairing: String = "",
+    @ColumnInfo(name = "server_book_id", defaultValue = "''") val serverBookId: String = "",
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
     fun toDomain(): LocalBookRecord = LocalBookRecord(
@@ -318,6 +337,8 @@ data class LocalBookEntity(
         totalParagraphs = totalParagraphs,
         localPath = localPath,
         syncedToServer = syncedToServer,
+        syncPairing = syncPairing,
+        serverBookId = serverBookId,
         updatedAtMs = updatedAtMs,
     )
 
@@ -332,6 +353,8 @@ data class LocalBookEntity(
             totalParagraphs = model.totalParagraphs,
             localPath = model.localPath,
             syncedToServer = model.syncedToServer,
+            syncPairing = model.syncPairing,
+            serverBookId = model.serverBookId,
             updatedAtMs = model.updatedAtMs,
         )
     }
@@ -392,6 +415,8 @@ data class PendingTravelEventEntity(
     @ColumnInfo(name = "created_at_ms") val createdAtMs: Long,
     @ColumnInfo(name = "retry_count", defaultValue = "0") val retryCount: Int = 0,
     @ColumnInfo(name = "last_attempt_at_ms", defaultValue = "0") val lastAttemptAtMs: Long = 0L,
+    @ColumnInfo(name = "pairing_id", defaultValue = "") val pairingId: String = "",
+    @ColumnInfo(name = "grant_id", defaultValue = "") val grantId: String = "",
 ) {
     companion object {
         const val KIND_TRAVEL_EVENT = "travel_event"

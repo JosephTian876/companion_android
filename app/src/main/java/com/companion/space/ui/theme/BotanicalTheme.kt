@@ -1,6 +1,9 @@
 package com.companion.space.ui.theme
 
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
@@ -16,6 +19,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -205,12 +213,12 @@ data class SystemBarAppearance(
 fun resolveDarkTheme(
     themeMode: ThemeMode,
     systemDark: Boolean,
-    companionIsNight: Boolean,
+    companionIsNight: Boolean?,
 ): Boolean = when (themeMode) {
     ThemeMode.SYSTEM -> systemDark
     ThemeMode.DARK -> true
     ThemeMode.LIGHT -> false
-    ThemeMode.ATMOSPHERE_AUTO -> companionIsNight
+    ThemeMode.ATMOSPHERE_AUTO -> companionIsNight ?: systemDark
 }
 
 /**
@@ -220,7 +228,7 @@ fun resolveDarkTheme(
 fun resolveSystemBarAppearance(
     themeMode: ThemeMode,
     systemDark: Boolean,
-    companionIsNight: Boolean,
+    companionIsNight: Boolean?,
 ): SystemBarAppearance {
     val dark = resolveDarkTheme(
         themeMode = themeMode,
@@ -232,6 +240,27 @@ fun resolveSystemBarAppearance(
         useLightSystemBarIcons = dark,
     )
 }
+
+internal val LocalReducedMotion = compositionLocalOf { false }
+
+@Composable
+private fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    var reduced by remember(context) { mutableStateOf(isSystemReducedMotionEnabled(context)) }
+    LifecycleResumeEffect(context) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduced = isSystemReducedMotionEnabled(context)
+            }
+        }
+        val key = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+        context.contentResolver.registerContentObserver(key, false, observer)
+        reduced = isSystemReducedMotionEnabled(context)
+        onPauseOrDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    return reduced
+}
+
 
 /**
  * Checks Android's system accessibility animation scale (`ANIMATOR_DURATION_SCALE == 0f`)
@@ -255,27 +284,16 @@ fun rememberAvatarSeedColor(
     avatarSource: String,
     enabled: Boolean = true,
 ): Color? {
-    val trimmed = avatarSource.trim()
-    val seed by produceState<Color?>(
-        initialValue = if (enabled && trimmed.isNotBlank()) avatarSeedMemoryCache[trimmed] else null,
-        key1 = trimmed,
-        key2 = enabled,
-    ) {
-        if (!enabled || trimmed.isBlank()) {
-            value = null
-            return@produceState
-        }
-        avatarSeedMemoryCache[trimmed]?.let { cached ->
-            value = cached
-            return@produceState
-        }
-        val extracted = AvatarDynamicThemeEngine.extractSeedFromAvatarSource(trimmed)?.seedColor
-        if (extracted != null) {
-            avatarSeedMemoryCache[trimmed] = extracted
-        }
-        value = extracted
+    val source = avatarSource.trim()
+    if (!enabled || source.isEmpty()) return null
+    val cacheKey = source.takeIf { it.startsWith("/") && it.length <= 512 }
+    val result by produceState<Pair<String, Color>?>(initialValue = null, key1 = source) {
+        val seed = cacheKey?.let { avatarSeedMemoryCache[it] }
+            ?: AvatarDynamicThemeEngine.extractSeedFromAvatarSource(source)?.seedColor
+        if (cacheKey != null && seed != null) avatarSeedMemoryCache[cacheKey] = seed
+        value = seed?.let { source to it }
     }
-    return seed
+    return result?.takeIf { it.first == source }?.second
 }
 
 @Composable
@@ -283,7 +301,7 @@ fun CompanionSpaceTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     accentPalette: AccentPalettePreset = AccentPalettePreset.BOTANICAL_JADE,
     frostedDepth: Float = 0f,
-    companionIsNight: Boolean = false,
+    companionIsNight: Boolean? = null,
     dynamicAvatarSeedColor: Color? = null,
     content: @Composable () -> Unit,
 ) {
@@ -307,6 +325,7 @@ fun CompanionSpaceTheme(
     }
 
     CompositionLocalProvider(
+        LocalReducedMotion provides rememberReducedMotion(),
         LocalBotanicalColors provides botanicalColors,
         LocalFrostedDepth provides clampedFrosted,
         LocalDynamicAvatarSeedColor provides dynamicAvatarSeedColor,

@@ -4,10 +4,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import com.companion.space.ui.theme.rememberDecorativeFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -27,12 +26,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FlightTakeoff
@@ -59,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -67,6 +72,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import com.companion.space.core.location.LocationHudFormatter
 import com.companion.space.core.location.LocationLiveTelemetry
@@ -98,13 +105,7 @@ internal fun rememberGpsHudClockMs(
     return nowMs
 }
 
-/**
- * Single ultra-clean 48dp native header bar replacing the legacy double topbar and colliding pills:
- * - Sleek 3-segment switcher (`地图 | 场景 | 室内`)
- * - Compact collapsible GPS status pill (shown in live 3D Earth mode to reclaim ~40dp viewport)
- * - Compact clickable `PrivacyBadge` pill (opens `位置隐私` sheet; icon-only on narrow/large-font live mode)
- * - Compact `地球/轻简` toggle icon (tap switches Earth/Card; long-press opens menu with Refresh)
- */
+/** Keep all three stage labels intact when text or live location status needs more space. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun UnifiedLocationHeaderBar(
@@ -144,62 +145,7 @@ internal fun UnifiedLocationHeaderBar(
             fontScale = fontScale,
             showCompactGpsPill = showCompactGpsPill,
         )
-        val itemSpacing = if (showCompactGpsPill) 6.dp else 8.dp
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
-        ) {
-            // 3-segment capsule: 地图 | 场景 | 室内
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(IntrinsicSize.Min)
-                    .heightIn(min = 34.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceElevated)
-                    .border(1.dp, colors.hairlineRim, CircleShape)
-                    .padding(2.5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MapTopSegment.entries.forEach { segment ->
-                    val isSelected = segment == selectedSegment
-                    val bgColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.accentPrimary else colors.surfaceElevated,
-                        animationSpec = tween(160),
-                        label = "map_seg_bg",
-                    )
-                    val txtColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.accentOnPrimary else colors.textSecondary,
-                        animationSpec = tween(160),
-                        label = "map_seg_txt",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(bgColor)
-                            .clickable { onSelectSegment(segment) }
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = segment.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = txtColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
+        MapHeaderLayout(selectedSegment, onSelectSegment) {
             // Compact live GPS status pill (expands full telemetry & upload bar in live 3D Earth mode)
             AnimatedVisibility(
                 visible = showCompactGpsPill,
@@ -226,7 +172,10 @@ internal fun UnifiedLocationHeaderBar(
                 isStealthActive = isStealthActive,
                 compact = true,
                 iconOnly = useIconOnlyPrivacy,
-                modifier = Modifier.clickable(onClick = onOpenPrivacySheet),
+                modifier = Modifier
+                    .clickable(role = Role.Button, onClick = onOpenPrivacySheet)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .wrapContentSize(),
             )
 
             // Trailing compact Earth/Card toggle icon (tap toggles, long-press opens Refresh menu)
@@ -236,25 +185,26 @@ internal fun UnifiedLocationHeaderBar(
                 val toggleTint = if (isLiveEarthActive) colors.accentPrimary else colors.textSecondary
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(48.dp)
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = if (canUseLiveEarth) onToggleEarthCard else onOpenEarthMenu,
+                            onLongClickLabel = "打开地图菜单",
+                            onLongClick = onOpenEarthMenu,
+                        )
+                        .padding(7.dp)
                         .clip(MaterialTheme.shapes.extraSmall)
                         .background(toggleBg)
-                        .border(1.dp, toggleBorder, MaterialTheme.shapes.extraSmall)
-                        .combinedClickable(
-                            onClick = {
-                                if (canUseLiveEarth) {
-                                    onToggleEarthCard()
-                                } else {
-                                    onOpenEarthMenu()
-                                }
-                            },
-                            onLongClick = onOpenEarthMenu,
-                        ),
+                        .border(1.dp, toggleBorder, MaterialTheme.shapes.extraSmall),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = if (isLiveEarthActive) Icons.Rounded.Map else Icons.Rounded.Public,
-                        contentDescription = if (isLiveEarthActive) "切换为轻简卡片" else "切换为实景地球",
+                        contentDescription = when {
+                            !canUseLiveEarth -> "打开地图菜单"
+                            isLiveEarthActive -> "切换为轻简卡片"
+                            else -> "切换为实景地球"
+                        },
                         tint = toggleTint,
                         modifier = Modifier.size(18.dp),
                     )
@@ -303,6 +253,89 @@ internal fun UnifiedLocationHeaderBar(
                         onClick = onForceRefreshEarth,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MapHeaderLayout(
+    selectedSegment: MapTopSegment,
+    onSelectSegment: (MapTopSegment) -> Unit,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    Layout(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        content = {
+            MapStageSelector(selectedSegment, onSelectSegment)
+            Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+        },
+    ) { (selector, controls), constraints ->
+        val width = constraints.maxWidth
+        val trailing = controls.measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val inlineWidth = width - trailing.width - 6.dp.roundToPx()
+        val stacked = inlineWidth < selector.maxIntrinsicWidth(Constraints.Infinity)
+        val tabWidth = if (stacked) width else inlineWidth
+        val tabs = selector.measure(constraints.copy(minWidth = tabWidth, maxWidth = tabWidth, minHeight = 0))
+        val height = if (stacked) tabs.height + trailing.height else maxOf(tabs.height, trailing.height)
+        layout(width, constraints.constrainHeight(height)) {
+            tabs.placeRelative(0, if (stacked) 0 else (height - tabs.height) / 2)
+            trailing.placeRelative(
+                if (stacked) (width - trailing.width) / 2 else width - trailing.width,
+                if (stacked) tabs.height else (height - trailing.height) / 2,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MapStageSelector(
+    selectedSegment: MapTopSegment,
+    onSelectSegment: (MapTopSegment) -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    Row(
+        modifier = Modifier
+            .selectableGroup()
+            .height(IntrinsicSize.Min)
+            .clip(CircleShape)
+            .background(colors.surfaceElevated)
+            .border(1.dp, colors.hairlineRim, CircleShape),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MapTopSegment.entries.forEach { segment ->
+            val isSelected = segment == selectedSegment
+            val bgColor by animateColorAsState(
+                targetValue = if (isSelected) colors.accentPrimary else colors.surfaceElevated,
+                animationSpec = tween(160),
+                label = "map_seg_bg",
+            )
+            val txtColor by animateColorAsState(
+                targetValue = if (isSelected) colors.accentOnPrimary else colors.textSecondary,
+                animationSpec = tween(160),
+                label = "map_seg_txt",
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .selectable(selected = isSelected, role = Role.Tab) { onSelectSegment(segment) }
+                    .padding(3.dp)
+                    .clip(CircleShape)
+                    .background(bgColor)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = segment.label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = txtColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -393,11 +426,13 @@ internal fun MapTopGpsCompactPill(
 
     Row(
         modifier = Modifier
+            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .wrapContentSize()
             .heightIn(min = 34.dp)
             .clip(CircleShape)
             .background(containerColor)
             .border(BorderStroke(1.dp, borderColor), CircleShape)
-            .clickable(onClick = onClick)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 stateDescription = if (isExpanded) "已展开" else "已收起"
@@ -449,9 +484,8 @@ internal fun MapTopGpsCompactPill(
 
 @Composable
 private fun GpsCompactPulsingHalo(color: Color) {
-    val pulseTransition = rememberInfiniteTransition(label = "gps_compact_pulse")
     // Read pulseScaleState.value strictly inside graphicsLayer draw phase -> 0 recompositions/frame!
-    val pulseScaleState = pulseTransition.animateFloat(
+    val pulseScaleState = rememberDecorativeFloat(
         initialValue = 0.9f,
         targetValue = 1.38f,
         animationSpec = infiniteRepeatable(

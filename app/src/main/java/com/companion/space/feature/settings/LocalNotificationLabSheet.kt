@@ -72,8 +72,7 @@ import androidx.compose.foundation.shape.CircleShape
 @Composable
 fun LocalNotificationLabSheet(
     detailLevel: LifeSignalDetailLevel,
-    onSelectDetailLevel: (LifeSignalDetailLevel) -> Unit,
-    onRunSimulation: (LocalNotificationLabBuffer.SimulatorSample) -> Unit,
+    onRunSimulation: (LocalNotificationLabBuffer.SimulatorSample, LifeSignalDetailLevel) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -81,11 +80,21 @@ fun LocalNotificationLabSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val entries by LocalNotificationLabBuffer.entries.collectAsStateWithLifecycle()
     var copiedReportNotice by remember { mutableStateOf(false) }
+    var copyFailed by remember { mutableStateOf(false) }
 
-    // Activate in-memory RingBuffer ONLY while Lab is open; wipe immediately on close!
-    DisposableEffect(Unit) {
-        LocalNotificationLabBuffer.setLabActive(true)
+    var preview by remember { mutableStateOf(detailLevel) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> LocalNotificationLabBuffer.setLabActive(true)
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> LocalNotificationLabBuffer.setLabActive(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             LocalNotificationLabBuffer.setLabActive(false)
         }
     }
@@ -148,7 +157,7 @@ fun LocalNotificationLabSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "当前预览档位（切换后点下方模拟卡片可实时对比同步内容）",
+                    text = "仅用于模拟预览，不改变真实通知的共享档位",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.textPrimary,
                 )
@@ -159,9 +168,9 @@ fun LocalNotificationLabSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     LifeSignalDetailLevel.entries.forEach { level ->
-                        val selected = level == detailLevel
+                        val selected = level == preview
                         Surface(
-                            onClick = { onSelectDetailLevel(level) },
+                            onClick = { preview = level },
                             shape = CircleShape,
                             color = if (selected) colors.accentPrimary else colors.frostedCard,
                             border = BorderStroke(
@@ -181,7 +190,7 @@ fun LocalNotificationLabSheet(
                     }
                 }
                 Text(
-                    text = detailLevel.subtitle,
+                    text = preview.subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -204,7 +213,7 @@ fun LocalNotificationLabSheet(
                         OutlinedButton(
                             onClick = {
                                 copiedReportNotice = false
-                                onRunSimulation(sample)
+                                onRunSimulation(sample, preview)
                             },
                             shape = CircleShape,
                             border = BorderStroke(1.dp, colors.accentBorder),
@@ -222,9 +231,10 @@ fun LocalNotificationLabSheet(
                 }
             }
 
+            if (copyFailed) Text("复制失败，请重试", color = colors.coralAlert)
             if (copiedReportNotice) {
                 Text(
-                    text = "已复制结构诊断报告（仅含包名、通道层级、字段键名与长度，零原文内容）",
+                    text = "已复制结构报告，包含识别规则、字段数和文本长度",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.success,
                 )
@@ -268,8 +278,10 @@ fun LocalNotificationLabSheet(
                     onClick = {
                         val report = LocalNotificationLabBuffer.buildSchemaOnlyDiagnosticReport(entries)
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("companion_notif_lab_schema", report))
-                        copiedReportNotice = true
+                        copiedReportNotice = runCatching {
+                            checkNotNull(cm).setPrimaryClip(ClipData.newPlainText("companion_notif_lab_schema", report))
+                        }.isSuccess
+                        copyFailed = !copiedReportNotice
                     },
                     shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
@@ -424,7 +436,7 @@ private fun LabEntryCard(entry: NotificationLabEntry) {
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "当前档位（${entry.detailLevelWire}）实际同步内容预览",
+                text = "当前档位（${entry.detailLevelWire}）拟发送内容预览",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.textSecondary,
             )

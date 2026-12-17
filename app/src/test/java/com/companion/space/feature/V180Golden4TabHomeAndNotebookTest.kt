@@ -55,7 +55,10 @@ import com.companion.space.data.repository.LocationRepository
 import com.companion.space.data.repository.MomentRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.feature.home.AnniversaryCountdownMath
-import com.companion.space.feature.home.HealthQuickSheetPermissions
+import com.companion.space.feature.home.AnniversaryEditor
+import kotlinx.coroutines.CompletableDeferred
+import com.companion.space.core.health.selectedHealthPermissions
+import androidx.health.connect.client.records.RestingHeartRateRecord
 import com.companion.space.feature.home.HomeViewModel
 import com.companion.space.feature.home.RhythmItemKind
 import com.companion.space.feature.home.TodayRhythmPlanner
@@ -207,9 +210,70 @@ class V180Golden4TabHomeAndNotebookTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun anniversaryEditor_keepsUncommittedInputAndProtectsTheOriginal() = runTest(testDispatcher) {
+        val storage = V180InMemoryAnniversaryDao()
+        val writing = CompletableDeferred<Unit>()
+        var attempts = 0
+        val slow = object : AnniversaryDao by storage {
+            override suspend fun saveIfUnchanged(original: AnniversaryEntity, edited: AnniversaryEntity): Boolean {
+                attempts++
+                writing.await()
+                if (attempts == 1) throw java.io.IOException()
+                return storage.saveIfUnchanged(original, edited)
+            }
+        }
+        val notices = mutableListOf<String>()
+        val editor = AnniversaryEditor(this, slow, { error("widget unavailable") }) { notices += it }
+        val input = AnniversaryItem(title = "未提交", targetDateIso = "2028-02-29", note = "保留寄语")
+        editor.open()
+        editor.update(input)
+        editor.updateToday(LocalDate.of(2026, 2, 1))
+        assertFalse(editor.mayHide())
+        assertNotNull(editor.draft.value?.pending)
+        editor.resolveChange(discard = false)
+        editor.open(input.copy(id = 3L))
+        editor.resolveChange(discard = false)
+        assertEquals(input, editor.draft.value?.item)
+
+        editor.save()
+        editor.save()
+        editor.close()
+        assertTrue(editor.draft.value!!.saving)
+        writing.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, attempts)
+        assertNotNull(editor.draft.value?.error)
+        assertEquals(input, editor.draft.value?.item)
+        assertTrue(notices.isEmpty())
+        editor.save()
+        advanceUntilIdle()
+        assertNull(editor.draft.value)
+        assertTrue(notices.single().contains("桌面小组件暂未刷新"))
+
+        val stored = storage.getAll().single()
+        editor.open(stored.toDomain())
+        editor.update(stored.toDomain().copy(note = "本地修改"))
+        editor.open()
+        editor.resolveChange(discard = false)
+        storage.upsert(stored.copy(note = "来自恢复的修改"))
+        editor.save()
+        advanceUntilIdle()
+        assertTrue(editor.draft.value!!.conflict)
+        assertEquals("来自恢复的修改", storage.getAll().single().note)
+        editor.keepAsNew()
+        assertEquals("本地修改", editor.draft.value?.item?.note)
+        editor.close()
+        editor.resolveChange(discard = true)
+        assertNull(editor.draft.value)
+    }
+
+    @Test
     fun anniversaryCountdownMath_computesAccurateDaysLeapYearSafe_andZeroMapCopy() {
         val today = LocalDate.of(2026, 6, 1)
 
+        assertEquals(365L, AnniversaryCountdownMath.computeDaysUntil("2027-06-01", today))
+        assertEquals(365L, AnniversaryCountdownMath.computeDaysUntil("2024-02-29", LocalDate.of(2027, 3, 1)))
+        assertEquals(0L, AnniversaryCountdownMath.computeDaysUntil("2024-02-29", LocalDate.of(2027, 2, 28)))
         assertEquals(0L, AnniversaryCountdownMath.computeDaysUntil("2024-06-01", today))
         assertEquals(12L, AnniversaryCountdownMath.computeDaysUntil("2025-06-13", today))
         // Already passed in 2026 -> rolls over to 2027
@@ -363,7 +427,8 @@ class V180Golden4TabHomeAndNotebookTest {
 
         // 1. Save anniversary -> persisted in DAO & reflected in nearestAnniversary
         val targetDate = LocalDate.now().plusDays(7).toString()
-        vm.saveAnniversary(
+        vm.anniversaryEditor.open()
+        vm.anniversaryEditor.update(
             AnniversaryItem(
                 title = "一百天纪念",
                 targetDateIso = targetDate,
@@ -371,6 +436,7 @@ class V180Golden4TabHomeAndNotebookTest {
                 note = "一起去吃蛋糕",
             ),
         )
+        vm.anniversaryEditor.save()
         advanceUntilIdle()
         assertEquals(1, vm.uiState.value.anniversaries.size)
         assertEquals("一百天纪念", vm.uiState.value.nearestAnniversary?.item?.title)
@@ -409,6 +475,7 @@ class V180Golden4TabHomeAndNotebookTest {
 
     @Test
     fun momentViewModel_hidesAndForcesPinToMapFalseInPureMode_andFallsBackLocallyOn404() = runTest(testDispatcher) {
+        val journalRepo = V180FakeJournalRepository()
         val sentRequests = mutableListOf<MomentUploadRequest>()
         var nextResult: GatewayResult<MomentUploadResult> = GatewayResult.Error(
             message = "当前网关版本不支持 /moment，请升级 v2",
@@ -420,8 +487,14 @@ class V180Golden4TabHomeAndNotebookTest {
                 sentRequests += request
                 return nextResult
             }
+            override suspend fun sendDiary(entry: DiaryEntry, request: MomentUploadRequest): GatewayResult<MomentUploadResult> {
+                val result = sendMoment(request)
+                if (result is GatewayResult.Success && result.data.confirmedChat) {
+                    journalRepo.upsert(entry.copy(syncMomentId = result.data.momentId, syncedAtMs = 1L))
+                }
+                return result
+            }
         }
-        val journalRepo = V180FakeJournalRepository()
         val vm = MomentViewModel.createForTest(
             momentRepository = momentRepo,
             localJournalRepository = journalRepo,
@@ -453,7 +526,7 @@ class V180Golden4TabHomeAndNotebookTest {
 
         // When server succeeds with saveToNotebook = true -> persists SYNCED DiaryEntry too!
         vm.resetSentFlag()
-        nextResult = GatewayResult.Success(MomentUploadResult(momentId = "mom_v180_ok", kind = "text"))
+        nextResult = GatewayResult.Success(MomentUploadResult(momentId = "mom_v180_ok", kind = "text", deliveredToChat = true))
         vm.updateCaption("今晚月亮很亮")
         vm.sendMoment(effectiveMapEnabledOverride = false)
         advanceUntilIdle()
@@ -463,6 +536,15 @@ class V180Golden4TabHomeAndNotebookTest {
         assertEquals(2, journalRepo.savedEntries.size)
         assertEquals(NoteSyncStatus.SYNCED, journalRepo.savedEntries.last().syncStatus)
 
+        assertTrue(sentRequests.all { it.location == null && it.weatherHint.isBlank() })
+        vm.resetSentFlag()
+        nextResult = GatewayResult.Success(MomentUploadResult(momentId = "received", deliveredToChat = false))
+        vm.updateCaption("未入对话")
+        vm.sendMoment()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.sentSuccess)
+        assertTrue(vm.uiState.value.statusMessage.orEmpty().contains("待确认"))
+        assertFalse(vm.uiState.value.attachLocation)
         assertTrue(MomentFallbackPolicy.isServerMomentUnsupported(GatewayResult.Error("Not Found", httpCode = 404)))
         assertFalse(MomentFallbackPolicy.isServerMomentUnsupported(GatewayResult.Error("网络连接超时", httpCode = 503)))
 
@@ -503,13 +585,15 @@ class V180Golden4TabHomeAndNotebookTest {
         val job = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
         advanceUntilIdle()
 
-        vm.saveAnniversary(
+        vm.anniversaryEditor.open()
+        vm.anniversaryEditor.update(
             AnniversaryItem(
                 title = "第一次一起看电影",
                 targetDateIso = LocalDate.now().plusDays(15).toString(),
                 emoji = "🎬",
             ),
         )
+        vm.anniversaryEditor.save()
         advanceUntilIdle()
 
         assertEquals(1, vm.uiState.value.anniversaries.size)
@@ -525,7 +609,14 @@ class V180Golden4TabHomeAndNotebookTest {
 
     @Test
     fun healthQuickSheet_includesReadExercisePermission_andAllFiveCoreMetrics() {
-        val perms = HealthQuickSheetPermissions.REQUIRED_PERMISSIONS
+        assertTrue(PrivacySettings().selectedHealthPermissions().isEmpty())
+        val resting = PrivacySettings(healthConnectEnabled = true, healthHeartRateEnabled = true)
+        assertEquals(setOf(HealthPermission.getReadPermission(RestingHeartRateRecord::class)), resting.selectedHealthPermissions())
+        val perms = resting.copy(
+            healthStepsEnabled = true, healthSleepEnabled = true, healthAverageRateEnabled = true,
+            healthBloodPressureEnabled = true, healthExerciseEnabled = true,
+        ).selectedHealthPermissions()
+        assertFalse(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in perms)
         assertTrue(perms.contains(HealthPermission.getReadPermission(StepsRecord::class)))
         assertTrue(perms.contains(HealthPermission.getReadPermission(SleepSessionRecord::class)))
         assertTrue(perms.contains(HealthPermission.getReadPermission(HeartRateRecord::class)))
@@ -585,6 +676,7 @@ private class V180InMemoryAnniversaryDao : AnniversaryDao {
 
     override fun observeAll(): Flow<List<AnniversaryEntity>> = items
     override suspend fun getAll(): List<AnniversaryEntity> = items.value
+    override suspend fun getById(id: Long) = getAll().firstOrNull { it.id == id }
     override suspend fun count(): Int = items.value.size
     override suspend fun insertAll(entities: List<AnniversaryEntity>) {
         entities.forEach { upsert(it) }
@@ -683,6 +775,7 @@ private class V180FakeJournalRepository : LocalJournalRepository {
     override suspend fun upsert(entry: DiaryEntry): Long {
         val assigned = if (entry.id > 0L) entry.id else nextId++
         val stored = entry.copy(id = assigned)
+        savedEntries.removeAll { it.id == assigned }
         savedEntries += stored
         entriesFlow.value = savedEntries.toList()
         return assigned

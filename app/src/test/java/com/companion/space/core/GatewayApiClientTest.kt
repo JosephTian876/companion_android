@@ -152,7 +152,7 @@ class GatewayApiClientTest {
     }
 
     @Test
-    fun authRefreshSucceedsOnV2AndFallsBackToPairOnV1404() = runTest {
+    fun authRefreshRequiresValidSessionAndNeverRePairsOnRejection() = runTest {
         val client = GatewayApiClient(okHttpClient, json, StandardTestDispatcher(testScheduler))
         val baseUrl = server.url("/").toString().trimEnd('/')
 
@@ -185,34 +185,21 @@ class GatewayApiClientTest {
         assertEquals("rotated_refresh_v2", v2Res.data.refreshToken)
         assertEquals("/auth/refresh", server.takeRequest().path)
 
-        // Case B: v1 404 on /auth/refresh -> automatically falls back to POST /pair
-        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"ok": false}"""))
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                """
-                {
-                  "ok": true,
-                  "data": {
-                    "session_token": "repaired_v1_sess",
-                    "session_expires_at": 1796754900.0,
-                    "api_version": "1.0"
-                  }
-                }
-                """.trimIndent()
-            )
-        )
+        for (status in listOf(401, 403, 404, 405)) {
+            server.enqueue(MockResponse().setResponseCode(status).setBody("""{"ok":false,"code":"rejected"}"""))
+            val rejected = client.refreshSession(baseUrl, RefreshTokenRequest("old_refresh", "android-dev-01"))
+            assertEquals(status, (rejected as GatewayResult.Error).httpCode)
+            assertEquals("/auth/refresh", server.takeRequest().path)
+        }
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{}}"""))
+        val empty = client.refreshSession(baseUrl, RefreshTokenRequest("old_refresh", "android-dev-01"))
+        assertEquals("missing_session", (empty as GatewayResult.Error).errorCode)
+        assertEquals(6, server.requestCount)
 
-        val v1Res = client.refreshSession(
-            baseUrl = baseUrl,
-            request = RefreshTokenRequest(refreshToken = "old_refresh", deviceId = "android-dev-01", deviceName = "Android Phone"),
-            fallbackPairingToken = "master_v1_pair_token",
-        )
-        assertTrue(v1Res is GatewayResult.Success)
-        assertEquals("repaired_v1_sess", (v1Res as GatewayResult.Success).data.sessionToken)
-        assertEquals("/auth/refresh", server.takeRequest().path)
-        val fallbackReq = server.takeRequest()
-        assertEquals("/pair", fallbackReq.path)
-        assertEquals("master_v1_pair_token", fallbackReq.getHeader("X-Companion-Mobile-Token"))
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{}}"""))
+        assertTrue(client.revokeDevice(baseUrl, "active", "other") is GatewayResult.Error)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"closed":true,"refresh_revoked":false}}"""))
+        assertTrue(client.closeSession(baseUrl, "active", true) is GatewayResult.Error)
     }
 
     @Test
@@ -354,6 +341,18 @@ class GatewayApiClientTest {
         val err = hbRes as GatewayResult.Error
         assertEquals(409, err.httpCode)
         assertTrue(err.reacquireLocation)
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"ok":false,"code":"revision_conflict"}"""))
+        val conflict = client.sendLocationHeartbeat(baseUrl, "sess_tok")
+        assertTrue(conflict is GatewayResult.Error && !conflict.reacquireLocation)
+        val fresh = LocationUploadRequest(1.1, 2.2, "gps", "wgs84", 12.0, capturedAt = 100.125, requestId = "fix-b")
+        fun receipt(id: String) = MockResponse().setBody(
+            """{"ok":true,"data":{"available":true,"accepted":true,"captured_at":100.125,"received_at":101,"request_id":"$id"}}""",
+        )
+        server.enqueue(receipt("fix-a"))
+        val mismatched = client.uploadLocation(baseUrl, "sess_tok", fresh)
+        assertTrue(mismatched is GatewayResult.Error && mismatched.uncertain)
+        server.enqueue(receipt("fix-b"))
+        assertTrue(client.uploadLocation(baseUrl, "sess_tok", fresh) is GatewayResult.Success)
     }
 
     @Test
@@ -616,13 +615,24 @@ class GatewayApiClientTest {
 
         val chatRes = client.sendMapSceneChat(baseUrl, "sess_map_token", "在想什么呢？")
         assertTrue("Expected Success on delayed scene chat, got $chatRes", chatRes is GatewayResult.Success)
-        assertEquals("慢慢想清楚啦，窗边泡好了热茶。", (chatRes as GatewayResult.Success).data)
+        assertEquals("慢慢想清楚啦，窗边泡好了热茶。", (chatRes as GatewayResult.Success).data.text)
         assertEquals(90_000, observedTimeouts["/map/api/scene/chat"])
 
         val recorded = server.takeRequest()
         assertEquals("/map/api/scene/chat", recorded.path)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"ok":false,"status":"unavailable","message":"offline"}}"""))
+        assertTrue(client.sendMapSceneChat(baseUrl, "sess_map_token", "test") is GatewayResult.Error)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"scene_snapshot":{"status_line":"status"}}}"""))
+        assertTrue(client.sendMapSceneChat(baseUrl, "sess_map_token", "test") is GatewayResult.Error)
         assertEquals("POST", recorded.method)
         val sentJson = json.parseToJsonElement(recorded.body.readUtf8()).jsonObject
+        assertTrue(sentJson["request_id"]?.jsonPrimitive?.content?.isNotBlank() == true)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"status":"unknown","reply":"stale"}}"""))
+        val unknown = client.sendMapSceneChat(baseUrl, "sess_map_token", "test")
+        assertTrue(unknown is GatewayResult.Error && unknown.uncertain)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"request_id":"other","reply":"stale"}}"""))
+        val stale = client.sendMapSceneChat(baseUrl, "sess_map_token", "test", requestId = "current")
+        assertTrue(stale is GatewayResult.Error && stale.uncertain)
         assertEquals("在想什么呢？", sentJson["text"]?.jsonPrimitive?.content)
         assertEquals("在想什么呢？", sentJson["message"]?.jsonPrimitive?.content)
 
@@ -659,7 +669,7 @@ class GatewayApiClientTest {
             MockResponse()
                 .setResponseCode(200)
                 .setHeadersDelay(350L, TimeUnit.MILLISECONDS)
-                .setBody("""{"ok": true}"""),
+                .setBody("""{"ok":true,"book":{"id":"book-123"}}"""),
         )
 
         val payload = "第一章 清晨窗边的微风。".toByteArray(Charsets.UTF_8)
@@ -672,7 +682,7 @@ class GatewayApiClientTest {
             bytes = payload,
         )
         assertTrue("Expected Success on delayed novel import, got $importRes", importRes is GatewayResult.Success)
-        assertTrue((importRes as GatewayResult.Success).data)
+        assertEquals("book-123", (importRes as GatewayResult.Success).data)
         assertEquals(90_000, observedTimeouts["/api/novels/import"])
 
         val recorded = server.takeRequest()

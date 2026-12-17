@@ -7,10 +7,13 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.companion.space.core.backup.TimeCapsuleBackupManager
+import com.companion.space.core.backup.removeRestoreFile
 import com.companion.space.core.backup.TimeCapsuleCrypto
 import com.companion.space.core.backup.TimeCapsuleDiaryRecord
+import com.companion.space.core.backup.TimeCapsuleLocalBookRecord
 import com.companion.space.core.backup.TimeCapsuleMediaAttachment
 import com.companion.space.core.backup.TimeCapsulePassphraseException
 import com.companion.space.core.backup.TimeCapsulePayload
@@ -34,6 +37,8 @@ import com.companion.space.core.security.VaultCryptoBackend
 import com.companion.space.core.security.VaultStorageBackend
 import com.companion.space.core.security.VaultTokens
 import com.companion.space.data.repository.impl.AuthRepositoryImpl
+import com.companion.space.feature.settings.CapsuleAction
+import com.companion.space.feature.settings.TimeCapsuleTasks
 import com.companion.space.feature.games.GameCatalogMetadataResolver
 import com.companion.space.feature.games.GameCategory
 import com.companion.space.feature.games.GamesViewModel
@@ -58,10 +63,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -490,7 +497,7 @@ class V100Beta3FlagshipSuiteTest {
                 return MockResponse()
                     .setHeadersDelay(3_000L, TimeUnit.MILLISECONDS)
                     .setResponseCode(200)
-                    .setBody("""{"ok":true,"data":{"status":"ok","api_version":"2.0"}}""")
+                    .setBody("""{"ok":true,"data":{"status":"ok","api_version":"2.0","gateway_id":"home1","capabilities":{"refresh_retry_nonce":true}}}""")
             }
         }
         healthyWanServer.dispatcher = object : Dispatcher() {
@@ -500,13 +507,13 @@ class V100Beta3FlagshipSuiteTest {
                         wanHealthHits.incrementAndGet()
                         MockResponse()
                             .setResponseCode(200)
-                            .setBody("""{"ok":true,"data":{"status":"ok","api_version":"2.0"}}""")
+                            .setBody("""{"ok":true,"data":{"status":"ok","api_version":"2.0","gateway_id":"home1","capabilities":{"refresh_retry_nonce":true}}}""")
                     }
                     "/auth/refresh" -> {
                         wanRefreshHits.incrementAndGet()
                         MockResponse()
                             .setResponseCode(200)
-                            .setBody("""{"ok":true,"data":{"session_token":"sess_wan_ok","refresh_token":"ref_wan_ok","device_id":"dev_1","api_version":"2.0","expires_at":9999999999.0}}""")
+                            .setBody("""{"ok":true,"data":{"gateway_id":"home1","session_token":"sess_wan_ok","refresh_token":"ref_wan_ok","device_id":"dev_1","api_version":"2.0","expires_at":9999999999.0}}""")
                     }
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -554,6 +561,10 @@ class V100Beta3FlagshipSuiteTest {
                 ioDispatcher = Dispatchers.IO,
                 retryDelaysMs = listOf(0L),
             )
+            vault.saveTokens(VaultTokens(
+                sessionToken = "old_sess", refreshToken = "ref_1", deviceId = "dev_1",
+                gatewayId = "home1", refreshRetryNonce = true,
+            ))
             val capCache = ServerCapabilityCache()
             val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO, capCache)
             val authRepo = AuthRepositoryImpl(
@@ -597,10 +608,11 @@ class V100Beta3FlagshipSuiteTest {
                     sessionToken = "old_sess",
                     refreshToken = "ref_1",
                     pairingToken = null,
-                    deviceId = "dev_1",
+                    deviceId = "dev_1", gatewayId = "home1", refreshRetryNonce = true,
                 ),
             )
-            val refreshRes = authRepo.refreshOrRecoverSession()
+            val restarted = AuthRepositoryImpl(store, vault, apiClient, IoHostValidator(), mockk(relaxed = true), capCache)
+            val refreshRes = restarted.refreshOrRecoverSession()
             assertTrue("refreshOrRecoverSession MUST auto-switch to healthy WAN endpoint", refreshRes is GatewayResult.Success)
             assertEquals("sess_wan_ok", (refreshRes as GatewayResult.Success).data.sessionToken)
             assertEquals(wanUrl, store.currentSettings().gatewayBaseUrl)
@@ -733,6 +745,24 @@ class V100Beta3FlagshipSuiteTest {
         }
     }
 
+    @Test
+    fun restoreCleanupRetriesTransientBusyFileOnlyWhilePresent() {
+        val original = Files.createTempFile("cspace_busy_", ".tmp").toFile()
+        val busy = object : File(original.path) {
+            var attempts = 0
+            override fun delete(): Boolean = ++attempts > 1 && super.delete()
+        }
+        try {
+            busy.removeRestoreFile()
+            assertEquals(2, busy.attempts)
+            assertFalse(original.exists())
+            busy.removeRestoreFile()
+            assertEquals(3, busy.attempts)
+        } finally {
+            original.delete()
+        }
+    }
+
     // -------------------------------------------------------------------------
     // 9. Streaming .cspace v2 + v1 Compat + SHA-256 Dedup + Stable Diary ID
     //    + content:// URI + Real Room withTransaction Rollback
@@ -821,6 +851,44 @@ class V100Beta3FlagshipSuiteTest {
             assertTrue(truncRes.exceptionOrNull() is TimeCapsulePassphraseException)
             assertEquals(0, dstDb.diaryEntryDao().getAll().size)
 
+            // Authenticated bytes are insufficient if the manifest and actual records disagree.
+            val invalid = ByteArrayOutputStream()
+            val encrypted = TimeCapsuleCrypto.openV2EncryptingStream(invalid, "capsule-v2-pass", 10_000)
+            java.util.zip.ZipOutputStream(encrypted).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+                zip.write("""{"schemaVersion":2,"format":"cspace-v2","diaryCount":1}""".encodeToByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("records.ndjson"))
+                zip.closeEntry()
+            }
+            assertTrue(dstManager.importFromStream(ByteArrayInputStream(invalid.toByteArray()), "capsule-v2-pass").isFailure)
+            assertTrue(dstDb.diaryEntryDao().getAll().isEmpty())
+
+            fun stagingExists() = dstDir.listFiles().orEmpty().any { it.name.startsWith(".cspace_restore_") }
+            suspend fun preview() = FileInputStream(archiveAFile).use {
+                dstManager.prepareRestore(it, "capsule-v2-pass").getOrThrow()
+            }
+            preview().use { candidate ->
+                assertEquals(3, candidate.preview.added)
+                assertEquals(0, candidate.preview.replacements)
+                assertEquals(2, candidate.preview.changes.mediaFileCount)
+                assertTrue(dstDb.diaryEntryDao().getAll().isEmpty())
+                assertFalse(File(dstDir, "restored_media").exists())
+            }
+            assertFalse(stagingExists())
+            val expired = preview()
+            val placeholder = DiaryEntryEntity(
+                title = "预览后录入", content = "应当保留", createdAtMs = 40L,
+            )
+            val placeholderId = dstDb.diaryEntryDao().upsert(placeholder)
+            assertTrue(expired.confirm().isFailure)
+            assertTrue(expired.confirm().isFailure)
+            assertEquals("应当保留", dstDb.diaryEntryDao().getAll().single().content)
+            assertFalse("Expired preview must not install media", File(dstDir, "restored_media").exists())
+            assertTrue(File(dstDir, "restored_media").listFiles().isNullOrEmpty())
+            assertFalse(stagingExists())
+            dstDb.diaryEntryDao().deleteById(placeholderId)
+
             // Import valid backup A into dstDb
             val importA = FileInputStream(archiveAFile).use { fis ->
                 dstManager.importFromStream(fis, "capsule-v2-pass")
@@ -835,12 +903,25 @@ class V100Beta3FlagshipSuiteTest {
             assertArrayEquals(bytesA, restoredPhotoAFile.readBytes())
             assertArrayEquals(contentPhotoBytes, restoredContentPhotoFile.readBytes())
 
+            val damaged = bytesA.copyOf().also { it[0] = (it[0] + 1).toByte() }
+            restoredPhotoAFile.writeBytes(damaged)
+            FileInputStream(archiveAFile).use {
+                assertTrue(dstManager.importFromStream(it, "capsule-v2-pass").isFailure)
+            }
+            assertArrayEquals(damaged, restoredPhotoAFile.readBytes())
+            restoredPhotoAFile.writeBytes(bytesA)
+
             // Rename diary title locally -> re-import backup A -> MUST NOT duplicate diary!
             val renamed = restoredAfterA[0].copy(
                 title = "改名后：维也纳热可可记忆",
                 updatedAtMs = 1_750_000_099_000L,
             )
             dstDb.diaryEntryDao().upsert(renamed)
+            preview().use {
+                assertEquals(0, it.preview.added)
+                assertEquals(3, it.preview.skipped)
+                assertEquals(2, it.preview.unusedMedia)
+            }
             val reimportA = FileInputStream(archiveAFile).use { fis ->
                 dstManager.importFromStream(fis, "capsule-v2-pass")
             }
@@ -887,16 +968,66 @@ class V100Beta3FlagshipSuiteTest {
             val v1Diary = dstDb.diaryEntryDao().getAll().first { it.title == "旧版 v1 胶囊日记" }
             assertArrayEquals(bytesB, File(v1Diary.imageUri).readBytes())
 
+            // Same title, timestamp, author and pending marker must not cause a collision.
+            val twins = listOf("甲", "乙").map { body ->
+                DiaryEntryEntity(
+                    title = "同名", content = body, createdAtMs = 77L, updatedAtMs = 77L,
+                    syncMomentId = "pending", imageUri = photoA.absolutePath,
+                )
+            }
+            twins.forEach { srcDb.diaryEntryDao().insert(it) }
+            suspend fun roundTrip() {
+                val output = ByteArrayOutputStream()
+                srcManager.exportToStream(output, "capsule-v2-pass", 10_000).getOrThrow()
+                repeat(2) {
+                    dstManager.importFromStream(ByteArrayInputStream(output.toByteArray()), "capsule-v2-pass").getOrThrow()
+                }
+            }
+            roundTrip()
+            val restoredTwins = dstDb.diaryEntryDao().getAll().filter { it.title == "同名" }
+            assertEquals(2, restoredTwins.size)
+            assertEquals(setOf("甲", "乙"), restoredTwins.map { it.content }.toSet())
+            assertEquals(2, restoredTwins.map { it.stableId }.distinct().size)
+            assertTrue(restoredTwins.all { it.delivery == "paused" && it.syncMomentId.isBlank() })
+            assertTrue(dstDb.diaryEntryDao().getPendingSync().isEmpty())
+            val edited = srcDb.diaryEntryDao().getAll().first { it.content == "甲" }
+            srcDb.diaryEntryDao().upsert(edited.copy(updatedAtMs = 78L, imageUri = ""))
+            roundTrip()
+            assertTrue(dstDb.diaryEntryDao().getAll().first { it.content == "甲" }.imageUri.isBlank())
+            assertTrue(File(dstDb.diaryEntryDao().getAll().first { it.content == "乙" }.imageUri).isFile)
+            val legacyTwins = TimeCapsulePayload(
+                diaries = twins.map {
+                    TimeCapsuleDiaryRecord(
+                        title = "旧版同名", content = it.content, createdAtMs = 77L, updatedAtMs = 77L,
+                        syncMomentId = "pending", stableId = "moment:pending",
+                    )
+                },
+            )
+            val legacyArchive = TimeCapsuleCrypto.encrypt(
+                json.encodeToString(legacyTwins).encodeToByteArray(), "legacy-v1-pass", 10_000,
+            )
+            repeat(2) {
+                dstManager.importFromStream(ByteArrayInputStream(legacyArchive), "legacy-v1-pass").getOrThrow()
+            }
+            val restoredLegacy = dstDb.diaryEntryDao().getAll().filter { it.title == "旧版同名" }
+            assertEquals(2, restoredLegacy.size)
+            assertTrue(restoredLegacy.all { it.delivery == "paused" })
+            assertTrue(dstDb.diaryEntryDao().getPendingSync().isEmpty())
+
             // Atomic Room withTransaction rollback test: throw exception on DAO group 4 (localBooks)!
             val preDiaryCount = dstDb.diaryEntryDao().getAll().size
             val preGameWins = dstDb.gameStatsDao().getByType("native_v2:gomoku")!!.userWins
+            var reachedBookWrite = false
             val failingBookDao = object : LocalBookDao {
                 override fun observeAll(): Flow<List<LocalBookEntity>> = emptyFlow()
-                override suspend fun getAll(): List<LocalBookEntity> = throw IllegalStateException("Injected disk full on DAO #4")
+                override suspend fun getAll(): List<LocalBookEntity> = emptyList()
                 override suspend fun getById(id: Long): LocalBookEntity? = null
-                override suspend fun upsert(entity: LocalBookEntity): Long = throw IllegalStateException("Injected failure")
+                override suspend fun upsert(entity: LocalBookEntity): Long {
+                    reachedBookWrite = dstDb.diaryEntryDao().getAll().size == preDiaryCount + 1
+                    throw IllegalStateException("Injected disk full on DAO #4")
+                }
                 override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
-                override suspend fun markSynced(bookId: Long, updatedAtMs: Long) = Unit
+                override suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String) = 1
             }
             val rollbackManager = TimeCapsuleBackupManager(
                 diaryEntryDao = dstDb.diaryEntryDao(),
@@ -906,10 +1037,11 @@ class V100Beta3FlagshipSuiteTest {
                 savedPlaceDao = dstDb.savedPlaceDao(),
                 momentHistoryDao = dstDb.momentHistoryDao(),
                 mediaRootDir = dstDir,
-                transactionRunner = { block -> dstDb.runInTransaction { runBlocking { block() } } },
+                transactionRunner = { block -> dstDb.withTransaction { block() } },
             )
             val poisonPayload = TimeCapsulePayload(
                 schemaVersion = 1,
+                localBooks = listOf(TimeCapsuleLocalBookRecord("失败测试", "synthetic.txt", "text/plain")),
                 diaries = listOf(
                     TimeCapsuleDiaryRecord(
                         title = "应当被事务回滚的脏日记",
@@ -926,6 +1058,7 @@ class V100Beta3FlagshipSuiteTest {
             )
             val rollbackRes = rollbackManager.importFromStream(ByteArrayInputStream(poisonArchive), "rollback-test")
             assertTrue("Injected failure must return Result.failure", rollbackRes.isFailure)
+            assertTrue("Journal write must precede the injected book write failure", reachedBookWrite)
             assertEquals("Room transaction MUST roll back diary table completely!", preDiaryCount, dstDb.diaryEntryDao().getAll().size)
             assertEquals("Room transaction MUST preserve game stats!", preGameWins, dstDb.gameStatsDao().getByType("native_v2:gomoku")!!.userWins)
         } finally {
@@ -933,6 +1066,113 @@ class V100Beta3FlagshipSuiteTest {
             dstDb.close()
             srcDir.deleteRecursively()
             dstDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun capsulePickerConsumesOneSecretAndReportsTheOperationThatIsActuallyRunning() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(ctx, CompanionDatabase::class.java).allowMainThreadQueries().build()
+        val root = Files.createTempDirectory("capsule-flow-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val waitAtOpen = java.util.concurrent.CountDownLatch(1)
+        try {
+            val service = TimeCapsuleBackupManager(db, root)
+            val pass = "synthetic-local"
+            val uri = android.net.Uri.parse("content://synthetic/backup")
+            val opens = java.util.concurrent.atomic.AtomicInteger()
+            val encoded = ByteArrayOutputStream()
+            service.exportToStream(encoded, pass, 10_000).getOrThrow()
+            fun tasks() = TimeCapsuleTasks(
+                scope = scope,
+                manager = service,
+                openTarget = {
+                    opens.incrementAndGet()
+                    check(waitAtOpen.await(6, java.util.concurrent.TimeUnit.SECONDS))
+                    object : ByteArrayOutputStream() {
+                        override fun close() = throw java.io.IOException("synthetic close failure")
+                    }
+                },
+                openSource = { ByteArrayInputStream(encoded.toByteArray()) },
+                feedback = {},
+            )
+            val fresh = tasks()
+            fresh.targetPicked(uri)
+            assertTrue(fresh.state.value.message.orEmpty().contains("未写入"))
+            assertEquals(0, opens.get())
+            val owner = tasks()
+            assertTrue(owner.chooseTarget(pass))
+            owner.targetPicked(null)
+            assertTrue(owner.state.value.message.orEmpty().contains("取消"))
+            assertTrue(owner.chooseTarget(pass))
+            owner.targetPicked(null, unavailable = true)
+            assertTrue(owner.state.value.message.orEmpty().contains("无法打开"))
+            assertTrue(owner.chooseTarget(pass))
+            owner.targetPicked(uri)
+            owner.targetPicked(uri)
+            owner.checkArchive(uri, pass)
+            assertEquals(CapsuleAction.EXPORT, owner.state.value.action)
+            assertFalse(owner.chooseTarget(pass))
+            waitAtOpen.countDown()
+            val failed = withTimeout(20_000) { owner.state.first { !it.busy } }
+            assertTrue(failed.message.orEmpty().contains("中断"))
+            assertFalse(failed.message.orEmpty().contains(pass))
+            assertEquals(1, opens.get())
+            owner.checkArchive(uri, pass)
+            withTimeout(10_000) { owner.state.first { it.action == CapsuleAction.REVIEW } }
+            assertNotNull(owner.state.value.preview)
+            owner.cancelRestore()
+            assertEquals(CapsuleAction.IDLE, owner.state.value.action)
+            owner.checkArchive(uri, pass)
+            withTimeout(10_000) { owner.state.first { it.action == CapsuleAction.REVIEW } }
+            owner.confirmRestore()
+            owner.confirmRestore()
+            val finished = withTimeout(10_000) { owner.state.first { !it.busy } }
+            assertTrue(finished.message.orEmpty().contains("已恢复"))
+        } finally {
+            waitAtOpen.countDown()
+            scope.cancel()
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun capsuleExportWalksMultiplePagesAndRejectsChangesDuringTheWrite() = runBlocking {
+        val root = Files.createTempDirectory("capsule-pages-").toFile()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(ctx, CompanionDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            val diary = db.diaryEntryDao()
+            val manager = TimeCapsuleBackupManager(db, root)
+            val pass = "synthetic-test"
+            assertEquals(0, manager.exportToStream(ByteArrayOutputStream(), pass, 10_000).getOrThrow().totalRecords)
+            val count = 129
+            repeat(count) { i ->
+                diary.upsert(
+                    DiaryEntryEntity(
+                        title = "合成记录",
+                        content = i.toString(),
+                        createdAtMs = 25L,
+                        updatedAtMs = 50L,
+                    ),
+                )
+            }
+            val archive = ByteArrayOutputStream()
+            assertEquals(count, manager.exportToStream(archive, pass, 10_000).getOrThrow().diaryCount)
+            val prior = diary.getAll().first()
+            val changed = object : ByteArrayOutputStream() {
+                override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    if (size() == 0) runBlocking { diary.upsert(prior.copy(content = "已修改")) }
+                    super.write(bytes, offset, length)
+                }
+            }
+            val result = manager.exportToStream(changed, pass, 10_000)
+            assertTrue(result.isFailure)
+            assertEquals("已修改", diary.getById(prior.id)?.content)
+        } finally {
+            db.close()
+            root.deleteRecursively()
         }
     }
 
@@ -1167,26 +1407,27 @@ class V100Beta3FlagshipSuiteTest {
                 ioDispatcher = Dispatchers.IO,
                 retryDelaysMs = listOf(0L),
             )
-            vault.saveTokens(
-                VaultTokens(
-                    sessionToken = "stale_qr_session",
-                    refreshToken = "qr_refresh_token_only",
-                    pairingToken = null,
-                    deviceId = "dev_qr_1",
-                ),
-            )
-            val capCache = ServerCapabilityCache()
-            val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO, capCache)
-            val authRepo = AuthRepositoryImpl(
-                privacySettingsStore = store,
-                tokenVault = vault,
-                apiClient = apiClient,
-                hostValidator = IoHostValidator(),
-                lanMdnsDiscovery = mockk<LanMdnsDiscovery>(relaxed = true),
-                serverCapabilityCache = capCache,
-            )
-
             for (code in statusCodes) {
+                store.update { it.copy(pairingId = "") }
+                vault.saveTokens(
+                    VaultTokens(
+                        sessionToken = "stale_qr_session",
+                        refreshToken = "qr_refresh_token_only",
+                        pairingToken = null,
+                        deviceId = "dev_qr_1",
+                    ),
+                )
+                val capCache = ServerCapabilityCache()
+                val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO, capCache)
+                val authRepo = AuthRepositoryImpl(
+                    privacySettingsStore = store,
+                    tokenVault = vault,
+                    apiClient = apiClient,
+                    hostValidator = IoHostValidator(),
+                    lanMdnsDiscovery = mockk<LanMdnsDiscovery>(relaxed = true),
+                    serverCapabilityCache = capCache,
+                )
+
                 currentCode = code
                 val res = authRepo.refreshOrRecoverSession()
                 assertTrue("Expected GatewayResult.Error for HTTP $code", res is GatewayResult.Error)

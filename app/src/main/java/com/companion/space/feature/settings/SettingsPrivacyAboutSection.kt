@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +43,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,8 +57,10 @@ import com.companion.space.core.search.settingAnchor
 import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsPrivacyAboutSectionCard(
+    capsule: CapsuleUiState,
     state: SettingsUiState,
     expanded: Boolean,
     showAdvancedDebug: Boolean,
@@ -72,7 +82,7 @@ internal fun SettingsPrivacyAboutSectionCard(
         icon = Icons.Rounded.Security,
         iconTint = colors.accentPrimary,
         title = SettingsHubCategory.PRIVACY_ABOUT.title,
-        summary = "隐私透明说明 · 后台常驻引导 · 版本 v${BuildConfig.VERSION_NAME}",
+        summary = "隐私说明、后台运行与更新",
         badgeText = "v${BuildConfig.VERSION_NAME}",
         expanded = expanded,
         onToggle = onToggleExpanded,
@@ -263,85 +273,99 @@ internal fun SettingsPrivacyAboutSectionCard(
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "本地口令加密打包手记、纪念日、战绩与附件为 .cspace 文件，换机无忧且不含配对密钥",
+                        text = "用本机口令加密手记、书籍、纪念日和附件等资料。备份不含配对密钥，恢复也不会断开配对。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onOpenCapsuleExport,
-                    enabled = !state.isCapsuleBusy,
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, colors.accentBorder),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp),
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                FlowRow(
+                    maxItemsInEachRow = if (maxWidth < 248.dp * LocalDensity.current.fontScale) 1 else 2,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = null,
-                        tint = colors.accentPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (state.isCapsuleBusy) "处理中…" else "导出备份",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.accentPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    OutlinedButton(
+                        onClick = onOpenCapsuleExport,
+                        enabled = !capsule.busy,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = colors.accentPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (capsule.action == CapsuleAction.EXPORT) "导出中…" else "导出备份",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accentPrimary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onLaunchCapsuleImport,
+                        enabled = !capsule.busy,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, colors.hairlineRim),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Restore,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = when (capsule.action) {
+                                CapsuleAction.CHECK -> "校验中…"
+                                CapsuleAction.RESTORE -> "恢复中…"
+                                else -> "恢复备份"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textPrimary,
+                        )
+                    }
                 }
-                OutlinedButton(
-                    onClick = onLaunchCapsuleImport,
-                    enabled = !state.isCapsuleBusy,
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, colors.hairlineRim),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Restore,
-                        contentDescription = null,
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "恢复备份",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            }
+            capsule.message?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textPrimary,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Safe appearance & cache reset
+        // Appearance reset
         OutlinedButton(
             onClick = onOpenSafeReset,
             shape = MaterialTheme.shapes.small,
             border = BorderStroke(1.dp, colors.hairlineRim),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
+                .heightIn(min = 48.dp)
                 .settingAnchor(SettingAnchorKey.PRIV_SAFE_RESET, focusCoordinator),
         ) {
             Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(17.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "清理临时缓存并恢复默认外观（不会断开配对）",
+                text = "恢复默认外观",
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -401,7 +425,7 @@ internal fun SettingsPrivacyAboutSectionCard(
                 }
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = AboutCopy.SCREEN_TITLE,
+                    contentDescription = null,
                     tint = colors.textTertiary,
                     modifier = Modifier.size(20.dp),
                 )

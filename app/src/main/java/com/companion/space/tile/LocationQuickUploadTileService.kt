@@ -113,6 +113,10 @@ class LocationQuickUploadTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (isLocked) unlockAndRun(::uploadOnce) else uploadOnce()
+    }
+
+    private fun uploadOnce() {
         if (!uploadInFlight.compareAndSet(false, true)) return
         lastError = null
         applyTileVisualState(

@@ -110,8 +110,6 @@ fun NotebookScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = BotanicalTheme.colors
     var pendingDeleteEntry by remember { mutableStateOf<DiaryEntry?>(null) }
-    var showAnniversarySheet by remember { mutableStateOf(false) }
-    var editingAnniversary by remember { mutableStateOf<AnniversaryItem?>(null) }
 
     // Scaffold already accounts for bottom navigation bar insets on the FAB.
     // Avoiding redundant bottom nav bar inset padding eliminates excessive elevation;
@@ -299,9 +297,9 @@ fun NotebookScreen(
                     selected = !hasAnyFilter,
                     onClick = viewModel::clearFilters,
                 )
-                if (state.pendingSyncCount > 0) {
+                if (state.pendingSyncCount > 0 || state.showPendingOnly) {
                     NotebookFilterPill(
-                        label = "待联网发送 (${state.pendingSyncCount})",
+                        label = if (state.pendingSyncCount > 0) "待同步 (${state.pendingSyncCount})" else "已处理完 · 显示全部",
                         selected = state.showPendingOnly,
                         onClick = viewModel::togglePendingOnlyFilter,
                     )
@@ -369,14 +367,9 @@ fun NotebookScreen(
                     item(key = "moments_anniversary_strip") {
                         AnniversaryStripSection(
                             anniversaries = state.anniversaries,
-                            onAddAnniversary = {
-                                editingAnniversary = null
-                                showAnniversarySheet = true
-                            },
-                            onEditAnniversary = { item ->
-                                editingAnniversary = item
-                                showAnniversarySheet = true
-                            },
+                            today = state.today,
+                            onAddAnniversary = { viewModel.anniversaryEditor.open() },
+                            onEditAnniversary = viewModel.anniversaryEditor::open,
                         )
                     }
 
@@ -471,21 +464,11 @@ fun NotebookScreen(
         }
     }
 
-    if (showAnniversarySheet) {
-        AnniversaryManagerSheet(
-            roleName = state.roleName,
-            anniversaries = state.anniversaries,
-            initialEditing = editingAnniversary,
-            onSaveAnniversary = { item ->
-                viewModel.saveAnniversary(item)
-                editingAnniversary = null
-            },
-            onDismiss = {
-                showAnniversarySheet = false
-                editingAnniversary = null
-            },
-        )
-    }
+    AnniversaryManagerSheet(
+        roleName = state.roleName,
+        anniversaries = state.anniversaries,
+        editor = viewModel.anniversaryEditor,
+    )
 
     pendingDeleteEntry?.let { target ->
         AlertDialog(
@@ -514,11 +497,11 @@ fun NotebookScreen(
 @Composable
 private fun AnniversaryStripSection(
     anniversaries: List<AnniversaryItem>,
+    today: LocalDate,
     onAddAnniversary: () -> Unit,
     onEditAnniversary: (AnniversaryItem) -> Unit,
 ) {
     val colors = BotanicalTheme.colors
-    val today = remember { LocalDate.now() }
     val countdowns = remember(anniversaries, today) {
         anniversaries
             .mapNotNull { AnniversaryCountdownMath.toCountdown(it, today) }
@@ -655,7 +638,7 @@ private fun CompanionMemorySummaryCard(
                         color = colors.textPrimary,
                     )
                 }
-                if (summary.totalMemories > 0) {
+                if (summary.totalMemories != null) {
                     Text(
                         text = "共 ${summary.totalMemories} 条记忆",
                         style = MaterialTheme.typography.labelSmall,
@@ -974,7 +957,7 @@ private fun NotebookEntryCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    SyncStatusBadge(status = entry.syncStatus, isDraft = entry.isDraft)
+                    SyncStatusBadge(status = entry.syncStatus, isDraft = entry.isDraft, detail = entry.deliveryLabel)
                     if (entry.audioUri.isNotBlank()) {
                         Surface(
                             shape = CircleShape,
@@ -1097,17 +1080,18 @@ private fun NotebookEntryCard(
 fun SyncStatusBadge(
     status: NoteSyncStatus,
     isDraft: Boolean = false,
+    detail: String = status.label,
 ) {
     val colors = BotanicalTheme.colors
     val (bg, tint, icon, label) = when {
         status == NoteSyncStatus.SYNCED ->
-            Quad(colors.accentSoft, colors.accentPrimary, Icons.Rounded.CloudDone, status.label)
+            Quad(colors.accentSoft, colors.accentPrimary, Icons.Rounded.CloudDone, detail)
         status == NoteSyncStatus.PENDING_SYNC ->
-            Quad(colors.warmLampSoft, colors.warmLamp, Icons.Rounded.CloudQueue, status.label)
+            Quad(colors.warmLampSoft, colors.warmLamp, Icons.Rounded.CloudQueue, detail)
         isDraft ->
             Quad(colors.surfaceElevated, colors.textSecondary, Icons.Rounded.Smartphone, "本机草稿")
         else ->
-            Quad(colors.surfaceElevated, colors.textSecondary, Icons.Rounded.Smartphone, status.label)
+            Quad(colors.surfaceElevated, colors.textSecondary, Icons.Rounded.Smartphone, detail)
     }
     Surface(
         shape = CircleShape,

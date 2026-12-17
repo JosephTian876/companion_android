@@ -1,6 +1,7 @@
 package com.companion.space.core
 
 import com.companion.space.core.model.DiaryEntry
+import com.companion.space.core.model.asSharePreview
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.LifeSignalBatchRequest
 import com.companion.space.core.model.LifeSignalCategory
@@ -151,6 +152,18 @@ class P2EcosystemAndUiPolicyTest {
             assertEquals("/map/api/mobile-bundle?include_bootstrap=1", req1.path)
             assertEquals("/map/api/mobile-bundle?include_bootstrap=0", req2.path)
             assertEquals("/map/api/mobile-bundle?include_bootstrap=1", req3.path)
+
+            server.enqueue(MockResponse().setBody("""{"ok":true,"topology_version":"topo-v3","state":{"room_id":"new"}}"""))
+            server.enqueue(MockResponse().setResponseCode(503))
+            assertTrue(client.fetchMapScene(baseUrl, "tok-1") is GatewayResult.Error)
+            server.enqueue(MockResponse().setBody("""{"ok":true,"topology_version":"topo-v3","bootstrap":{"indoor_spaces":[]}}"""))
+            val cleared = client.fetchMapScene(baseUrl, "tok-1")
+            assertTrue(cleared is GatewayResult.Success && cleared.data.indoorSpaces.isEmpty())
+            assertEquals("/map/api/mobile-bundle?include_bootstrap=0", server.takeRequest().path)
+            assertEquals("/map/api/mobile-bundle?include_bootstrap=1", server.takeRequest().path)
+            val retry = server.takeRequest()
+            assertEquals("/map/api/mobile-bundle?include_bootstrap=1", retry.path)
+            assertNull(retry.getHeader("If-None-Match"))
         } finally {
             server.shutdown()
         }
@@ -227,7 +240,8 @@ class P2EcosystemAndUiPolicyTest {
         assertEquals("audio", voiceReq.mediaType)
         assertEquals("UklGRg==", voiceReq.audioBase64)
         assertEquals(12.5, voiceReq.audioDurationSec ?: 0.0, 1e-3)
-        assertEquals("今天散步很舒服", voiceReq.transcript)
+        assertTrue(voiceReq.caption.contains(voiceEntry.content))
+        assertNull("A typed caption is not a speech transcript", voiceReq.transcript)
         assertEquals("UklGRg==", voiceReq.mediaBase64)
 
         val serializedVoice = json.parseToJsonElement(json.encodeToString(MomentUploadRequest.serializer(), voiceReq)).jsonObject
@@ -245,6 +259,16 @@ class P2EcosystemAndUiPolicyTest {
         assertEquals("image", imageReq.mediaType)
         assertEquals("/9j/4AAQ", imageReq.mediaBase64)
         assertNull(imageReq.audioBase64)
+        val snapshot = com.companion.space.core.model.LocationSnapshot(
+            available = true, latitude = 31.23456, longitude = 121.45678,
+            exactLatitude = 31.2345678, exactLongitude = 121.4567890,
+            addressPrecision = "district", capturedAt = 1000.0,
+        )
+        val preview = snapshot.asSharePreview(nowMs = 1_000_001L)!!
+        assertEquals(31.23, preview.latitude, 1e-6)
+        assertEquals(121.46, preview.longitude, 1e-6)
+        assertNull(snapshot.asSharePreview(nowMs = 2_000_000L))
+        assertNull(NotebookFormatter.buildMomentRequest(voiceEntry, locationSnapshot = snapshot).location)
     }
 
     @Test
@@ -298,14 +322,18 @@ class P2EcosystemAndUiPolicyTest {
     }
 
     @Test
-    fun appDestinationRead_preservesEncodedInvitedRoomUrl() {
-        val route = AppDestination.read(
-            bookId = 42L,
-            roomUrl = "http://192.168.1.5:6322/join/tkt?a=1&b=2",
+    fun roomNavigationKeepsTicketsOutOfRestoredRoutes() {
+        val rooms = com.companion.space.ui.navigation.RoomLaunchStore()
+        val request = com.companion.space.ui.navigation.RoomLaunch(
+            pairingId = "pair-a", roomUrl = "http://127.0.0.1/join/test-ticket",
         )
-        assertTrue(route.startsWith("read?"))
-        assertTrue(route.contains("bookId=42"))
-        assertTrue(route.contains("roomUrl="))
-        assertFalse("Raw '&' inside query param must be URL-encoded", route.contains("a=1&b=2"))
+        val id = rooms.hold(request)
+        val route = AppDestination.read(bookId = 42L, launch = id)
+        assertTrue(route.startsWith("read?bookId=42&launch="))
+        assertFalse(route.contains("test-ticket"))
+        assertEquals(request, rooms.read(id, "pair-a"))
+        assertEquals(null, rooms.read(id, "pair-b"))
+        rooms.keepOnly("pair-b")
+        assertEquals(null, rooms.read(id, "pair-a"))
     }
 }

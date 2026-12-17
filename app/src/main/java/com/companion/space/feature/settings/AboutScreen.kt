@@ -98,12 +98,12 @@ object AboutCopy {
     const val SCREEN_TITLE = "关于陪伴空间"
     const val HERO_SUBTITLE = "开源原生陪伴客户端，直连你自己的 AstrBot 陪伴生态，把细腻的日常陪伴装进口袋。"
     const val UPDATE_UP_TO_DATE = "当前已是最新版本"
-    const val UPDATE_NO_RELEASE = "当前已是最新版本（云端尚未发布新版本）"
+    const val UPDATE_NO_RELEASE = "最近的发布记录中没有适用版本"
     const val UPDATE_NETWORK_ERROR = "暂时无法连接 GitHub，请检查网络或手动前往发布页查看"
     const val UPDATE_OPEN_RELEASES = "打开发布页"
     const val UPDATE_DOWNLOAD_CTA = "前往下载"
     const val COPY_SUCCESS = "已复制仓库链接到剪贴板"
-    const val NO_BROWSER_NOTICE = "未检测到可用浏览器，请点击「复制链接」后手动打开"
+    const val NO_BROWSER_NOTICE = "无法打开链接，可复制后在浏览器查看"
 
     fun formatVersionBadge(versionName: String, versionCode: Int): String =
         "v$versionName (Build $versionCode)"
@@ -177,6 +177,7 @@ fun AboutScreen(
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val listState = rememberLazyListState()
 
+    var pendingUrl by remember { mutableStateOf<String?>(null) }
     var copyFeedback by remember { mutableStateOf<String?>(null) }
     var isCopyFeedbackError by remember { mutableStateOf(false) }
 
@@ -184,10 +185,7 @@ fun AboutScreen(
         val target = focusTargetSignal?.second ?: return@LaunchedEffect
         val index = when (target) {
             AboutFocusTarget.OVERVIEW -> 0
-            AboutFocusTarget.CHECK_UPDATE -> {
-                viewModel.checkForUpdates(BuildConfig.VERSION_NAME)
-                1
-            }
+            AboutFocusTarget.CHECK_UPDATE -> 1
             AboutFocusTarget.OPEN_SOURCE_REPO -> 2
             AboutFocusTarget.LICENSES -> 4
         }
@@ -196,11 +194,33 @@ fun AboutScreen(
     }
 
     fun openExternalLink(url: String) {
-        val opened = openExternalHttpsUrl(context, url)
-        if (!opened) {
-            copyFeedback = AboutCopy.NO_BROWSER_NOTICE
-            isCopyFeedbackError = true
+        if (!openExternalHttpsUrl(context, url) && AppUpdateChecker.isSafeHttpsUrl(url)) {
+            pendingUrl = url
         }
+    }
+
+    fun copyUrl(url: String): Boolean = runCatching {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("陪伴空间", url))
+    }.isSuccess
+
+    pendingUrl?.let { url ->
+        var failed by remember(url) { mutableStateOf(false) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingUrl = null },
+            title = { Text(AboutCopy.NO_BROWSER_NOTICE) },
+            text = { Text(if (failed) "复制失败，请重试\n$url" else url) },
+            confirmButton = {
+                TextButton(onClick = {
+                    failed = !copyUrl(url)
+                    if (!failed) {
+                        viewModel.performCopyHaptic()
+                        pendingUrl = null
+                    }
+                }) { Text("复制链接") }
+            },
+            dismissButton = { TextButton(onClick = { pendingUrl = null }) { Text("取消") } },
+        )
     }
 
     Column(
@@ -409,16 +429,9 @@ fun AboutScreen(
 
                         OutlinedButton(
                             onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                clipboard?.setPrimaryClip(
-                                    ClipData.newPlainText(
-                                        "陪伴空间开源仓库",
-                                        AboutMetadata.GITHUB_REPO_URL,
-                                    ),
-                                )
-                                viewModel.performCopyHaptic()
-                                copyFeedback = AboutCopy.COPY_SUCCESS
-                                isCopyFeedbackError = false
+                                isCopyFeedbackError = !copyUrl(AboutMetadata.GITHUB_REPO_URL)
+                                copyFeedback = if (isCopyFeedbackError) "未能复制，请重试" else AboutCopy.COPY_SUCCESS
+                                if (!isCopyFeedbackError) viewModel.performCopyHaptic()
                             },
                             shape = MaterialTheme.shapes.small,
                             border = BorderStroke(1.dp, colors.accentBorder),
@@ -880,7 +893,7 @@ private fun UpdateCheckCard(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = AboutCopy.UPDATE_DOWNLOAD_CTA,
+                                        text = if (result.hasDirectApkAsset) AboutCopy.UPDATE_DOWNLOAD_CTA else "查看发布页",
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                         maxLines = 1,
                                         softWrap = false,
@@ -931,7 +944,7 @@ private fun UpdateCheckCard(
                                         color = emeraldContent,
                                     )
                                     Text(
-                                        text = "当前 v${result.currentVersion} 已与云端最新正式版一致",
+                                        text = "本机 v" + result.currentVersion + " · 已查到 v" + result.latestVersion,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary,
                                     )

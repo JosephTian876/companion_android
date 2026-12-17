@@ -17,6 +17,9 @@ enum class HapticEmotion {
 
 interface HapticFeedbackEngine {
     fun perform(emotion: HapticEmotion)
+    fun preview(intensity: HapticIntensity) {
+        if (intensity != HapticIntensity.OFF) perform(HapticEmotion.COMPANION_REPLY)
+    }
 }
 
 enum class CallTtsLanguage(
@@ -108,6 +111,8 @@ data class CallTranscriptEntry(
     val fromCompanion: Boolean,
     val text: String,
     val timestampMs: Long = System.currentTimeMillis(),
+    val speakerLabel: String = "",
+    val utteranceId: String = "",
 )
 
 data class CallAudioState(
@@ -124,6 +129,8 @@ data class CallAudioState(
     val lastCompanionReply: String = "",
     val talkMode: CallTalkMode = CallTalkMode.CONTINUOUS_VAD,
     val isPttPressed: Boolean = false,
+    val isPttFull: Boolean = false,
+    val isRoomOwner: Boolean = false,
     val isCompanionTtsEnabled: Boolean = true,
     val callTtsLanguage: CallTtsLanguage = CallTtsLanguage.FOLLOW_PLUGIN,
     val effectiveTtsLanguage: String = "",
@@ -144,6 +151,8 @@ interface CallSessionController {
     fun setSpeaker(enabled: Boolean)
     fun setTalkMode(mode: CallTalkMode) {}
     fun setPttPressed(pressed: Boolean) {}
+    fun cancelPtt() {}
+    fun setCallVisible(visible: Boolean) {}
     suspend fun setCompanionTtsEnabled(enabled: Boolean) {}
     suspend fun setCallTtsLanguage(language: CallTtsLanguage) {}
     fun clearErrorNotice() {}
@@ -156,15 +165,34 @@ interface CallSessionController {
     suspend fun reconnectNow() {}
 }
 
+/** Held by one open dialog. Never persisted or included in a sync event. */
+class WatchMediaOffer internal constructor(
+    private val offerId: String,
+    val expiresInSeconds: Int,
+    private val stillCurrent: () -> Boolean,
+) {
+    private val issuedAt = System.nanoTime()
+    private val used = java.util.concurrent.atomic.AtomicBoolean()
+
+    internal fun take(): String? = offerId.takeIf {
+        System.nanoTime() - issuedAt < expiresInSeconds * 1_000_000_000L &&
+            stillCurrent() && used.compareAndSet(false, true)
+    }
+}
+
+enum class WatchAccountMode { AUTHORIZED, ANONYMOUS, AUTHORIZATION_CHANGED }
+
 data class WatchSyncEvent(
     val isPlaying: Boolean? = null,
     val positionMs: Long? = null,
     val companionComment: String? = null,
     val companionAudioSpeaking: Boolean = false,
     val mediaUrl: String? = null,
+    val requestId: String? = null,
     val audioUrl: String? = null,
     val mediaTitle: String? = null,
     val qualityLabel: String? = null,
+    val accountMode: WatchAccountMode? = null,
     val isResolving: Boolean = false,
     val resolvingMessage: String? = null,
     val errorMessage: String? = null,
@@ -183,7 +211,10 @@ interface WatchDuckingSessionController {
 
     suspend fun connect(roomUrl: String)
     suspend fun disconnect()
-    suspend fun resolveMedia(url: String) {}
+    val canControlRoom: Boolean get() = false
+    fun setWatchVisible(visible: Boolean) {}
+    suspend fun requestMediaAccess(): WatchMediaOffer? = null
+    suspend fun resolveMedia(url: String, requestId: String, offer: WatchMediaOffer? = null) {}
     suspend fun sendPlaybackState(
         isPlaying: Boolean,
         positionMs: Long,
@@ -222,6 +253,7 @@ data class BookChapter(
 interface BookFileImporter {
     suspend fun importFromUri(uri: Uri): Result<ImportedBookContent>
     suspend fun loadSavedBook(localPath: String): Result<ImportedBookContent>
+    suspend fun readOriginal(localPath: String): Result<ByteArray> = loadSavedBook(localPath).map { it.rawBytes }
 }
 
 interface LiveUpdatesController {
@@ -251,6 +283,7 @@ interface LiveUpdatesController {
         )
     }
     fun cancelLiveUpdate(id: Int)
+    fun updateLiveUpdatePolicy(pairingId: String, enabled: Boolean) {}
     fun refreshActiveNotifications() {}
     fun isPromotedNotificationSupported(): Boolean
 }
@@ -281,6 +314,10 @@ interface TravelCompanionController {
     suspend fun refreshTripPlan(): GatewayResult<TripPlan?> = GatewayResult.Success(null)
     suspend fun saveTripPlan(plan: TripPlan): GatewayResult<TripPlan> = GatewayResult.Success(plan)
     suspend fun clearTripPlan(): GatewayResult<Boolean> = GatewayResult.Success(true)
+    suspend fun editTripPlan(plan: TripPlan?, version: String): GatewayResult<Boolean> =
+        GatewayResult.Error("当前无法编辑行程")
+    suspend fun resolveTripPlan(version: String, useLocal: Boolean): GatewayResult<Boolean> =
+        GatewayResult.Error("请刷新行程后重试")
     suspend fun setReactionMode(mode: TravelReactionMode) {}
     suspend fun replayPendingQueueNow(): Int = 0
 }

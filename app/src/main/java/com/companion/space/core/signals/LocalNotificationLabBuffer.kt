@@ -41,13 +41,15 @@ object LocalNotificationLabBuffer {
 
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
+    private var generation = 0L
+
     fun isLabActive(): Boolean = labActive.get()
 
-    fun setLabActive(active: Boolean) {
-        labActive.set(active)
-        if (!active) {
-            clear()
-        }
+    fun currentSession(): Long? = synchronized(lock) { generation.takeIf { labActive.get() } }
+
+    fun setLabActive(active: Boolean) = synchronized(lock) {
+        if (labActive.getAndSet(active) == active) return@synchronized
+        clear()
     }
 
     fun record(
@@ -57,8 +59,9 @@ object LocalNotificationLabBuffer {
         detailLevelWire: String,
         throttleOutcome: ThrottleOutcome,
         isSimulated: Boolean = false,
+        session: Long? = currentSession(),
     ) {
-        if (!labActive.get() && !isSimulated) return
+        if (session == null) return
 
         val previewJson = if (projected != null) {
             runCatching { prettyJson.encodeToString(projected) }.getOrDefault("{}")
@@ -88,6 +91,7 @@ object LocalNotificationLabBuffer {
         )
 
         synchronized(lock) {
+            if (!labActive.get() || generation != session) return
             while (ring.size >= MAX_CAPACITY) {
                 ring.removeFirst()
             }
@@ -98,6 +102,7 @@ object LocalNotificationLabBuffer {
 
     fun clear() {
         synchronized(lock) {
+            generation++
             ring.clear()
             _entries.value = emptyList()
         }
@@ -115,17 +120,12 @@ object LocalNotificationLabBuffer {
             appendLine("=== Companion Space · 本地通知实验室（仅结构脱敏报告 · 零原文） ===")
             appendLine("样本数: ${entriesList.size} / $MAX_CAPACITY")
             entriesList.forEachIndexed { idx, item ->
-                val ts = runCatching {
-                    Instant.ofEpochMilli(item.capturedAtMs)
-                        .atZone(ZoneId.systemDefault())
-                        .format(timeFormatter)
-                }.getOrDefault("--:--:--")
                 appendLine()
-                appendLine("[#${idx + 1}] $ts | pkg=${item.packageName} | tier=${item.tier.wireValue} | sim=${item.isSimulated}")
+                appendLine("[#" + (idx + 1) + "] tier=" + item.tier.wireValue + " | sim=" + item.isSimulated)
                 appendLine("  rule=${item.matchedRuleKind}/${item.matchedStage} | level=${item.detailLevelWire} | remoteViewsFallback=${item.hasCustomRemoteViewsFallback}")
                 appendLine("  lengths: titleLen=${item.titleLength}, textLen=${item.textLength}")
                 appendLine("  throttle: ${item.throttleOutcome.decision.name}")
-                appendLine("  extrasKeys(${item.detectedExtrasKeys.size}): ${item.detectedExtrasKeys.joinToString(", ")}")
+                appendLine("  extrasCount=" + item.detectedExtrasKeys.size)
             }
         }.trimEnd()
     }

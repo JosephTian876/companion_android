@@ -1,6 +1,15 @@
 package com.companion.space.core
 
+import android.content.ContentResolver
 import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import com.companion.space.feature.map.MapGallery
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
 import com.companion.space.core.model.HapticEmotion
@@ -17,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
 import org.junit.Assert.assertEquals
@@ -95,6 +105,33 @@ class Wave2ARobolectricWebViewAndDownloadTest {
     }
 
     @Test
+    fun galleryRollsBackOnlyItsOwnUnpublishedItem() = runBlocking {
+        val context = mockk<Context>()
+        val resolver = mockk<ContentResolver>()
+        val target = Uri.parse("content://media/external/images/media/72")
+        val image = CompanionAndroidBridgeHelper.DecodedPostcard("image/png", "png", byteArrayOf(1, 2))
+        every { context.contentResolver } returns resolver
+        every { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, any()) } returns target
+        every { resolver.delete(target, null, null) } returns 1
+        every { resolver.openOutputStream(target) } returns null
+        assertEquals(null, MapGallery.publish(context, image, "a.png") { true })
+        every { resolver.openOutputStream(target) } answers { throw IOException("storage unavailable") }
+        assertEquals(null, MapGallery.publish(context, image, "b.png") { true })
+        val output = ByteArrayOutputStream()
+        every { resolver.openOutputStream(target) } returns output
+        every { resolver.update(target, any(), null, null) } returns 0
+        assertEquals(null, MapGallery.publish(context, image, "c.png") { true })
+        var owner = true
+        assertEquals(null, MapGallery.publish(context, image, "d.png") { owner.also { owner = false } })
+        every { resolver.update(target, any(), null, null) } returns 1
+        output.reset()
+        assertEquals(target, MapGallery.publish(context, image, "ok.png") { true })
+        assertTrue(output.toByteArray().contentEquals(image.bytes))
+        verify(exactly = 4) { resolver.delete(target, null, null) }
+        verify(exactly = 2) { resolver.update(target, any(), null, null) }
+    }
+
+    @Test
     fun mapM1_downloadImage_enforcesSameOrigin_supportsDataAndRelativeUrl_enforces20MiBCap_andSavesToGallery() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -119,11 +156,8 @@ class Wave2ARobolectricWebViewAndDownloadTest {
             )
 
             // Valid minimal 1x1 PNG bytes
-            val validPngBytes = byteArrayOf(
-                0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-                0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-                0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4.toByte(), 0x89.toByte(),
+            val validPngBytes = Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
             )
 
             // 1. Cross-origin URL MUST be strictly rejected with 0 HTTP requests!
@@ -181,6 +215,21 @@ class Wave2ARobolectricWebViewAndDownloadTest {
             )
             val htmlOutcome = bridge.downloadImageInternal("/map/api/scene/bad.png", "bad.png")
             assertEquals(CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedNotImage, htmlOutcome)
+            for (badImage in listOf(ByteArray(0), "not a picture".toByteArray(), validPngBytes.dropLast(5).toByteArray())) {
+                server.enqueue(MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(badImage)))
+                assertEquals(
+                    CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedNotImage,
+                    bridge.downloadImageInternal("/map/missing.png", "test.png"),
+                )
+            }
+            server.enqueue(MockResponse().setBody(Buffer().write(validPngBytes)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            val interrupted = bridge.downloadImageInternal("/map/broken.png", "broken.png")
+            assertTrue(interrupted is CompanionAndroidBridgeHelper.ImageDownloadOutcome.NetworkOrSaveError)
+            assertEquals(
+                CompanionAndroidBridgeHelper.ImageDownloadOutcome.RejectedNotImage,
+                bridge.downloadImageInternal("data:image/png;base64,YWJj", "fake.png"),
+            )
+
 
             // 7. DownloadListener image classifier helper check
             assertTrue(isLikelyImageDownload("/map/api/scene/photo.webp?v=1", null))

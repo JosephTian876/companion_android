@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -50,8 +51,11 @@ interface LocationTrailDao {
         recordedAtMs: Long,
     )
 
-    @Query("UPDATE location_trail SET address_label = :addressLabel WHERE id = :id")
-    suspend fun updateAddressLabel(id: Long, addressLabel: String)
+    @Query(
+        "UPDATE location_trail SET address_label = :label WHERE id = :id " +
+            "AND recorded_at_ms = :captured AND address_label = :previous"
+    )
+    suspend fun updateAddressLabel(id: Long, captured: Long, previous: String, label: String): Int
 
     @Query("DELETE FROM location_trail WHERE recorded_at_ms < :beforeMs")
     suspend fun pruneOlderThan(beforeMs: Long)
@@ -62,6 +66,10 @@ interface LocationTrailDao {
 
 @Dao
 interface DiaryEntryDao {
+    @Query("SELECT id FROM diary_entries WHERE stable_id = :stableId LIMIT 1")
+    suspend fun findId(stableId: String): Long?
+
+
     @Query("SELECT * FROM diary_entries ORDER BY is_pinned DESC, updated_at_ms DESC, created_at_ms DESC")
     fun observeAll(): Flow<List<DiaryEntryEntity>>
 
@@ -79,11 +87,11 @@ interface DiaryEntryDao {
 
     @Query(
         "SELECT * FROM diary_entries " +
-            "WHERE title LIKE '%' || :query || '%' " +
-            "OR content LIKE '%' || :query || '%' " +
-            "OR tags_csv LIKE '%' || :query || '%' " +
-            "OR location_label LIKE '%' || :query || '%' " +
-            "OR weather_label LIKE '%' || :query || '%' " +
+            "WHERE title LIKE '%' || :query || '%' ESCAPE '!' " +
+            "OR content LIKE '%' || :query || '%' ESCAPE '!' " +
+            "OR tags_csv LIKE '%' || :query || '%' ESCAPE '!' " +
+            "OR location_label LIKE '%' || :query || '%' ESCAPE '!' " +
+            "OR weather_label LIKE '%' || :query || '%' ESCAPE '!' " +
             "ORDER BY is_pinned DESC, updated_at_ms DESC, created_at_ms DESC"
     )
     fun search(query: String): Flow<List<DiaryEntryEntity>>
@@ -121,16 +129,56 @@ interface DiaryEntryDao {
     )
     suspend fun getPendingSync(): List<DiaryEntryEntity>
 
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM diary_entries WHERE image_uri = :path OR audio_uri = :path) " +
+            "OR EXISTS(SELECT 1 FROM local_books WHERE local_path = :path)"
+    )
+    suspend fun attachmentInUse(path: String): Boolean
+
+    @Query(
+        "SELECT id FROM diary_entries WHERE share_pairing = :pairing AND sync_moment_id = 'pending' " +
+            "AND share_id != '' AND id > :after ORDER BY id LIMIT :limit"
+    )
+    suspend fun pendingIds(pairing: String, after: Long, limit: Int): List<Long>
+
+    @Query(
+        "UPDATE diary_entries SET share_pairing = :pairing, share_id = :key, share_payload = :payload, " +
+            "delivery = 'queued', sync_moment_id = 'pending', synced_at_ms = 0, is_draft = 0 " +
+            "WHERE id = :id AND stable_id = :stableId AND updated_at_ms = :version AND share_id = ''"
+    )
+    suspend fun queueShare(id: Long, stableId: String, version: Long, pairing: String, key: String, payload: String): Int
+
+    @Query(
+        "UPDATE diary_entries SET delivery = :state WHERE id = :id AND share_id = :key " +
+            "AND sync_moment_id = 'pending'"
+    )
+    suspend fun setDelivery(id: Long, key: String, state: String): Int
+
+    @Query(
+        "UPDATE diary_entries SET delivery = :state, sync_moment_id = :momentId, synced_at_ms = :syncedAt, " +
+            "share_id = '', share_payload = '', share_pairing = '' WHERE id = :id AND share_id = :key"
+    )
+    suspend fun finishShare(id: Long, key: String, state: String, momentId: String, syncedAt: Long): Int
+
+    @Query(
+        "UPDATE diary_entries SET delivery = 'paused', sync_moment_id = '', share_id = '', " +
+            "share_payload = '', share_pairing = '' WHERE id = :id AND share_id = :key AND delivery IN ('queued', 'checking')"
+    )
+    suspend fun cancelShare(id: Long, key: String): Int
+
+    @androidx.room.Update
+    suspend fun updateExisting(entity: DiaryEntryEntity): Int
+
     @Query("DELETE FROM diary_entries WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
 
 @Dao
 interface AnniversaryDao {
-    @Query("SELECT * FROM anniversaries ORDER BY target_date_iso ASC")
+    @Query("SELECT * FROM anniversaries ORDER BY target_date_iso ASC, id ASC")
     fun observeAll(): Flow<List<AnniversaryEntity>>
 
-    @Query("SELECT * FROM anniversaries ORDER BY target_date_iso ASC")
+    @Query("SELECT * FROM anniversaries ORDER BY target_date_iso ASC, id ASC")
     suspend fun getAll(): List<AnniversaryEntity>
 
     @Query("SELECT COUNT(*) FROM anniversaries")
@@ -141,10 +189,52 @@ interface AnniversaryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: AnniversaryEntity): Long
+
+    @Query("SELECT * FROM anniversaries WHERE id = :id")
+    suspend fun getById(id: Long): AnniversaryEntity?
+
+    @Transaction
+    suspend fun saveIfUnchanged(original: AnniversaryEntity, edited: AnniversaryEntity): Boolean {
+        require(original.id == edited.id)
+        if (original.id != 0L && getById(original.id) != original) return false
+        return upsert(edited) > 0
+    }
+
+    @Transaction
+    suspend fun seedIfEmpty(initial: AnniversaryEntity): Boolean {
+        if (count() != 0) return false
+        upsert(initial)
+        return true
+    }
 }
 
 @Dao
 interface GameStatsDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun claimRound(round: GameRoundEntity): Long
+
+    @Query("SELECT outcome FROM game_rounds WHERE identity = :identity")
+    suspend fun roundOutcome(identity: String): String?
+
+    @Transaction
+    suspend fun recordRound(identity: String, type: String, title: String, outcome: String): String {
+        require(identity.isNotBlank() && outcome in setOf("win", "loss", "draw"))
+        if (claimRound(GameRoundEntity(identity, outcome)) < 0) return checkNotNull(roundOutcome(identity))
+        val previous = getByType(type)
+        upsert(
+            GameStatsEntity(
+                gameType = type,
+                gameTitle = title.ifBlank { previous?.gameTitle ?: type },
+                userWins = (previous?.userWins ?: 0) + if (outcome == "win") 1 else 0,
+                companionWins = (previous?.companionWins ?: 0) + if (outcome == "loss") 1 else 0,
+                draws = (previous?.draws ?: 0) + if (outcome == "draw") 1 else 0,
+                lastPlayedAtMs = System.currentTimeMillis(),
+            ),
+        )
+        return outcome
+    }
+
+
     @Query("SELECT * FROM game_stats ORDER BY last_played_at_ms DESC")
     fun observeAll(): Flow<List<GameStatsEntity>>
 
@@ -195,8 +285,11 @@ interface LocalBookDao {
         updatedAtMs: Long,
     )
 
-    @Query("UPDATE local_books SET synced_to_server = 1, updated_at_ms = :updatedAtMs WHERE id = :bookId")
-    suspend fun markSynced(bookId: Long, updatedAtMs: Long)
+    @Query(
+        "UPDATE local_books SET synced_to_server = 1, sync_pairing = :pairing, server_book_id = :remoteId " +
+            "WHERE id = :bookId AND local_path = :path",
+    )
+    suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String): Int
 }
 
 @Dao
@@ -228,6 +321,22 @@ interface GeofenceEventDao {
 
 @Dao
 interface PendingTravelEventDao {
+    @Query("SELECT * FROM pending_travel_events WHERE id > :after ORDER BY id LIMIT 40")
+    suspend fun afterId(after: Long): List<PendingTravelEventEntity>
+
+    @Query("SELECT * FROM saved_places WHERE id = :id")
+    suspend fun currentPlace(id: Long): SavedPlaceEntity?
+
+    @Query("SELECT * FROM pending_travel_events WHERE pairing_id = :pairing ORDER BY occurred_at_ms, id LIMIT :limit")
+    suspend fun pendingForPairing(pairing: String, limit: Int): List<PendingTravelEventEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_travel_events WHERE pairing_id = :pairing")
+    suspend fun countForPairing(pairing: String): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM pending_travel_events WHERE id = :id)")
+    suspend fun contains(id: Long): Boolean
+
+
     @Query("SELECT COUNT(*) FROM pending_travel_events")
     fun observePendingCount(): Flow<Int>
 

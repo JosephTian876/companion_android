@@ -26,6 +26,7 @@ import com.companion.space.core.health.StepCounterLedgerState
 import com.companion.space.core.health.StepCounterReducer
 import com.companion.space.core.location.AdaptiveLocationEngine
 import com.companion.space.core.location.CoordinateSystemDetector
+import com.companion.space.core.location.forStorage
 import com.companion.space.core.location.DozeHeartbeatScheduler
 import com.companion.space.core.location.GeofenceEventType
 import com.companion.space.core.location.GeofenceStateStore
@@ -773,6 +774,21 @@ class V160LocationAccuracyAndStepsTest {
             assertEquals(9L, restored.activePlaceId)
             assertEquals(t0, restored.activePlaceEnteredAtMs)
             assertEquals("南山小屋", restored.lastConfirmedPlaceName)
+            val retired = MotionGeofenceEngine()
+            retired.restorePersistedState(restored, emptyList())
+            assertNull(retired.exportPersistedState().activePlaceId)
+            assertEquals("", retired.exportPersistedState().lastConfirmedPlaceName)
+            engineBeforeKill.invalidatePlace(home.id)
+            val repeat = engineBeforeKill.evaluate(
+                home.latitude, home.longitude, 0f, 10f, t0, emptyList(),
+            )
+            assertFalse(repeat.matchedPlace.matched)
+            assertNull(repeat.geofenceEvent)
+            for (system in listOf("gcj02", "bd09", "wgs84", "legacy_unknown")) {
+                val previous = home.copy(coordSystem = system, radiusMeters = 780f)
+                val renamed = previous.copy(name = "新名称").forStorage(previous)
+                assertEquals(previous.copy(name = "新名称"), renamed)
+            }
             engineAfterRestart.restorePersistedState(restored, listOf(home))
 
             // Fix at home after restart -> NO duplicate ENTER, continuous dwell -> emits DWELL at +4 min!
@@ -892,6 +908,21 @@ class V160LocationAccuracyAndStepsTest {
         assertEquals(day2, afterPostMidnightReboot.dateIso)
         assertEquals("800 steps walked after 02:00 reboot must be preserved", 800, afterPostMidnightReboot.todaySteps)
         assertEquals(0f, afterPostMidnightReboot.baselineRawCounter, 0.01f)
+
+        val reauthorized = StepCounterReducer.reduce(
+            previous = StepCounterLedgerState(), rawCounterValue = 450f, todayDateIso = day2,
+            currentBootCount = 14, nowMs = day2StartMs + 3_600_000L,
+            bootTimeMs = day2StartMs + 60000L, startOfTodayMs = day2StartMs,
+        )
+        assertEquals(0, reauthorized.todaySteps)
+        assertEquals(450f, reauthorized.baselineRawCounter, 0.01f)
+        val rebootBeforeMidnight = StepCounterReducer.reduce(
+            previous = yesterdayNight, rawCounterValue = 800f, todayDateIso = day2, currentBootCount = 14,
+            nowMs = day2StartMs + 3_600_000L, bootTimeMs = day2StartMs - 1_000L,
+            startOfTodayMs = day2StartMs,
+        )
+        assertEquals(0, rebootBeforeMidnight.todaySteps)
+        assertTrue(rebootBeforeMidnight.estimated)
 
         // (c) Stationary OEM 1500ms timeout -> preserves today's count without resetting!
         val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1192,6 +1223,9 @@ class V160LocationAccuracyAndStepsTest {
                 CompanionDatabase.MIGRATION_2_3,
                 CompanionDatabase.MIGRATION_3_4,
                 CompanionDatabase.MIGRATION_4_5,
+                CompanionDatabase.MIGRATION_5_6,
+                CompanionDatabase.MIGRATION_6_7,
+                CompanionDatabase.MIGRATION_7_8,
             )
             .allowMainThreadQueries()
             .build()

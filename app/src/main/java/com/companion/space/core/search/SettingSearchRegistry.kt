@@ -48,6 +48,14 @@ enum class SettingAnchorKey(
     APP_ATMOSPHERE_PARTICLES(SettingsHubCategory.APPEARANCE),
     APP_HAPTIC_INTENSITY(SettingsHubCategory.APPEARANCE),
     APP_LIVE_UPDATES(SettingsHubCategory.APPEARANCE),
+    APP_CALL_MODE(SettingsHubCategory.APPEARANCE),
+    APP_CALL_LANGUAGE(SettingsHubCategory.APPEARANCE),
+    APP_WATCH_DUCK(SettingsHubCategory.APPEARANCE),
+    APP_READER_STYLE(SettingsHubCategory.APPEARANCE),
+    APP_READER_PAPER(SettingsHubCategory.APPEARANCE),
+    APP_READER_EYE(SettingsHubCategory.APPEARANCE),
+    APP_READER_SCROLL(SettingsHubCategory.APPEARANCE),
+    APP_READER_VOLUME(SettingsHubCategory.APPEARANCE),
 
     // Card 3: 生活与健康感知 (39)
     LIFE_HEALTH_MASTER(SettingsHubCategory.LIFE_HEALTH),
@@ -134,6 +142,9 @@ enum class SettingAnchorKey(
     LIFE_FOREGROUND_ACTIVITY(SettingsHubCategory.LIFE_HEALTH),
     LIFE_ACTIVITY_PRIVACY(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_FOREGROUND_ACTIVITY),
     LIFE_SCREEN_HEARTBEAT(SettingsHubCategory.LIFE_HEALTH),
+    LIFE_DEVICE_STATUS(SettingsHubCategory.LIFE_HEALTH),
+    LIFE_EXTERNAL_ADDRESS(SettingsHubCategory.LIFE_HEALTH),
+    LIFE_EXTERNAL_TILES(SettingsHubCategory.LIFE_HEALTH),
     LIFE_LOCATION_SHARING(SettingsHubCategory.LIFE_HEALTH),
     LIFE_MAP_COORD_CALIBRATION(SettingsHubCategory.LIFE_HEALTH),
 
@@ -193,6 +204,7 @@ sealed interface SearchDestination {
     data object OpenMomentSnap : SearchDestination
     data class GameLaunch(val gameId: String) : SearchDestination
     data class OfflineNote(val noteId: Long) : SearchDestination
+    data class OfflineMoment(val record: com.companion.space.core.model.MomentHistoryRecord) : SearchDestination
     data class OfflineBook(val bookId: Long) : SearchDestination
 }
 
@@ -214,6 +226,7 @@ enum class InlineToggleBinding(val tier: InlineToggleTier) {
     GENTLE_ROUTINE(InlineToggleTier.TIER_1_LOCAL),
     ACTIVITY_PRIVACY(InlineToggleTier.TIER_1_LOCAL),
     SCREEN_HEARTBEAT(InlineToggleTier.TIER_1_LOCAL),
+    DEVICE_STATUS(InlineToggleTier.TIER_1_LOCAL),
     WATCH_AUTO_DUCK(InlineToggleTier.TIER_1_LOCAL),
     READ_EYE_CARE(InlineToggleTier.TIER_1_LOCAL),
     READ_AUTO_SCROLL(InlineToggleTier.TIER_1_LOCAL),
@@ -255,13 +268,7 @@ data class SearchCatalogEntry(
     val emoji: String? = null,
 )
 
-/**
- * Single Source of Truth (SSOT) catalog for all 117 static searchable entries across the app:
- * - 70 Settings screen entries (4 cards + About sub-entries)
- * - 14 Cross-page privacy & scene preferences (location privacy, call, watch, read)
- * - 14 Global quick-jump entries
- * - 19 Built-in companion games loaded dynamically from [BuiltInGamesCatalog.all]
- */
+/** Static settings and deep links. Games are indexed from the current server catalog. */
 object SettingSearchRegistry {
 
     const val PURE_MODE_MAP_GUIDE_ID = "pure_mode_map_guide"
@@ -950,14 +957,46 @@ object SettingSearchRegistry {
         ),
         SearchCatalogEntry(
             id = "life_screen_heartbeat",
-            title = "在线状态同步",
+            title = "打开应用时通知伙伴",
             subtitle = "打开空间时让伙伴知道你来了，绝不录屏或截屏",
             groupLabel = "生活感知",
             bucket = SearchResultBucket.SETTINGS,
-            synonyms = listOf("亮屏", "在线同步", "心跳", "来了", "在线状态"),
+            synonyms = listOf("在线同步", "心跳", "来了", "在线状态"),
             destination = SearchDestination.SettingsAnchor(SettingAnchorKey.LIFE_SCREEN_HEARTBEAT),
             anchorKey = SettingAnchorKey.LIFE_SCREEN_HEARTBEAT,
             inlineToggle = InlineToggleBinding.SCREEN_HEARTBEAT,
+        ),
+        SearchCatalogEntry(
+            id = "life_device_status",
+            title = "共享设备状态",
+            synonyms = listOf("电量", "亮屏"),
+            subtitle = "向小屋同步电量、充电和亮屏状态",
+            groupLabel = "生活感知",
+            bucket = SearchResultBucket.SETTINGS,
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.LIFE_DEVICE_STATUS),
+            anchorKey = SettingAnchorKey.LIFE_DEVICE_STATUS,
+            inlineToggle = InlineToggleBinding.DEVICE_STATUS,
+        ),
+        SearchCatalogEntry(
+            id = "life_external_address",
+            title = "允许外部地名查询",
+            subtitle = "允许手机将当前坐标发送给外部地名服务",
+            groupLabel = "生活感知",
+            bucket = SearchResultBucket.SETTINGS,
+            synonyms = listOf("地名", "地址"),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.LIFE_EXTERNAL_ADDRESS),
+            anchorKey = SettingAnchorKey.LIFE_EXTERNAL_ADDRESS,
+        ),
+        SearchCatalogEntry(
+            id = "life_external_tiles",
+            title = "允许外部底图",
+            subtitle = "允许手机从外部地图服务请求可见区域",
+            groupLabel = "生活感知",
+            bucket = SearchResultBucket.SETTINGS,
+            synonyms = listOf("地图", "底图"),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.LIFE_EXTERNAL_TILES),
+            anchorKey = SettingAnchorKey.LIFE_EXTERNAL_TILES,
+            mapVisibility = MapVisibilityPolicy.REQUIRES_MAP_ENABLED,
         ),
         SearchCatalogEntry(
             id = "life_location_sharing",
@@ -1203,7 +1242,8 @@ object SettingSearchRegistry {
             groupLabel = "通话与影音",
             bucket = SearchResultBucket.SETTINGS,
             synonyms = listOf("说话模式", "按住说话", "持续聆听", "语音模式", "麦克风", "vad", "ptt"),
-            destination = SearchDestination.AppRoute({ AppDestination.call() }),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.APP_CALL_MODE),
+            anchorKey = SettingAnchorKey.APP_CALL_MODE,
         ),
         SearchCatalogEntry(
             id = "call_tts_language",
@@ -1212,7 +1252,8 @@ object SettingSearchRegistry {
             groupLabel = "通话与影音",
             bucket = SearchResultBucket.SETTINGS,
             synonyms = listOf("播报语种", "语音语言", "英文", "日文", "中文", "配音", "tts"),
-            destination = SearchDestination.AppRoute({ AppDestination.call() }),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.APP_CALL_LANGUAGE),
+            anchorKey = SettingAnchorKey.APP_CALL_LANGUAGE,
         ),
         SearchCatalogEntry(
             id = "watch_auto_duck_audio",
@@ -1221,7 +1262,8 @@ object SettingSearchRegistry {
             groupLabel = "通话与影音",
             bucket = SearchResultBucket.SETTINGS,
             synonyms = listOf("自动降音", "降音", "看片声音", "观影降音", "音量压低", "一起看"),
-            destination = SearchDestination.AppRoute({ AppDestination.watch() }),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.APP_WATCH_DUCK),
+            anchorKey = SettingAnchorKey.APP_WATCH_DUCK,
             inlineToggle = InlineToggleBinding.WATCH_AUTO_DUCK,
             priorityBoost = 45,
         ),
@@ -1232,7 +1274,8 @@ object SettingSearchRegistry {
             groupLabel = "阅读设置",
             bucket = SearchResultBucket.SETTINGS,
             synonyms = listOf("字号", "行距", "字体", "排版", "宋体", "黑体", "放大字", "看书设置"),
-            destination = SearchDestination.AppRoute({ AppDestination.read() }),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.APP_READER_STYLE),
+            anchorKey = SettingAnchorKey.APP_READER_STYLE,
         ),
         SearchCatalogEntry(
             id = "read_paper_theme",
@@ -1241,7 +1284,8 @@ object SettingSearchRegistry {
             groupLabel = "阅读设置",
             bucket = SearchResultBucket.SETTINGS,
             synonyms = listOf("纸纹", "阅读背景", "宣纸", "暖杏", "松绿", "夜墨", "护眼背景"),
-            destination = SearchDestination.AppRoute({ AppDestination.read() }),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.APP_READER_PAPER),
+            anchorKey = SettingAnchorKey.APP_READER_PAPER,
         ),
         SearchCatalogEntry(
             id = "read_eye_care_filter",
@@ -1250,7 +1294,8 @@ object SettingSearchRegistry {
             groupLabel = "阅读设置",
             bucket = SearchResultBucket.SETTINGS,
             synonyms = listOf("护眼", "暖光", "滤镜", "护眼模式", "防蓝光", "夜读"),
-            destination = SearchDestination.AppRoute({ AppDestination.read() }),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.APP_READER_EYE),
+            anchorKey = SettingAnchorKey.APP_READER_EYE,
             inlineToggle = InlineToggleBinding.READ_EYE_CARE,
             priorityBoost = 45,
         ),
@@ -1261,7 +1306,8 @@ object SettingSearchRegistry {
             groupLabel = "阅读设置",
             bucket = SearchResultBucket.SETTINGS,
             synonyms = listOf("自动滚屏", "滚屏", "自动翻页", "解放双手", "看书滚动"),
-            destination = SearchDestination.AppRoute({ AppDestination.read() }),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.APP_READER_SCROLL),
+            anchorKey = SettingAnchorKey.APP_READER_SCROLL,
             inlineToggle = InlineToggleBinding.READ_AUTO_SCROLL,
         ),
         SearchCatalogEntry(
@@ -1271,7 +1317,8 @@ object SettingSearchRegistry {
             groupLabel = "阅读设置",
             bucket = SearchResultBucket.SETTINGS,
             synonyms = listOf("音量键翻页", "翻页", "单手看书", "音量翻页", "实体键翻页"),
-            destination = SearchDestination.AppRoute({ AppDestination.read() }),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.APP_READER_VOLUME),
+            anchorKey = SettingAnchorKey.APP_READER_VOLUME,
             inlineToggle = InlineToggleBinding.READ_VOLUME_PAGE_TURN,
         ),
 
@@ -1473,6 +1520,9 @@ object SettingSearchRegistry {
         "now_playing_enabled" to "life_now_playing",
         "gentle_routine_enabled" to "life_gentle_routine",
         "screen_heartbeat_enabled" to "life_screen_heartbeat",
+        "device_status_sharing_enabled" to "life_device_status",
+        "external_address_lookup" to "life_external_address",
+        "external_map_tiles" to "life_external_tiles",
         "life_signals_enabled" to "life_signals_master",
         "life_signal_enabled_categories" to "life_cat_food_delivery",
         "life_signal_custom_packages" to "life_custom_app_whitelist",

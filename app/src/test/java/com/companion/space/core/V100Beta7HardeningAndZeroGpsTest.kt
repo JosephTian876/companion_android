@@ -324,6 +324,19 @@ class V100Beta7HardeningAndZeroGpsTest {
                 deviceName = "Android Test",
             )
             assertNotNull(healthReq)
+            val sleepRead = HealthConnectRawRead(
+                available = true, sleepMinutes = 440, sleepBedtimeSec = 1000.0, sleepWaketimeSec = 27400.0,
+            )
+            fun partial(patch: Boolean) = HealthTelemetryRepositoryImpl.buildHealthSnapshotRequest(
+                "2026-12-12", HealthSummarySnapshot(lastNightSleepHours = 7.3),
+                sleepRead, 1_765_530_000.0, "Asia/Shanghai", patchSupported = patch,
+            )
+            assertTrue(partial(false) == null)
+            val acceptedSleep = partial(true)!!.days.single()
+            assertEquals(listOf("sleep"), acceptedSleep.updateFields)
+            assertEquals(440, acceptedSleep.sleep?.asleepMin)
+            assertTrue(acceptedSleep.sleep?.bedtime == null && acceptedSleep.sleep?.waketime == null)
+            assertTrue(partial(true)!!.requestId != partial(true)!!.requestId)
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)
@@ -402,6 +415,17 @@ class V100Beta7HardeningAndZeroGpsTest {
             assertNotNull(memSummary)
             assertEquals(12, memSummary!!.totalMemories)
             assertEquals("喜欢热拿铁少糖", memSummary.highlights.first().displayText)
+
+            server.enqueue(MockResponse().setResponseCode(503).setBody("""{"ok":false,"code":"summary_read_failed"}"""))
+            val transient = api.fetchMemorySummary(baseUrl, "sess_1")
+            assertTrue(transient is GatewayResult.Error)
+            assertTrue(capCache.get(baseUrl).memorySummarySupported)
+            server.enqueue(MockResponse().setBody("""{"ok":true,"data":{"available":true,"total_memories":0,"counts":{}}}"""))
+            val empty = api.fetchMemorySummary(baseUrl, "sess_1")
+            assertTrue(empty is GatewayResult.Success && empty.data?.totalMemories == 0)
+            server.enqueue(MockResponse().setResponseCode(403).setBody("""{"ok":false,"code":"memory_read_denied"}"""))
+            val denied = api.fetchMemorySummary(baseUrl, "sess_1")
+            assertTrue(denied is GatewayResult.Error && denied.httpCode == 403)
 
             // 5. CompanionEventsSocket strips `ext.map.` prefix for live map events
             val socket = CompanionEventsSocket(OkHttpClient(), testJson, IoHostValidator())

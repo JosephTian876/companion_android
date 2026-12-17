@@ -32,10 +32,7 @@ class LocationHeartbeatWorker @AssistedInject constructor(
 
         // Safely recover Foreground Service after 1-hour stealth expires, strictly passing
         // `fromBackground = true` so Android 12–16 background FGS permission gates are honored.
-        if (!LocationShareService.isServiceRunning) {
-            LocationShareService.startServiceSafely(applicationContext, fromBackground = true)
-        }
-
+        if (!locationRepository.recoverSharing(settings.locationGrantId)) return Result.success()
         val heartbeat = locationRepository.sendHeartbeat()
         return when (heartbeat) {
             is GatewayResult.Success -> {
@@ -44,7 +41,7 @@ class LocationHeartbeatWorker @AssistedInject constructor(
             }
             is GatewayResult.Error -> {
                 if (heartbeat.reacquireLocation) {
-                    val upload = locationRepository.uploadCurrentLocationNow()
+                    val upload = locationRepository.reacquireExpiredLocation()
                     dozeHeartbeatScheduler.scheduleNextDozeAlarm()
                     if (upload is GatewayResult.Success) Result.success() else Result.retry()
                 } else if (heartbeat.httpCode in 400..499 && heartbeat.httpCode != 429) {

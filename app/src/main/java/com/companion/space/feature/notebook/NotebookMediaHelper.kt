@@ -70,7 +70,6 @@ object NotebookFormatter {
         return listOf(header, body, tagLine)
             .filter { it.isNotBlank() }
             .joinToString("\n")
-            .take(1500)
     }
 
     fun buildMomentRequest(
@@ -90,7 +89,7 @@ object NotebookFormatter {
             else -> "text"
         }
         val locationPayload = locationSnapshot?.takeIf {
-            it.available && (it.latitude != 0.0 || it.longitude != 0.0)
+            entry.locationLabel.isNotBlank() && it.available && (it.latitude != 0.0 || it.longitude != 0.0)
         }?.let {
             MomentLocationPayload(
                 latitude = it.latitude,
@@ -113,7 +112,7 @@ object NotebookFormatter {
             durationSeconds = audioDurationSec,
             capturedAt = (entry.effectiveUpdatedAtMs.takeIf { it > 0L } ?: nowMs) / 1000.0,
             location = locationPayload,
-            weatherHint = entry.weatherLabel.trim(),
+            weatherHint = entry.weatherLabel.trim().takeIf { locationPayload != null }.orEmpty(),
             pinToMap = false,
             deliverToChat = true,
             idempotencyKey = idempotencyKey?.takeIf { it.isNotBlank() },
@@ -124,7 +123,7 @@ object NotebookFormatter {
             },
             audioBase64 = if (isAudio) mediaBase64 else null,
             audioDurationSec = audioDurationSec,
-            transcript = if (isAudio) entry.content.trim().takeIf { it.isNotBlank() } else null,
+            transcript = null,
         )
     }
 }
@@ -161,17 +160,24 @@ object NotebookMediaStorage {
             val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, opts)
             } ?: return@runCatching null
-            val outFile = File(mediaDir(context), "note_img_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 86, fos)
+            val outFile = File.createTempFile("note_img_", ".jpg", mediaDir(context))
+            try {
+                FileOutputStream(outFile).use { fos ->
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 86, fos))
+                }
+                check(outFile.length() > 0)
+                outFile.absolutePath
+            } catch (failure: Exception) {
+                outFile.delete()
+                throw failure
+            } finally {
+                bitmap.recycle()
             }
-            bitmap.recycle()
-            outFile.absolutePath
         }.getOrNull()
     }
 
     fun newVoiceMemoFile(context: Context): File =
-        File(mediaDir(context), "note_voice_${System.currentTimeMillis()}.m4a")
+        File(mediaDir(context), "note_voice_" + java.util.UUID.randomUUID() + ".m4a")
 
     suspend fun encodeAttachmentForMoment(
         imagePath: String,

@@ -60,7 +60,13 @@ data class DiaryEntry(
     val isDraft: Boolean = false,
     val syncedAtMs: Long = 0L,
     val syncMomentId: String = "",
+    val stableId: String = java.util.UUID.randomUUID().toString(),
+    val delivery: String = "",
+    val sharePairing: String = "",
 ) {
+    fun pendingFor(pairing: String): Boolean =
+        pairing.isNotBlank() && sharePairing == pairing && syncStatus == NoteSyncStatus.PENDING_SYNC
+
     val tags: List<String>
         get() = tagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
@@ -72,6 +78,15 @@ data class DiaryEntry(
             syncedAtMs > 0L -> NoteSyncStatus.SYNCED
             syncMomentId == PENDING_SYNC_MARKER -> NoteSyncStatus.PENDING_SYNC
             else -> NoteSyncStatus.LOCAL_ONLY
+        }
+
+    val deliveryLabel: String
+        get() = when (delivery) {
+            "checking" -> "送达待确认"
+            "paused" -> "仅本机 · 分享已暂停"
+            "received" -> "小屋已收 · 对话未确认"
+            "modified" -> "有本机修改"
+            else -> syncStatus.label
         }
 
     val wordCount: Int
@@ -127,6 +142,8 @@ data class LocalBookRecord(
     val totalParagraphs: Int = 0,
     val localPath: String = "",
     val syncedToServer: Boolean = false,
+    val syncPairing: String = "",
+    val serverBookId: String = "",
     val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -172,6 +189,8 @@ data class HealthSummarySnapshot(
     val latestExerciseMinutes: Int? = null,
     val latestExerciseTitle: String? = null,
     val syncedAtMs: Long = 0L,
+    val confirmedAtMs: Long = 0L,
+    val pairingId: String = "",
     val dateIso: String = "",
     val stepsSource: StepsSource = StepsSource.NONE,
     val syncState: HealthSyncState = HealthSyncState.DISABLED,
@@ -212,7 +231,7 @@ data class DiscoveredGateway(
     val host: String,
     val port: Int,
 ) {
-    val baseUrl: String get() = "http://$host:$port"
+    val baseUrl: String get() = java.net.URI("http", null, host, port, null, null, null).toASCIIString()
 }
 
 enum class ConnectionState {
@@ -233,4 +252,22 @@ data class AuthState(
     val deviceId: String = "",
     val apiVersion: String = "1.0",
     val statusMessage: String = "",
-)
+    /** Changes on explicit pairing, even when reconnecting to the same address. */
+    val pairingId: String = "",
+    val gatewayId: String = "",
+    val personaId: String = "",
+    val momentReceipts: Boolean = false,
+    val locationReceipts: Boolean = false,
+    val travelPlanRevision: Boolean = false,
+    val healthSnapshotPatch: Boolean = false,
+) {
+    val hasSession: Boolean
+        get() = connectionState == ConnectionState.CONNECTED_V1 ||
+            connectionState == ConnectionState.CONNECTED_V2 ||
+            connectionState == ConnectionState.RECONNECTING ||
+            (connectionState == ConnectionState.OFFLINE && pairingId.isNotBlank())
+
+    val hasVerifiedOwner: Boolean
+        get() = hasSession && pairingId.isNotBlank() && gatewayId.isNotBlank() &&
+            userId.isNotBlank() && personaId.isNotBlank()
+}

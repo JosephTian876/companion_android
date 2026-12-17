@@ -1,7 +1,6 @@
 package com.companion.space.feature.settings
 
 import android.content.Context
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.space.core.backup.TimeCapsuleBackupManager
@@ -45,6 +44,7 @@ import com.companion.space.ui.theme.AvatarDynamicThemeEngine
 import com.companion.space.widget.WidgetStateStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -54,6 +54,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import javax.inject.Inject
 
@@ -66,6 +68,7 @@ data class SettingsUiState(
     val isPromotedLiveUpdatesSupported: Boolean = false,
     val permissions: SystemPermissionSnapshot = SystemPermissionSnapshot(),
     val pairedDevices: List<PairedDeviceInfo> = emptyList(),
+    val deviceListMessage: String? = "展开后查询已配对设备",
     val diagnosticItems: List<DiagnosticCheckItem> = emptyList(),
     val isRunningDiagnostics: Boolean = false,
     val isSyncingHealth: Boolean = false,
@@ -76,7 +79,6 @@ data class SettingsUiState(
     val serverMapAvailable: Boolean = false,
     val gameFeatureMode: GameFeatureMode = GameFeatureMode.AUTO,
     val serverGamesAvailable: Boolean = false,
-    val isCapsuleBusy: Boolean = false,
     val statusMessage: String? = null,
 ) {
     val displayRoleName: String
@@ -98,10 +100,12 @@ data class SettingsUiState(
 }
 
 private data class SettingsLocalState(
+    val deviceListPairing: String = "",
     val isHealthConnectAvailable: Boolean = false,
     val isPromotedLiveUpdatesSupported: Boolean = false,
     val permissions: SystemPermissionSnapshot = SystemPermissionSnapshot(),
     val pairedDevices: List<PairedDeviceInfo> = emptyList(),
+    val deviceListMessage: String? = "展开后查询已配对设备",
     val diagnosticItems: List<DiagnosticCheckItem> = emptyList(),
     val isRunningDiagnostics: Boolean = false,
     val isSyncingHealth: Boolean = false,
@@ -110,7 +114,6 @@ private data class SettingsLocalState(
     val serverCapabilities: ServerCapabilities = ServerCapabilities(),
     val serverMapAvailable: Boolean = false,
     val serverGamesAvailable: Boolean = false,
-    val isCapsuleBusy: Boolean = false,
     val statusMessage: String? = null,
 )
 
@@ -246,7 +249,8 @@ class SettingsViewModel private constructor(
             isHealthConnectAvailable = extra.isHealthConnectAvailable,
             isPromotedLiveUpdatesSupported = extra.isPromotedLiveUpdatesSupported,
             permissions = extra.permissions,
-            pairedDevices = extra.pairedDevices,
+            pairedDevices = extra.pairedDevices.takeIf { extra.deviceListPairing == auth.pairingId }.orEmpty(),
+            deviceListMessage = if (extra.deviceListPairing == auth.pairingId) extra.deviceListMessage else "请重新查询设备",
             diagnosticItems = extra.diagnosticItems,
             isRunningDiagnostics = extra.isRunningDiagnostics,
             isSyncingHealth = extra.isSyncingHealth,
@@ -257,7 +261,6 @@ class SettingsViewModel private constructor(
             serverMapAvailable = extra.serverMapAvailable,
             gameFeatureMode = settings.gameFeatureMode,
             serverGamesAvailable = extra.serverGamesAvailable,
-            isCapsuleBusy = extra.isCapsuleBusy,
             statusMessage = extra.statusMessage,
         )
     }.stateIn(
@@ -325,7 +328,7 @@ class SettingsViewModel private constructor(
                 .getOrDefault(false)
             val perms = runCatching { systemPermissionChecker.checkAll() }
                 .getOrDefault(SystemPermissionSnapshot())
-            val sysCtx = runCatching { systemContextSignalManager?.refreshSnapshot() }.getOrNull()
+            val sysCtx = systemContextSignalManager?.snapshot?.value
             local.update {
                 it.copy(
                     isHealthConnectAvailable = hcAvail,
@@ -366,96 +369,107 @@ class SettingsViewModel private constructor(
         viewModelScope.launch {
             val perms = runCatching { systemPermissionChecker.checkAll() }
                 .getOrDefault(SystemPermissionSnapshot(hasLocationPermission = granted))
-            val effectiveGranted = granted || perms.hasLocationPermission
-            local.update { it.copy(permissions = perms.copy(hasLocationPermission = effectiveGranted)) }
-
-            if (effectiveGranted) {
-                val targetMode = pendingMode ?: privacySettingsRepository.currentSettings().effectiveLocationShareMode
-                    .takeIf { it != LocationShareMode.OFF }
-                if (targetMode != null) {
-                    locationRepository.setLocationShareMode(targetMode)
-                    privacySettingsRepository.update {
-                        it.copy(
-                            locationSharingEnabled = true,
-                            locationShareMode = targetMode,
-                        )
-                    }
-                    locationRepository.requestImmediateLocationSync()
-                }
-                local.update { it.copy(statusMessage = "已获得定位权限，正在同步当前位置…") }
-            } else {
-                local.update { it.copy(statusMessage = "尚未授予定位权限，允许定位后即可同步当前位置") }
+            local.update { it.copy(permissions = perms) }
+            when {
+                pendingMode == LocationShareMode.OFF -> setLocationShareMode(LocationShareMode.OFF)
+                !granted -> showStatusHint("尚未授予定位权限，已保留原共享设置")
+                pendingMode != null -> setLocationShareMode(pendingMode)
+                else -> showStatusHint("已授予定位权限，位置共享设置保持不变")
             }
         }
     }
+
+    private val aliasWrites = Mutex()
+    private var aliasEdit = 0L
 
     fun saveRoleAlias(alias: String) {
         val clean = alias.trim()
+        if (clean.codePointCount(0, clean.length) > 12 || clean.any { it.isISOControl() }) {
+            return showStatusHint("称呼最多 12 个字符，请勿换行")
+        }
+        val pairing = authRepository.authState.value.pairingId
+        val edit = ++aliasEdit
         viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(customRoleAlias = clean) }
-            when (val res = companionRepository.updateRoleAlias(clean)) {
-                is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                    local.update { it.copy(statusMessage = "已更新伙伴称呼为「${res.data.ifBlank { clean.ifBlank { "默认称呼" } }}」") }
+            aliasWrites.withLock {
+                if (aliasEdit != edit || authRepository.authState.value.pairingId != pairing) return@withLock
+                val result = companionRepository.updateRoleAlias(clean)
+                if (aliasEdit != edit || authRepository.authState.value.pairingId != pairing) return@withLock
+                privacySettingsRepository.update {
+                    if (it.pairingId == pairing) it.copy(customRoleAlias = clean) else it
                 }
+                val message = when (result) {
+                    is GatewayResult.Success -> if (clean.isBlank()) "已恢复默认称呼" else "已更新伙伴称呼为「$clean」"
+                    is GatewayResult.Error -> "已更新本机称呼，小屋尚未确认，请检查版本和连接"
+                }
+                hapticEngine.perform(HapticEmotion.TAB_TICK)
+                showStatusHint(message)
+            }
+        }
+    }
 
-                is GatewayResult.Error -> {
-                    local.update {
-                        it.copy(statusMessage = "已保存在本机（电脑端小屋同步稍后重试：${res.message}）")
-                    }
+    private var deviceQuery = 0L
+
+    fun loadPairedDevices() {
+        val query = ++deviceQuery
+        val pairing = authRepository.authState.value.pairingId
+        local.update { it.copy(pairedDevices = emptyList(), deviceListPairing = pairing, deviceListMessage = "正在查询设备…") }
+        viewModelScope.launch {
+            val result = authRepository.listPairedDevices()
+            if (deviceQuery != query || authRepository.authState.value.pairingId != pairing) return@launch
+            local.update {
+                when (result) {
+                    is GatewayResult.Success -> it.copy(pairedDevices = result.data, deviceListMessage = null)
+                    is GatewayResult.Error -> it.copy(deviceListMessage = result.message.ifBlank { "获取已配对设备失败" })
                 }
             }
         }
     }
 
-    fun loadPairedDevices() {
+    fun revokeTrustedHost(host: String) {
         viewModelScope.launch {
-            when (val res = authRepository.listPairedDevices()) {
-                is GatewayResult.Success -> {
-                    local.update { it.copy(pairedDevices = res.data) }
-                }
-
-                is GatewayResult.Error -> {
-                    local.update { it.copy(statusMessage = res.message.ifBlank { "获取已配对设备失败" }) }
-                }
-            }
+            val removed = runCatching { authRepository.revokeTrustedHost(host) }
+            showStatusHint(if (removed.isSuccess) "已撤销该主机的 HTTP 例外" else "未能保存撤销结果，请重试")
         }
     }
 
     fun revokeDevice(deviceId: String) {
+        val pairing = authRepository.authState.value.pairingId
         viewModelScope.launch {
-            when (val res = authRepository.revokeDevice(deviceId)) {
+            val result = authRepository.revokeDevice(deviceId)
+            if (authRepository.authState.value.pairingId != pairing) return@launch
+            when (result) {
                 is GatewayResult.Success -> {
+                    deviceQuery++
                     hapticEngine.perform(HapticEmotion.TAB_TICK)
                     local.update { cur ->
                         cur.copy(
                             pairedDevices = cur.pairedDevices.filterNot { it.deviceId == deviceId },
+                            deviceListMessage = null,
                             statusMessage = "已撤销该设备授权",
                         )
                     }
                 }
-
-                is GatewayResult.Error -> {
-                    local.update { it.copy(statusMessage = res.message.ifBlank { "撤销设备失败" }) }
-                }
+                is GatewayResult.Error -> local.update { it.copy(statusMessage = result.message.ifBlank { "撤销设备失败" }) }
             }
         }
     }
 
     fun signOut() {
+        deviceQuery++
+        local.update { it.copy(pairedDevices = emptyList(), deviceListMessage = "正在断开连接…") }
         viewModelScope.launch {
             companionRepository.stopRealtimePush()
-            locationRepository.stopSharing()
-            when (val res = authRepository.signOut(revokeRefresh = true)) {
-                is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                    local.update { it.copy(pairedDevices = emptyList(), statusMessage = "已安全断开与电脑端小屋的连接") }
-                }
-
-                is GatewayResult.Error -> {
-                    local.update { it.copy(statusMessage = res.message.ifBlank { "退出完成，本地凭证已清理" }) }
-                }
+            val locationStopped = runCatching { locationRepository.stopSharing() }.isSuccess
+            val result = authRepository.signOut(revokeRefresh = true)
+            if (authRepository.authState.value.hasSession) return@launch
+            val message = when {
+                !locationStopped -> "本机已断开，请检查定位服务是否已停止"
+                result is GatewayResult.Success && result.data -> "本机已断开，电脑端已确认退出"
+                result is GatewayResult.Error && result.errorCode == "local_cleanup_failed" -> result.message
+                else -> "本机已断开，电脑端状态尚未确认"
             }
+            hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
+            local.update { it.copy(deviceListMessage = "请先配对", statusMessage = message) }
         }
     }
 
@@ -503,9 +517,14 @@ class SettingsViewModel private constructor(
     fun runDiagnostics() {
         if (local.value.isRunningDiagnostics) return
         viewModelScope.launch {
-            local.update { it.copy(isRunningDiagnostics = true) }
+            val pairing = authRepository.authState.value.pairingId
+            local.update { it.copy(isRunningDiagnostics = true, diagnosticItems = emptyList()) }
             val rawItems = runCatching { diagnosticsRepository.runFullChainHealthCheck() }
                 .getOrElse { emptyList() }
+            if (authRepository.authState.value.pairingId != pairing) {
+                local.update { it.copy(isRunningDiagnostics = false, statusMessage = "配对已变更，请重新检测") }
+                return@launch
+            }
             val currentMode = privacySettingsRepository.currentSettings().mapFeatureMode
             val effectiveMap = currentMode.resolveEffectiveEnabled(local.value.serverMapAvailable)
             val normalized = DiagnosticsPureCompanionFilter.normalize(rawItems, effectiveMap)
@@ -525,29 +544,30 @@ class SettingsViewModel private constructor(
     // Explicit Privacy Opt-In Setters (ALL default OFF)
     fun setHealthConnectEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            privacySettingsRepository.update { cur ->
-                val allSubOff = !cur.healthStepsEnabled &&
-                    !cur.healthSleepEnabled &&
-                    !cur.healthHeartRateEnabled &&
-                    !cur.healthBloodPressureEnabled &&
-                    !cur.healthExerciseEnabled
-                cur.copy(
-                    healthConnectEnabled = enabled,
-                    healthStepsEnabled = when {
-                        !enabled -> false
-                        allSubOff -> true
-                        else -> cur.healthStepsEnabled
-                    },
-                    healthSleepEnabled = if (!enabled) false else cur.healthSleepEnabled,
-                    healthHeartRateEnabled = if (!enabled) false else cur.healthHeartRateEnabled,
-                    healthBloodPressureEnabled = if (!enabled) false else cur.healthBloodPressureEnabled,
-                    healthExerciseEnabled = if (!enabled) false else cur.healthExerciseEnabled,
-                )
-            }
+            privacySettingsRepository.update { it.withHealthEnabled(enabled) }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
-            if (enabled) {
-                syncHealthNow()
-            }
+            if (enabled) showStatusHint("请选择希望共享的健康摘要")
+        }
+    }
+
+    fun setHealthAverageRateEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacySettingsRepository.update { it.copy(healthAverageRateEnabled = enabled) }
+            if (enabled) syncHealthNow()
+        }
+    }
+
+    fun setHealthWorkoutDetailsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacySettingsRepository.update { it.copy(healthWorkoutDetailsEnabled = enabled && it.healthExerciseEnabled) }
+            if (enabled) syncHealthNow()
+        }
+    }
+
+    fun setHealthBackgroundEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacySettingsRepository.update { it.copy(healthBackgroundEnabled = enabled) }
+            refreshSystemPermissions()
         }
     }
 
@@ -581,7 +601,10 @@ class SettingsViewModel private constructor(
 
     fun setHealthExerciseEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(healthExerciseEnabled = enabled) }
+            privacySettingsRepository.update { it.copy(
+                healthExerciseEnabled = enabled,
+                healthWorkoutDetailsEnabled = enabled && it.healthWorkoutDetailsEnabled,
+            ) }
             if (enabled) syncHealthNow()
         }
     }
@@ -590,9 +613,6 @@ class SettingsViewModel private constructor(
     fun setLifeSignalsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             privacySettingsRepository.update { it.copy(lifeSignalsEnabled = enabled) }
-            if (!enabled) {
-                lifeSignalPipeline?.clearAllState()
-            }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
         }
     }
@@ -634,12 +654,18 @@ class SettingsViewModel private constructor(
     }
 
     fun addCustomLifeSignalPackage(packageName: String) {
-        val clean = packageName.trim()
-        if (clean.isBlank()) return
+        val clean = com.companion.space.core.model.normalizedPackageName(packageName)
+            ?: return showStatusHint("每次只能添加一个完整应用包名")
         viewModelScope.launch {
-            privacySettingsRepository.update { cur ->
-                val exists = cur.lifeSignalCustomPackages.any { it.equals(clean, ignoreCase = true) }
-                if (exists) cur else cur.copy(lifeSignalCustomPackages = cur.lifeSignalCustomPackages + clean)
+            val added = runCatching {
+                privacySettingsRepository.update { cur ->
+                    if (clean in cur.lifeSignalCustomPackages) cur
+                    else cur.copy(lifeSignalCustomPackages = cur.lifeSignalCustomPackages + clean)
+                }
+            }
+            if (added.isFailure) {
+                showStatusHint("应用未添加，请稍后重试")
+                return@launch
             }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             local.update { it.copy(statusMessage = "已添加到自定义感知列表：$clean") }
@@ -702,8 +728,11 @@ class SettingsViewModel private constructor(
         }
     }
 
-    fun runNotificationLabSimulation(sample: LocalNotificationLabBuffer.SimulatorSample) {
-        val current = uiState.value.settings
+    fun runNotificationLabSimulation(
+        sample: LocalNotificationLabBuffer.SimulatorSample,
+        preview: LifeSignalDetailLevel,
+    ) {
+        val current = uiState.value.settings.copy(lifeSignalDetailLevel = preview)
         val pipeline = lifeSignalPipeline
         if (pipeline != null) {
             pipeline.runOfflineSimulation(sample, current)
@@ -738,16 +767,9 @@ class SettingsViewModel private constructor(
             local.update { it.copy(isSyncingHealth = true, statusMessage = null) }
             when (val res = healthTelemetryRepository.syncHealthIfEnabled()) {
                 is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.MOMENT_SENT)
                     val snap = res.data
-                    val msg = if (snap.todaySteps != null) {
-                        val sourceTag = snap.stepsSource.displayLabel
-                        "身心数据已同步（今日 ${snap.todaySteps} 步 · $sourceTag）"
-                    } else if (snap.statusDetail.isNotBlank()) {
-                        snap.statusDetail
-                    } else {
-                        "身心数据同步完成"
-                    }
+                    hapticEngine.perform(if (snap.confirmedAtMs > 0L) HapticEmotion.MOMENT_SENT else HapticEmotion.TAB_TICK)
+                    val msg = snap.statusDetail.ifBlank { "已更新本机摘要" }
                     local.update {
                         it.copy(
                             isSyncingHealth = false,
@@ -783,57 +805,31 @@ class SettingsViewModel private constructor(
     }
 
     fun setLocationSharingEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            if (enabled) {
-                val currentMode = privacySettingsRepository.currentSettings().locationShareMode
-                val targetMode = if (currentMode == LocationShareMode.OFF) {
-                    LocationShareMode.CONTINUOUS_BACKGROUND
-                } else {
-                    currentMode
-                }
-                locationRepository.setLocationShareMode(targetMode)
-                privacySettingsRepository.update {
-                    it.copy(
-                        locationSharingEnabled = true,
-                        locationShareMode = targetMode,
-                    )
-                }
-                val perms = runCatching { systemPermissionChecker.checkAll() }
-                    .getOrDefault(local.value.permissions)
-                local.update { it.copy(permissions = perms) }
-                if (perms.hasLocationPermission) {
-                    locationRepository.requestImmediateLocationSync()
-                }
-            } else {
-                locationRepository.stopSharing()
-                privacySettingsRepository.update {
-                    it.copy(
-                        locationSharingEnabled = false,
-                        locationShareMode = LocationShareMode.OFF,
-                    )
-                }
-            }
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-        }
+        setLocationShareMode(if (enabled) LocationShareMode.FOREGROUND_ONLY else LocationShareMode.OFF)
     }
 
     fun setLocationShareMode(mode: LocationShareMode) {
         viewModelScope.launch {
-            locationRepository.setLocationShareMode(mode)
-            privacySettingsRepository.update {
-                it.copy(
-                    locationSharingEnabled = mode != LocationShareMode.OFF,
-                    locationShareMode = mode,
-                )
-            }
-            val perms = runCatching { systemPermissionChecker.checkAll() }
-                .getOrDefault(local.value.permissions)
-            local.update { it.copy(permissions = perms) }
-            if (mode != LocationShareMode.OFF && perms.hasLocationPermission) {
-                locationRepository.requestImmediateLocationSync()
+            val saved = runCatching { locationRepository.setLocationShareMode(mode) }
+            if (saved.isFailure) {
+                showStatusHint("暂时无法更改位置共享，请稍后重试")
+                return@launch
             }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
+            refreshSystemPermissions()
         }
+    }
+
+    fun setDeviceStatusSharing(enabled: Boolean) {
+        viewModelScope.launch { privacySettingsRepository.update { it.copy(deviceStatusSharingEnabled = enabled) } }
+    }
+
+    fun setExternalAddressLookup(enabled: Boolean) {
+        viewModelScope.launch { privacySettingsRepository.update { it.copy(externalAddressLookup = enabled) } }
+    }
+
+    fun setExternalMapTiles(enabled: Boolean) {
+        viewModelScope.launch { privacySettingsRepository.update { it.copy(externalMapTiles = enabled) } }
     }
 
     fun setScreenHeartbeatEnabled(enabled: Boolean) {
@@ -955,48 +951,80 @@ class SettingsViewModel private constructor(
         }
     }
 
+    internal fun updateInteractionPreference(change: (PrivacySettings) -> PrivacySettings) {
+        viewModelScope.launch { privacySettingsRepository.update(change) }
+    }
+
     fun setFrostedDepth(depth: Float) {
         viewModelScope.launch {
             privacySettingsRepository.update { it.copy(frostedDepth = depth.coerceIn(0f, 1f)) }
         }
     }
 
-    fun setCustomAvatarPath(path: String) {
-        val cleanPath = path.trim()
-        viewModelScope.launch {
-            val currentSettings = privacySettingsRepository.currentSettings()
-            privacySettingsRepository.update { it.copy(customAvatarPath = cleanPath) }
-            appContext?.let { ctx ->
-                val seedArgb = if (currentSettings.dynamicAvatarThemeEnabled) {
-                    val avatarSource = resolveActiveAvatarSource(
-                        customPath = cleanPath,
-                        presenceUrl = companionRepository.presence.value.avatarUrl,
-                        context = ctx,
-                    )
-                    runCatching {
-                        AvatarDynamicThemeEngine.extractSeedFromAvatarSource(avatarSource)?.seedColor
-                    }.getOrNull()?.let {
-                        AvatarDynamicThemeEngine.toOpaqueArgb(it).toLong() and 0xFFFFFFFFL
-                    }
-                } else {
-                    null
-                }
-                runCatching {
-                    WidgetStateStore.updateThemeAndAppearance(
-                        context = ctx,
-                        customAvatarPath = cleanPath,
-                        dynamicSeedArgb = seedArgb,
-                        clearDynamicSeed = currentSettings.dynamicAvatarThemeEnabled && seedArgb == null,
-                    )
-                }
-            }
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            local.update {
-                it.copy(
-                    statusMessage = if (cleanPath.isBlank()) "已恢复同步默认头像" else "已更新本地伙伴头像并同步至桌面小组件",
+    private val mediaStore = appContext?.let { context ->
+        AppearanceMediaStore(File(context.filesDir, "custom_media"), privacySettingsRepository) { settings ->
+            val seed = if (settings.dynamicAvatarThemeEnabled) {
+                val source = resolveActiveAvatarSource(
+                    settings.customAvatarPath,
+                    companionRepository.presence.value.avatarUrl,
+                    context,
                 )
-            }
+                AvatarDynamicThemeEngine.extractSeedFromAvatarSource(source)?.seedColor?.let {
+                    AvatarDynamicThemeEngine.toOpaqueArgb(it).toLong() and 0xFFFFFFFFL
+                }
+            } else null
+            WidgetStateStore.updateThemeAndAppearance(
+                context = context,
+                accentPalette = settings.accentPalette,
+                themeMode = settings.themeMode,
+                customAvatarPath = settings.customAvatarPath,
+                dynamicSeedArgb = seed,
+                clearDynamicSeed = seed == null,
+            )
         }
+    }
+
+    internal suspend fun saveAppearance(
+        target: LocalMediaCropTarget,
+        expected: String,
+        frame: CropFrame?,
+    ): String? = changeAppearance(if (frame == null) "已恢复默认图片" else "已保存裁剪效果") {
+        it.replace(target, expected, frame)
+    }
+
+    fun clearCustomAvatar(expected: String) {
+        viewModelScope.launch {
+            saveAppearance(LocalMediaCropTarget.AVATAR, expected, null)?.let(::showStatusHint)
+        }
+    }
+
+    fun safeResetUiPreservingTokens(expected: PrivacySettings) {
+        viewModelScope.launch {
+            changeAppearance("已恢复默认外观，配对和共享设置保留") { it.reset(expected) }?.let(::showStatusHint)
+        }
+    }
+
+    private suspend fun changeAppearance(
+        message: String,
+        apply: suspend (AppearanceMediaStore) -> AppearanceChange,
+    ): String? {
+        val store = mediaStore ?: return "暂时无法打开本机图片目录"
+        val change = try {
+            apply(store)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: AppearanceConflict) {
+            return "外观正在保存或已有变化，请重新打开后再试"
+        } catch (_: Exception) {
+            return "未能保存，请检查可用空间后重试"
+        }
+        showStatusHint(buildString {
+            append(message)
+            if (change.widgetPending) append("。桌面小组件尚未刷新")
+            if (change.cleanupPending) append("。部分旧图片未清理")
+        })
+        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+        return null
     }
 
     private fun resolveActiveAvatarSource(
@@ -1008,56 +1036,7 @@ class SettingsViewModel private constructor(
         if (custom.isNotBlank()) return custom
         val fromPresence = presenceUrl.trim()
         if (fromPresence.isNotBlank()) return fromPresence
-        val synced = File(context.filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
-        return if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
-    }
-
-    fun setDayWallpaperPath(path: String) {
-        viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(dayWallpaperPath = path.trim()) }
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            local.update {
-                it.copy(
-                    statusMessage = if (path.isBlank()) "已恢复默认浅色背景" else "已设置浅色日间壁纸",
-                )
-            }
-        }
-    }
-
-    fun setNightWallpaperPath(path: String) {
-        viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(nightWallpaperPath = path.trim()) }
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            local.update {
-                it.copy(
-                    statusMessage = if (path.isBlank()) "已恢复默认暗夜背景" else "已设置深色夜间壁纸",
-                )
-            }
-        }
-    }
-
-    /**
-     * Safe UI & cache reset strictly preserving Keystore pairing tokens and gateway endpoints.
-     */
-    fun safeResetUiPreservingTokens() {
-        viewModelScope.launch {
-            privacySettingsRepository.resetUiPreferencesPreservingConnection()
-            appContext?.let { ctx ->
-                runCatching {
-                    WidgetStateStore.updateThemeAndAppearance(
-                        context = ctx,
-                        accentPalette = AccentPalettePreset.BOTANICAL_JADE,
-                        themeMode = ThemeMode.SYSTEM,
-                        customAvatarPath = "",
-                        clearDynamicSeed = true,
-                    )
-                }
-            }
-            hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-            local.update {
-                it.copy(statusMessage = "已清理临时缓存并恢复默认外观，电脑端连接已完整保留")
-            }
-        }
+        return CompanionAvatarSyncer.localPath(context, authRepository.authState.value.pairingId)
     }
 
     fun setAtmosphereParticlesEnabled(enabled: Boolean) {
@@ -1066,11 +1045,21 @@ class SettingsViewModel private constructor(
         }
     }
 
+    private var hapticEdit = 0L
+    private val hapticWrites = Mutex()
+
     fun setHapticIntensity(intensity: HapticIntensity) {
+        val edit = ++hapticEdit
         viewModelScope.launch {
-            privacySettingsRepository.update { it.copy(hapticIntensity = intensity) }
-            if (intensity != HapticIntensity.OFF) {
-                hapticEngine.perform(HapticEmotion.COMPANION_REPLY)
+            hapticWrites.withLock {
+                if (edit != hapticEdit) return@withLock
+                try {
+                    privacySettingsRepository.update { it.copy(hapticIntensity = intensity) }
+                } catch (_: java.io.IOException) {
+                    if (edit == hapticEdit) showStatusHint("触觉强度未保存，请重试")
+                    return@withLock
+                }
+                if (edit == hapticEdit && intensity != HapticIntensity.OFF) hapticEngine.preview(intensity)
             }
         }
     }
@@ -1086,81 +1075,16 @@ class SettingsViewModel private constructor(
         }
     }
 
-    fun exportTimeCapsule(targetUri: Uri, passphrase: String) {
-        val manager = timeCapsuleBackupManager
-        val ctx = appContext
-        if (manager == null || ctx == null) {
-            local.update { it.copy(statusMessage = "备份模块尚未就绪，请稍后再试") }
-            return
-        }
-        viewModelScope.launch {
-            local.update { it.copy(isCapsuleBusy = true) }
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val out = ctx.contentResolver.openOutputStream(targetUri)
-                        ?: throw IllegalStateException("无法打开目标文件，请重新选择保存位置")
-                    out.use { stream ->
-                        manager.exportToStream(stream, passphrase).getOrThrow()
-                    }
-                }
-            }
-            result.onSuccess { summary ->
-                hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                local.update {
-                    it.copy(
-                        isCapsuleBusy = false,
-                        statusMessage = summary.toExportSuccessMessage(),
-                    )
-                }
-            }.onFailure { err ->
-                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                local.update {
-                    it.copy(
-                        isCapsuleBusy = false,
-                        statusMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: "导出加密备份失败，请重试",
-                    )
-                }
-            }
-        }
-    }
-
-    fun importTimeCapsule(sourceUri: Uri, passphrase: String) {
-        val manager = timeCapsuleBackupManager
-        val ctx = appContext
-        if (manager == null || ctx == null) {
-            local.update { it.copy(statusMessage = "恢复模块尚未就绪，请稍后再试") }
-            return
-        }
-        viewModelScope.launch {
-            local.update { it.copy(isCapsuleBusy = true) }
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val input = ctx.contentResolver.openInputStream(sourceUri)
-                        ?: throw IllegalStateException("无法读取该备份文件，请重新选择")
-                    input.use { stream ->
-                        manager.importFromStream(stream, passphrase).getOrThrow()
-                    }
-                }
-            }
-            result.onSuccess { summary ->
-                hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                local.update {
-                    it.copy(
-                        isCapsuleBusy = false,
-                        statusMessage = summary.toRestoreSuccessMessage(),
-                    )
-                }
-            }.onFailure { err ->
-                hapticEngine.perform(HapticEmotion.GENTLE_ALERT)
-                local.update {
-                    it.copy(
-                        isCapsuleBusy = false,
-                        statusMessage = err.message?.takeIf { m -> m.isNotBlank() } ?: "恢复备份失败，请核对口令后重试",
-                    )
-                }
-            }
-        }
-    }
+    internal val capsules = TimeCapsuleTasks(
+        scope = viewModelScope,
+        manager = timeCapsuleBackupManager,
+        refreshWidgets = { appContext?.let { WidgetStateStore.refreshAll(it) } ?: true },
+        openTarget = { uri -> appContext?.contentResolver?.openOutputStream(uri, "wt") },
+        openSource = { uri -> appContext?.contentResolver?.openInputStream(uri) },
+        feedback = { saved ->
+            hapticEngine.perform(if (saved) HapticEmotion.MOMENT_SENT else HapticEmotion.GENTLE_ALERT)
+        },
+    )
 
     fun clearStatusMessage() {
         local.update { it.copy(statusMessage = null) }

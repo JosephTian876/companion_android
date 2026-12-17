@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.companion.space.core.database.AnniversaryDao
-import com.companion.space.core.database.AnniversaryEntity
 import com.companion.space.core.location.LocationLiveTelemetry
 import com.companion.space.core.model.AnniversaryItem
 import com.companion.space.core.model.AuthState
@@ -115,7 +114,7 @@ private data class HomeLiveBundle(
 )
 
 private data class HomeCompanionAuxBundle(
-    val anniversaries: List<AnniversaryItem> = emptyList(),
+    val schedule: AnniversarySchedule,
     val activeLifeCards: List<LifeSignalCardPayload> = emptyList(),
     val systemContext: SystemContextSnapshot = SystemContextSnapshot(),
     val savedPlaces: List<SavedPlace> = emptyList(),
@@ -264,14 +263,14 @@ class HomeViewModel private constructor(
     }
 
     private val auxBundle = combine(
-        anniversariesFlow.onStart { emit(emptyList()) },
+        anniversariesFlow.scheduleByDay(),
         activeLifeCardsFlow,
         systemContextFlow,
         locationRepository.savedPlaces.onStart { emit(emptyList()) },
         locationRepository.todayTrail.onStart { emit(emptyList()) }.map { it.firstOrNull() },
     ) { anniversaries, lifeCards, sysCtx, places, latestTrail ->
         HomeCompanionAuxBundle(
-            anniversaries = anniversaries,
+            schedule = anniversaries,
             activeLifeCards = lifeCards,
             systemContext = sysCtx,
             savedPlaces = places,
@@ -316,7 +315,6 @@ class HomeViewModel private constructor(
                 presence = core.presence,
             )
         }
-        val nearestAnniversary = AnniversaryCountdownMath.resolveNearest(aux.anniversaries)
         val rhythmItems = TodayRhythmPlanner.buildItems(
             roleName = roleName,
             lifeCards = aux.activeLifeCards,
@@ -334,15 +332,15 @@ class HomeViewModel private constructor(
             latestTrailPoint = aux.latestTrailPoint,
             savedPlaces = aux.savedPlaces,
             locationTelemetry = tm.telemetry.copy(isUploading = effectiveUploading),
-            isLocationSharingActive = core.isLocationSharing || core.settings.locationSharingEnabled,
+            isLocationSharingActive = core.isLocationSharing,
             isUploadingLocation = effectiveUploading,
             isPrivacyBusy = status.isPrivacyBusy,
             handoffOffer = live.handoff,
             nowPlaying = live.nowPlaying,
             healthSummary = live.health,
             diaryEntries = live.diaries,
-            anniversaries = aux.anniversaries,
-            nearestAnniversary = nearestAnniversary,
+            anniversaries = aux.schedule.items,
+            nearestAnniversary = aux.schedule.nearest,
             activeLifeCards = aux.activeLifeCards,
             systemContext = aux.systemContext,
             todayRhythmItems = rhythmItems,
@@ -449,38 +447,14 @@ class HomeViewModel private constructor(
         }
     }
 
-    fun saveAnniversary(item: AnniversaryItem) {
-        val cleanTitle = item.title.trim()
-        val cleanDate = item.targetDateIso.trim()
-        if (cleanTitle.isBlank() || !AnniversaryCountdownMath.isValidIsoDate(cleanDate)) return
-        viewModelScope.launch {
-            val dao = anniversaryDao
-            if (dao != null) {
-                dao.upsert(
-                    AnniversaryEntity.fromDomain(
-                        item.copy(
-                            title = cleanTitle,
-                            targetDateIso = cleanDate,
-                            emoji = item.emoji.trim().ifBlank { "✨" },
-                            note = item.note.trim(),
-                        ),
-                    ),
-                )
-                val all = dao.getAll().map { it.toDomain() }
-                val nearest = AnniversaryCountdownMath.resolveNearest(all)
-                appContext?.let { ctx ->
-                    nearest?.item?.let { target ->
-                        runCatching {
-                            WidgetStateStore.updateNextAnniversary(ctx, target.title, target.targetDateIso)
-                        }
-                    }
-                }
-            }
-            hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-            val msg = "已保存纪念日「$cleanTitle」"
-            _toastEvents.tryEmit(msg)
-            statusBundle.update { it.copy(feedbackMessage = msg) }
-        }
+    internal val anniversaryEditor = AnniversaryEditor(
+        scope = viewModelScope,
+        dao = anniversaryDao,
+        refreshWidgets = { appContext?.let { WidgetStateStore.refreshAll(it) } ?: true },
+    ) { message ->
+        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+        _toastEvents.tryEmit(message)
+        statusBundle.update { it.copy(feedbackMessage = message) }
     }
 
     fun dismissRhythmCard(key: String) {
@@ -509,9 +483,14 @@ class HomeViewModel private constructor(
     fun setLocationShareMode(mode: LocationShareMode) {
         viewModelScope.launch {
             statusBundle.update { it.copy(isPrivacyBusy = true) }
-            runCatching { locationRepository.setLocationShareMode(mode) }
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-            statusBundle.update { it.copy(isPrivacyBusy = false) }
+            val saved = runCatching { locationRepository.setLocationShareMode(mode) }
+            if (saved.isSuccess) hapticEngine.perform(HapticEmotion.TAB_TICK)
+            statusBundle.update {
+                it.copy(
+                    isPrivacyBusy = false,
+                    feedbackMessage = if (saved.isFailure) "未更改位置共享，请先确认权限和隐身状态" else null,
+                )
+            }
         }
     }
 
@@ -532,7 +511,10 @@ class HomeViewModel private constructor(
     fun pauseLocationStealthOneHour() {
         viewModelScope.launch {
             statusBundle.update { it.copy(isPrivacyBusy = true) }
-            runCatching { locationRepository.pauseStealthOneHour() }
+            if (runCatching { locationRepository.pauseStealthOneHour() }.isFailure) {
+                statusBundle.update { it.copy(isPrivacyBusy = false, feedbackMessage = "隐身未确认，请核对位置共享状态") }
+                return@launch
+            }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             val msg = "已开启 1 小时隐身模式，期间暂停位置更新"
             _toastEvents.tryEmit(msg)
@@ -571,51 +553,29 @@ class HomeViewModel private constructor(
         }
     }
 
-    fun savePlace(place: SavedPlace) {
-        viewModelScope.launch {
-            runCatching { locationRepository.savePlace(place) }
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-            val msg = "已保存常用地点「${place.name}」"
-            _toastEvents.tryEmit(msg)
-            statusBundle.update { it.copy(feedbackMessage = msg) }
-        }
+    suspend fun savePlace(place: SavedPlace) {
+        locationRepository.savePlace(place)
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        statusBundle.update { it.copy(feedbackMessage = "已保存常用地点") }
     }
 
-    fun deletePlace(id: Long) {
-        viewModelScope.launch {
-            runCatching { locationRepository.deletePlace(id) }
-            hapticEngine.perform(HapticEmotion.TAB_TICK)
-            statusBundle.update { it.copy(feedbackMessage = "已删除该常用地点") }
-        }
+    suspend fun deletePlace(id: Long) {
+        locationRepository.deletePlace(id)
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        statusBundle.update { it.copy(feedbackMessage = "已移除常用地点") }
     }
 
-    fun saveTripPlan(plan: TripPlan) {
-        viewModelScope.launch {
-            when (val res = travelCompanionController.saveTripPlan(plan)) {
-                is GatewayResult.Success -> {
-                    statusBundle.update {
-                        it.copy(
-                            feedbackMessage = "已保存出行计划：${res.data.title.ifBlank { res.data.destCity }}",
-                        )
-                    }
-                }
-                is GatewayResult.Error -> {
-                    statusBundle.update {
-                        it.copy(
-                            feedbackMessage = "已保存在本机（联网后自动同步：${res.message}）",
-                        )
-                    }
-                }
-            }
+    suspend fun editTripPlan(plan: TripPlan?, version: String): GatewayResult<Boolean> {
+        val result = travelCompanionController.editTripPlan(plan, version)
+        if (result is GatewayResult.Success) {
+            val message = if (plan == null) "已从本机移除行程" else "已保存到本机"
+            statusBundle.update { it.copy(feedbackMessage = message) }
         }
+        return result
     }
 
-    fun clearTripPlan() {
-        viewModelScope.launch {
-            travelCompanionController.clearTripPlan()
-            statusBundle.update { it.copy(feedbackMessage = "已清除当前出行计划") }
-        }
-    }
+    suspend fun resolveTripPlan(version: String, useLocal: Boolean) =
+        travelCompanionController.resolveTripPlan(version, useLocal)
 
     fun setTravelReactionMode(mode: TravelReactionMode) {
         viewModelScope.launch {

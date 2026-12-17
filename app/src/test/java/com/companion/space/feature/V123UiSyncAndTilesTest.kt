@@ -17,7 +17,10 @@ import com.companion.space.core.model.RoomCreateResult
 import com.companion.space.core.model.VirtualWorldNode
 import com.companion.space.core.model.WatchDuckingSessionController
 import com.companion.space.core.model.WatchResumeRecord
+import com.companion.space.core.model.WatchAccountMode
+import com.companion.space.core.model.WatchMediaOffer
 import com.companion.space.core.model.WatchSyncEvent
+import kotlinx.coroutines.test.runCurrent
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.security.PrivateCleartextGuardInterceptor
 import com.companion.space.data.repository.CompanionRepository
@@ -33,6 +36,8 @@ import com.companion.space.feature.map.VirtualWorldMapMath
 import com.companion.space.feature.map.resolveDualCityHeaderState
 import com.companion.space.feature.together.WatchTogetherViewModel
 import com.companion.space.feature.together.WorkRoomWebEnhancer
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -268,10 +273,15 @@ class V123UiSyncAndTilesTest {
         assertEquals("piano_room", IndoorFloorplanModels.resolveCompanionRoom(f1.rooms, "琴房", "piano_room")?.id)
         assertEquals("F2", IndoorFloorplanModels.resolveActiveFloor(space, "F2", "music_room", "音乐房").floorId)
 
+        val before = server.requestCount
+        assertTrue(apiClient.triggerMapPresenceAction(baseUrl, "tok-123", "泡杯热茶") is GatewayResult.Error)
+        assertTrue(apiClient.triggerMapPresenceAction(baseUrl, "tok-123", "enter_room") is GatewayResult.Error)
+        assertEquals(before, server.requestCount)
+
         // Scene chat & enter_room action sync cleanly
         val chatRes = apiClient.sendMapSceneChat(baseUrl, "tok-123", "在忙什么？")
         assertTrue(chatRes is GatewayResult.Success)
-        assertEquals("窗外起风了，进来喝杯热茶吧。", (chatRes as GatewayResult.Success).data)
+        assertEquals("窗外起风了，进来喝杯热茶吧。", (chatRes as GatewayResult.Success).data.text)
 
         val actionRes = apiClient.triggerMapPresenceAction(baseUrl, "tok-123", "enter_room", roomId = "music_room", placeId = "harbor:apt")
         assertTrue(actionRes is GatewayResult.Success)
@@ -295,11 +305,17 @@ class V123UiSyncAndTilesTest {
     // ZERO Carto CDN URLs anywhere in tile candidates (light/dark, paired/unpaired)
     @Test
     fun tileCandidateUrls_completelyEliminateCartoAndUseZeroKeyTileSources() {
+        for (dark in listOf(false, true)) {
+            assertTrue(DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, dark).isEmpty())
+            val local = DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "https://home.invalid", dark)
+            assertTrue(local.isNotEmpty())
+            assertTrue(local.all { it.startsWith("https://home.invalid/map/api/tiles/") })
+        }
         val cases = listOf(
-            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "http://192.168.1.8:6322", isDarkTheme = false),
-            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "http://192.168.1.8:6322", isDarkTheme = true),
-            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, isDarkTheme = false),
-            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, isDarkTheme = true),
+            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "http://192.168.1.8:6322", isDarkTheme = false, allowExternal = true),
+            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, "http://192.168.1.8:6322", isDarkTheme = true, allowExternal = true),
+            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, isDarkTheme = false, allowExternal = true),
+            DualCityTileMapMath.buildCandidateTileUrls(4, 12, 6, null, isDarkTheme = true, allowExternal = true),
         )
         cases.forEach { urls ->
             assertTrue("Must always provide at least 2 tile candidates", urls.size >= 2)
@@ -344,6 +360,9 @@ class V123UiSyncAndTilesTest {
                 override fun isPromotedNotificationSupported(): Boolean = false
             },
         )
+        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect {}
+        }
         advanceUntilIdle()
 
         // Default OFF: even when controller emits speaking event, ViewModel keeps full volume 1.0f & never ducks
@@ -362,13 +381,69 @@ class V123UiSyncAndTilesTest {
         )
         duckController.emitEvent(WatchSyncEvent(companionAudioSpeaking = true))
         advanceUntilIdle()
-        assertEquals(1, duckController.duckTrueCount)
+        assertEquals(0, duckController.duckTrueCount)
+        duckController.currentDuckVolume.value = 0.35f
+        advanceUntilIdle()
+        assertEquals(0.35f, vm.uiState.value.currentDuckVolume, 1e-3f)
 
         // Toggle back OFF: immediately unducks
         vm.setAutoDuckAudioEnabled(false)
         advanceUntilIdle()
         assertFalse(settingsRepo.currentSettings().watchTogetherAutoDuckAudio)
-        assertTrue(duckController.duckFalseCount >= 1)
+        assertEquals(0, duckController.duckFalseCount)
+        assertEquals(1f, vm.uiState.value.currentDuckVolume, 1e-3f)
+
+        vm.initialize(roomUrl = null, initialMediaUrl = null)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.mediaUrl.isBlank())
+        vm.selectMedia("file:///picked.mp4", "合成样片")
+        advanceUntilIdle()
+        val selected = vm.uiState.value.mediaUrl
+        assertEquals("file:///picked.mp4", selected)
+        duckController.emitEvent(WatchSyncEvent(mediaUrl = "file:///older.mp4", requestId = "stale", qualityLabel = "old"))
+        advanceUntilIdle()
+        assertEquals(selected, vm.uiState.value.mediaUrl)
+        duckController.emitEvent(WatchSyncEvent(mediaUrl = selected, qualityLabel = "720p"))
+        duckController.emitEvent(WatchSyncEvent(mediaUrl = selected, positionMs = 90L))
+        advanceUntilIdle()
+        assertEquals("720p", vm.uiState.value.qualityLabel)
+        vm.reportPlaybackState(false, 0L, 999L, localOnly = true)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.playOnOpen)
+        assertEquals(0L, vm.uiState.value.initialSeekPositionMs)
+
+        duckController.emitEvent(WatchSyncEvent(isConnected = true))
+        runCurrent()
+        assertEquals(null, vm.requestMediaAccess())
+        duckController.canControlRoom = true
+        val permission = checkNotNull(vm.requestMediaAccess())
+        vm.selectMedia("https://b23.tv/synthetic-one", "", permission)
+        runCurrent()
+        val olderRequest = duckController.request
+        assertEquals("synthetic", duckController.selectedOffer)
+        assertEquals(null, permission.take())
+        vm.selectMedia("https://b23.tv/synthetic-two", "")
+        runCurrent()
+        assertEquals(null, duckController.selectedOffer)
+        duckController.emitEvent(WatchSyncEvent(requestId = olderRequest, errorMessage = "stale"))
+        runCurrent()
+        assertTrue(vm.uiState.value.isResolvingMedia)
+        val target = "https://example.invalid/media/placeholder"
+        duckController.emitEvent(WatchSyncEvent(
+            requestId = duckController.request, accountMode = WatchAccountMode.ANONYMOUS, mediaUrl = target,
+        ))
+        runCurrent()
+        assertEquals(target, vm.uiState.value.mediaUrl)
+        assertEquals("本次以访客身份观看", vm.uiState.value.statusNote)
+        vm.selectMedia("https://b23.tv/synthetic-three", "", vm.requestMediaAccess())
+        runCurrent()
+        duckController.emitEvent(WatchSyncEvent(
+            requestId = duckController.request, accountMode = WatchAccountMode.AUTHORIZATION_CHANGED, mediaUrl = target,
+        ))
+        runCurrent()
+        assertFalse(vm.uiState.value.isResolvingMedia)
+        assertEquals("授权已变化，当前为访客", vm.uiState.value.statusNote)
+        vm.leaveWatch()
     }
 
     // Work Collab WebView polish script fixes wrapped tabs, overflow pill, and raw persona slug
@@ -524,7 +599,15 @@ class V123UiSyncAndTilesTest {
         private val _events = MutableSharedFlow<WatchSyncEvent>(extraBufferCapacity = 8)
         override val events: Flow<WatchSyncEvent> = _events
         override val isCompanionSpeaking: StateFlow<Boolean> = MutableStateFlow(false)
-        override val currentDuckVolume: StateFlow<Float> = MutableStateFlow(1.0f)
+        override val currentDuckVolume = MutableStateFlow(1.0f)
+        override var canControlRoom = false
+        var request: String? = null
+        var selectedOffer: String? = null
+        override suspend fun requestMediaAccess() = WatchMediaOffer("synthetic", 120) { canControlRoom }
+        override suspend fun resolveMedia(url: String, requestId: String, offer: WatchMediaOffer?) {
+            request = requestId
+            selectedOffer = offer?.take()
+        }
         var duckTrueCount = 0
         var duckFalseCount = 0
 
@@ -542,7 +625,9 @@ class V123UiSyncAndTilesTest {
     }
 
     private class FakeWatchTogetherRepo : TogetherRepository {
-        override val lastWatched: Flow<WatchResumeRecord?> = flowOf(null)
+        override val lastWatched: Flow<WatchResumeRecord?> = flowOf(
+            WatchResumeRecord(mediaUrl = "file:///previous.mp4", title = "先前样片", positionMs = 900L, durationMs = 1_000L, updatedAtMs = 500L),
+        )
         override val localBooks: Flow<List<LocalBookRecord>> = flowOf(emptyList())
         override val gameStats: Flow<List<com.companion.space.core.model.GameStatsRecord>> = flowOf(emptyList())
         override suspend fun createTogetherRoom(mode: String) = GatewayResult.Error("offline")
@@ -551,8 +636,8 @@ class V123UiSyncAndTilesTest {
         override suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) {}
         override suspend fun saveImportedBook(book: LocalBookRecord): Long = 1L
         override suspend fun updateBookProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int) {}
-        override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
-        override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success(true)
+        override suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
+        override suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray) = GatewayResult.Success("test-book")
     }
 
     private class FakeWatchCompanionRepo : CompanionRepository {

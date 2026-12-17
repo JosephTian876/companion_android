@@ -82,7 +82,8 @@ class V161WebViewEarthResilienceTest {
             val container = FrameLayout(context)
             host.attachTo(container)
             val client = recordingView.webViewClient
-            val url = "http://127.0.0.1:6322/map/?token=test&embed=android&theme=dark"
+            val url = "http://127.0.0.1:6322/map/?embed=android&theme=dark"
+            loadTrustedMap(host, url)
 
             // First page load: probe runs once and caches "webgl2"
             client.onPageStarted(recordingView, url, null)
@@ -261,7 +262,8 @@ class V161WebViewEarthResilienceTest {
         try {
             host.attachTo(FrameLayout(context))
             val client = recordingView.webViewClient
-            val mapUrl = "http://127.0.0.1:6322/map/?token=expired&embed=android&theme=dark"
+            val mapUrl = "http://127.0.0.1:6322/map/?embed=android&theme=dark"
+            loadTrustedMap(host, mapUrl)
 
             client.onPageStarted(recordingView, mapUrl, null)
             client.onReceivedHttpError(
@@ -301,7 +303,8 @@ class V161WebViewEarthResilienceTest {
         try {
             host.attachTo(FrameLayout(context))
             val client = recordingView.webViewClient
-            val mapUrl = "http://127.0.0.1:6322/map/?token=valid&embed=android&theme=dark"
+            val mapUrl = "http://127.0.0.1:6322/map/?embed=android&theme=dark"
+            loadTrustedMap(host, mapUrl)
 
             // Initial healthy load brings live Earth to ready
             client.onPageStarted(recordingView, mapUrl, null)
@@ -341,6 +344,20 @@ class V161WebViewEarthResilienceTest {
         every { req.url } returns Uri.parse(url)
         every { req.isForMainFrame } returns isMainFrame
         return req
+    }
+
+    private fun loadTrustedMap(host: RetainedMapWebViewHost, url: String) {
+        host.ensureLoaded(
+            rawUrl = url,
+            validateUrlOnIo = { Result.success(it) },
+            primeCookiesOnIo = { listOf(url to "mc_map_sid=local_map; Path=/map; HttpOnly") },
+        )
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (host.state.value.loadedLogicalUrl.isNullOrBlank() && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(10L)
+        }
+        assertFalse(host.state.value.loadedLogicalUrl.isNullOrBlank())
     }
 
     private class RecordingWebView(context: Context) : WebView(context) {

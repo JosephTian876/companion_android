@@ -15,21 +15,20 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.net.Uri
-import android.util.Base64
+import android.icu.text.BreakIterator
 import androidx.annotation.DrawableRes
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.companion.space.MainActivity
 import com.companion.space.R
+import com.companion.space.core.media.AppearanceImage
+import com.companion.space.core.media.decodeAvatarThumbnail
 import com.companion.space.core.network.CompanionAvatarSyncer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -200,7 +199,6 @@ interface PinnedShortcutBridge {
 @Singleton
 class AppIconManager(
     private val context: Context,
-    private val okHttpClient: OkHttpClient,
     private val aliasBridge: LauncherAliasBridge,
     private val shortcutBridge: PinnedShortcutBridge,
 ) {
@@ -208,10 +206,8 @@ class AppIconManager(
     @Inject
     constructor(
         @ApplicationContext context: Context,
-        okHttpClient: OkHttpClient,
     ) : this(
         context = context,
-        okHttpClient = okHttpClient,
         aliasBridge = AndroidLauncherAliasBridge(context),
         shortcutBridge = AndroidPinnedShortcutBridge(context),
     )
@@ -220,36 +216,46 @@ class AppIconManager(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    fun getCurrentPreset(): AppIconPreset {
+    @Volatile private var selectedPreset: AppIconPreset? = null
+
+    fun getCurrentPreset(): AppIconPreset = selectedPreset ?: readPreset().also { selectedPreset = it }
+
+    private fun readPreset(): AppIconPreset {
         val pkg = context.packageName
-        val enabledFromPm = AppIconPreset.entries.firstOrNull { preset ->
-            runCatching { aliasBridge.isExplicitlyEnabled(preset.componentName(pkg)) }.getOrDefault(false)
-        }
-        if (enabledFromPm != null) {
-            return enabledFromPm
-        }
-        return AppIconPreset.fromId(prefs.getString(KEY_ACTIVE_PRESET, AppIconPreset.DEFAULT.id))
+        return AppIconPreset.entries.firstOrNull {
+            runCatching { aliasBridge.isExplicitlyEnabled(it.componentName(pkg)) }.getOrDefault(false)
+        } ?: AppIconPreset.fromId(prefs.getString(KEY_ACTIVE_PRESET, AppIconPreset.DEFAULT.id))
     }
 
-    /**
-     * Switches the official launcher icon safely:
-     * ALWAYS enables [target] FIRST before disabling other aliases so the launcher icon can NEVER disappear.
-     */
-    fun switchPreset(target: AppIconPreset): Result<AppIconPreset> = runCatching {
+    private fun applyAliases(target: AppIconPreset) {
         val pkg = context.packageName
-        // Step 1: Enable target alias FIRST!
         aliasBridge.setEnabled(target.componentName(pkg), enabled = true)
-        // Step 2: Disable every other alias (never touches MainActivity!)
-        AppIconPreset.entries
-            .filter { it != target }
-            .forEach { other ->
-                aliasBridge.setEnabled(other.componentName(pkg), enabled = false)
-            }
-        prefs.edit()
-            .putString(KEY_ACTIVE_PRESET, target.id)
-            .putBoolean(KEY_USE_CUSTOM_NOTIF_ICON, false)
-            .apply()
-        target
+        AppIconPreset.entries.filter { it != target }.forEach {
+            aliasBridge.setEnabled(it.componentName(pkg), enabled = false)
+        }
+    }
+
+    @Synchronized
+    fun switchPreset(target: AppIconPreset): Result<AppIconPreset> = runCatching {
+        val previous = getCurrentPreset()
+        val wasCustom = usingCustomNotification()
+        try {
+            applyAliases(target)
+            check(prefs.edit()
+                .putString(KEY_ACTIVE_PRESET, target.id)
+                .putBoolean(KEY_USE_CUSTOM_NOTIF_ICON, false)
+                .commit())
+            selectedPreset = target
+            target
+        } catch (failure: Exception) {
+            runCatching { applyAliases(previous) }
+            prefs.edit()
+                .putString(KEY_ACTIVE_PRESET, previous.id)
+                .putBoolean(KEY_USE_CUSTOM_NOTIF_ICON, wasCustom)
+                .apply()
+            selectedPreset = null
+            throw failure
+        }
     }
 
     fun activePresetAccentColor(): Int = getCurrentPreset().accentColorInt()
@@ -264,20 +270,32 @@ class AppIconManager(
      * 2. Active preset's bundled portrait/bitmap drawable (`ic_launcher_kazusa`, `ic_launcher_classic_companion`).
      * 3. Programmatically rendered adaptive botanical artwork for vector presets (guaranteed non-null across all ROMs).
      */
-    fun loadActiveNotificationBitmap(sizePx: Int = DEFAULT_NOTIFICATION_ICON_SIZE_PX): Bitmap? {
-        val safeSize = sizePx.coerceIn(64, 256)
-        if (prefs.getBoolean(KEY_USE_CUSTOM_NOTIF_ICON, false)) {
-            val customFile = getCustomBrandIconFile()
-            if (customFile != null) {
-                val decoded = decodeLocalFileBounded(customFile)
-                if (decoded != null) {
-                    val scaled = createAdaptiveIconBitmap(decoded, safeSize)
-                    if (scaled !== decoded) decoded.recycle()
-                    return scaled
-                }
-            }
-        }
+    private data class Thumbnail(val key: String, val size: Int, val bitmap: Bitmap)
+    private var thumbnail: Thumbnail? = null
+
+    @Synchronized
+    fun loadActiveNotificationBitmap(sizePx: Int = DEFAULT_NOTIFICATION_ICON_SIZE_PX): Bitmap {
+        val size = sizePx.coerceIn(72, 256)
+        val file = if (usingCustomNotification()) getCustomBrandIconFile() else null
         val preset = getCurrentPreset()
+        val key = file?.absolutePath ?: preset.id
+        val cached = thumbnail?.takeIf { it.key == key && it.size == size }
+        val original = cached?.bitmap ?: run {
+            val custom = file?.let { AppearanceImage.read(it, TARGET_ICON_SIZE_PX) }
+            val rendered = if (custom == null) {
+                renderPreset(preset, size)
+            } else {
+                createAdaptiveIconBitmap(custom, size).also { custom.recycle() }
+            }
+            thumbnail?.bitmap?.recycle()
+            thumbnail = Thumbnail(key, size, rendered)
+            rendered
+        }
+        // Notifications own their copies and may recycle them after publication.
+        return original.copy(Bitmap.Config.ARGB_8888, false)
+    }
+
+    private fun renderPreset(preset: AppIconPreset, safeSize: Int): Bitmap {
         preset.previewDrawableRes?.let { drawableRes ->
             val decoded = runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -305,81 +323,66 @@ class AppIconManager(
     fun isPinShortcutSupported(): Boolean =
         runCatching { shortcutBridge.isPinSupported() }.getOrDefault(false)
 
+    fun usingCustomNotification(): Boolean = prefs.getBoolean(KEY_USE_CUSTOM_NOTIF_ICON, false)
+
     fun getCustomBrandIconFile(): File? {
-        val file = File(context.filesDir, CUSTOM_BRAND_ICON_FILENAME)
-        return file.takeIf { it.exists() && it.length() > 0L }
+        val path = prefs.getString(KEY_CUSTOM_ICON_PATH, null)
+        val file = if (path == null) File(context.filesDir, CUSTOM_BRAND_ICON_FILENAME) else File(path)
+        if (file.parentFile != context.filesDir) return null
+        if (file.name != CUSTOM_BRAND_ICON_FILENAME && !file.name.startsWith("custom_brand_icon_")) return null
+        return file.takeIf { it.isFile && it.length() > 0L }
     }
 
     fun saveCustomBrandIcon(source: Bitmap): String? = runCatching {
         val adaptive = createAdaptiveIconBitmap(source, TARGET_ICON_SIZE_PX)
-        val saved = savePreparedBrandIcon(adaptive)
-        if (adaptive !== source) adaptive.recycle()
-        saved
+        val output = try {
+            AppearanceImage.writeVerified(context.filesDir, CUSTOM_BRAND_ICON_FILENAME, adaptive)
+        } finally {
+            adaptive.recycle()
+        }
+        var published = false
+        try {
+            val old = synchronized(this) {
+                val previous = getCustomBrandIconFile()
+                val wasCustom = usingCustomNotification()
+                published = prefs.edit()
+                    .putString(KEY_CUSTOM_ICON_PATH, output.absolutePath)
+                    .putBoolean(KEY_USE_CUSTOM_NOTIF_ICON, true)
+                    .commit()
+                if (!published) {
+                    prefs.edit()
+                        .putString(KEY_CUSTOM_ICON_PATH, previous?.absolutePath)
+                        .putBoolean(KEY_USE_CUSTOM_NOTIF_ICON, wasCustom)
+                        .apply()
+                    return@runCatching null
+                }
+                previous
+            }
+            old?.delete()
+            output.absolutePath
+        } finally {
+            if (!published) output.delete()
+        }
     }.getOrNull()
 
-    private fun savePreparedBrandIcon(prepared: Bitmap): String? = runCatching {
-        val outFile = File(context.filesDir, CUSTOM_BRAND_ICON_FILENAME)
-        FileOutputStream(outFile).use { fos ->
-            prepared.compress(Bitmap.CompressFormat.PNG, 95, fos)
-        }
-        prefs.edit()
-            .putString(KEY_CUSTOM_ICON_PATH, outFile.absolutePath)
-            .putBoolean(KEY_USE_CUSTOM_NOTIF_ICON, true)
-            .apply()
-        outFile.absolutePath
-    }.getOrNull()
+    fun pinCustomDesktopIcon(label: String, sourceBitmap: Bitmap): PinIconResult =
+        requestShortcut(shortcutLabel(label)) { createAdaptiveIconBitmap(sourceBitmap) }
 
-    fun pinCustomDesktopIcon(
-        label: String,
-        sourceBitmap: Bitmap,
-    ): PinIconResult {
-        val cleanLabel = label.trim().ifBlank { DEFAULT_APP_LABEL }.take(18)
-        val savedPath = saveCustomBrandIcon(sourceBitmap)
-        if (!isPinShortcutSupported()) {
-            return PinIconResult.Unsupported(MSG_PIN_UNSUPPORTED)
+    fun pinCompanionAvatarDesktopIcon(companionDisplayName: String, sourceBitmap: Bitmap): PinIconResult =
+        requestShortcut(resolveCompanionShortcutLabel(companionDisplayName)) {
+            createCompanionAvatarAdaptiveBitmap(sourceBitmap)
         }
-        val adaptive = createAdaptiveIconBitmap(sourceBitmap, TARGET_ICON_SIZE_PX)
-        val requested = runCatching {
-            shortcutBridge.requestPin(cleanLabel, adaptive)
-        }.getOrDefault(false)
 
-        return if (requested) {
-            PinIconResult.Requested(label = cleanLabel, savedPath = savedPath)
-        } else {
-            PinIconResult.Failed(MSG_PIN_FAILED)
-        }
-    }
-
-    /**
-     * 1-Click Companion Avatar desktop shortcut:
-     * Crops the live companion avatar into a crisp 256x256 adaptive squircle icon with subtle
-     * botanical rim polish, caches the preview, and pins a home-screen shortcut labeled cleanly
-     * with the companion's display name (or `"陪伴空间"` when blank/generic).
-     */
-    fun pinCompanionAvatarDesktopIcon(
-        companionDisplayName: String,
-        sourceBitmap: Bitmap,
-    ): PinIconResult {
-        val cleanLabel = resolveCompanionShortcutLabel(companionDisplayName)
-        val polishedAdaptive = createCompanionAvatarAdaptiveBitmap(sourceBitmap, TARGET_ICON_SIZE_PX)
-        val savedPath = savePreparedBrandIcon(polishedAdaptive)
-        if (!isPinShortcutSupported()) {
-            if (polishedAdaptive !== sourceBitmap) polishedAdaptive.recycle()
-            return PinIconResult.Unsupported(MSG_PIN_UNSUPPORTED)
-        }
-        val requested = runCatching {
-            shortcutBridge.requestPin(cleanLabel, polishedAdaptive)
-        }.getOrDefault(false)
-
-        return if (requested) {
-            PinIconResult.Requested(label = cleanLabel, savedPath = savedPath)
-        } else {
-            PinIconResult.Failed(MSG_PIN_FAILED)
-        }
+    private fun requestShortcut(label: String, artwork: () -> Bitmap): PinIconResult {
+        if (!isPinShortcutSupported()) return PinIconResult.Unsupported(MSG_PIN_UNSUPPORTED)
+        val requested = runCatching { shortcutBridge.requestPin(label, artwork()) }.getOrDefault(false)
+        return if (requested) PinIconResult.Requested(label, savedPath = null)
+        else PinIconResult.Failed(MSG_PIN_FAILED)
     }
 
     suspend fun loadSyncedCompanionAvatarBitmap(
         preferredSources: List<String> = emptyList(),
+        owner: String? = null,
     ): Bitmap? = withContext(Dispatchers.IO) {
         val candidates = linkedSetOf<String>()
         preferredSources
@@ -387,10 +390,8 @@ class AppIconManager(
             .filter { it.isNotEmpty() }
             .forEach { candidates += it }
 
-        val syncedCacheFile = File(context.filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
-        if (syncedCacheFile.exists() && syncedCacheFile.length() > 0L) {
-            candidates += syncedCacheFile.absolutePath
-        }
+        val synced = CompanionAvatarSyncer.localPath(context, owner)
+        if (synced.isNotBlank()) candidates += synced
 
         for (candidate in candidates) {
             val decoded = loadBitmapFromAvatarUrl(candidate)
@@ -401,80 +402,13 @@ class AppIconManager(
 
     suspend fun loadBitmapFromUri(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
         runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-            var sample = 1
-            val longest = max(bounds.outWidth, bounds.outHeight)
-            while (longest / sample > MAX_DECODE_EDGE_PX) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, opts)
-            }
+            context.contentResolver.openInputStream(uri)?.let { AppearanceImage.read(it, MAX_DECODE_EDGE_PX) }
         }.getOrNull()
     }
 
     suspend fun loadBitmapFromAvatarUrl(avatarUrl: String): Bitmap? = withContext(Dispatchers.IO) {
-        val trimmed = avatarUrl.trim()
-        if (trimmed.isBlank()) return@withContext null
-        if (trimmed.startsWith("data:image", ignoreCase = true)) {
-            val comma = trimmed.indexOf(',')
-            if (comma <= 0 || comma >= trimmed.lastIndex) return@withContext null
-            return@withContext runCatching {
-                val bytes = Base64.decode(trimmed.substring(comma + 1).trim(), Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            }.getOrNull()
-        }
-        if (trimmed.startsWith("file://", ignoreCase = true) || trimmed.startsWith("/")) {
-            val localPath = trimmed.removePrefix("file://")
-            val file = File(localPath)
-            if (!file.exists() || file.length() <= 0L) return@withContext null
-            return@withContext decodeLocalFileBounded(file)
-        }
-        if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            return@withContext runCatching {
-                val req = Request.Builder().url(trimmed).get().build()
-                okHttpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val bytes = resp.body?.bytes() ?: return@use null
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                }
-            }.getOrNull()
-        }
-        // Fallback: also allow plain relative/Windows local paths if file exists
-        val fallbackFile = File(trimmed)
-        if (fallbackFile.exists() && fallbackFile.length() > 0L) {
-            return@withContext decodeLocalFileBounded(fallbackFile)
-        }
-        null
+        decodeAvatarThumbnail(avatarUrl, MAX_DECODE_EDGE_PX)
     }
-
-    private fun decodeLocalFileBounded(file: File): Bitmap? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            return@runCatching BitmapFactory.decodeFile(file.absolutePath)
-        }
-        var sample = 1
-        val longest = max(bounds.outWidth, bounds.outHeight)
-        while (longest / sample > MAX_DECODE_EDGE_PX) {
-            sample *= 2
-        }
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
-    }.getOrNull()
 
     companion object {
         private const val PREFS_NAME = "companion_app_icon_prefs"
@@ -567,19 +501,28 @@ class AppIconManager(
          * Resolves the launcher shortcut label for a pinned companion avatar icon:
          * uses the companion's display name when present and non-generic, else `"陪伴空间"`.
          */
+        fun limitLabel(input: String): String {
+            val boundaries = BreakIterator.getCharacterInstance()
+            boundaries.setText(input)
+            val end = boundaries.next(18)
+            return if (end == BreakIterator.DONE) input else input.substring(0, end)
+        }
+
+        fun shortcutLabel(input: String): String = limitLabel(input.trim()).ifBlank { DEFAULT_APP_LABEL }
+
         fun resolveCompanionShortcutLabel(displayName: String?): String {
             val clean = displayName.orEmpty().trim()
             if (clean.isEmpty() || clean == "伙伴" || clean == "你的伙伴") {
                 return DEFAULT_APP_LABEL
             }
-            return clean.take(18)
+            return shortcutLabel(clean)
         }
 
         /**
          * Formats the prominent 1-click button label shown in Settings & the App Icon sheet.
          */
         fun formatCompanionAvatarShortcutButtonLabel(displayName: String?): String {
-            val clean = displayName.orEmpty().trim().ifBlank { "伙伴" }.take(12)
+            val clean = limitLabel(displayName.orEmpty().trim().ifBlank { "伙伴" })
             return "✨ 用「$clean」头像设为桌面图标"
         }
 

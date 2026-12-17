@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
+import com.companion.space.core.database.AnniversaryDao
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.sync.OfflineOutboxDrainer
 import com.companion.space.core.sync.OfflineOutboxSyncWorker
@@ -64,6 +65,7 @@ object WidgetResponsiveLayout {
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface WidgetRefreshEntryPoint {
+    fun anniversaryDao(): AnniversaryDao
     fun companionRepository(): CompanionRepository
     fun offlineOutboxDrainer(): OfflineOutboxDrainer
 }
@@ -90,7 +92,7 @@ class RefreshCompanionWidgetAction : ActionCallback {
         val refreshedViaGateway = runCatching {
             val result = withTimeoutOrNull(SYNC_TIMEOUT_MS) {
                 val presenceOk = entryPoint?.companionRepository()?.refreshAll() is GatewayResult.Success
-                val bundleOk = entryPoint?.companionRepository()?.refreshWidgetDualCitySnapshot() == true
+                val bundleOk = !presenceOk && entryPoint?.companionRepository()?.refreshWidgetDualCitySnapshot() == true
                 presenceOk || bundleOk
             }
             result == true
@@ -105,7 +107,7 @@ class RefreshCompanionWidgetAction : ActionCallback {
         }
 
         if (!refreshedViaGateway) {
-            // Even offline or on gateway error, update timestamp & re-render all Glance widgets cleanly
+            // Keep the last confirmed time while showing this failed attempt.
             WidgetStateStore.touchAndRefreshAll(appContext)
         }
     }

@@ -74,7 +74,7 @@ class OfflineRecordsSearchRepository private constructor(
                     .getOrDefault(emptyList())
                 val places = runCatching { savedPlaceDao.getAll().map { it.toDomain() } }
                     .getOrDefault(emptyList())
-                val moments = runCatching { momentHistoryDao.observeRecent(limit = 50).first().map { it.toDomain() } }
+                val moments = runCatching { momentHistoryDao.getAll().map { it.toDomain() } }
                     .getOrDefault(emptyList())
                 OfflineRecordsSnapshot(
                     diaries = diaries,
@@ -136,6 +136,7 @@ class OfflineRecordsSearchRepository private constructor(
                 groupOrder = 0,
                 synonyms = synonyms,
                 priorityBoost = if (entry.isPinned) 25 else 0,
+                body = entry.content,
             )
         }
 
@@ -223,7 +224,6 @@ class OfflineRecordsSearchRepository private constructor(
 
         snapshot.moments.forEach { moment ->
             val caption = moment.caption.trim()
-            if (caption.isBlank() && moment.locationLabel.isBlank()) return@forEach
             val title = caption.ifBlank { "分享此刻" }.take(28)
             val subtitle = listOf(moment.locationLabel.trim(), moment.kind.trim())
                 .filter { it.isNotBlank() }
@@ -235,9 +235,7 @@ class OfflineRecordsSearchRepository private constructor(
                 title = title,
                 subtitle = subtitle,
                 emoji = OfflineRecordKind.MOMENT_HISTORY.emoji,
-                destination = SearchDestination.AppRoute({ mapOn ->
-                    if (!mapOn) AppDestination.MOMENTS_TAB else AppDestination.NOTEBOOK
-                }),
+                destination = SearchDestination.OfflineMoment(moment),
             )
             docs += SearchDocument(
                 id = item.id,
@@ -245,6 +243,7 @@ class OfflineRecordsSearchRepository private constructor(
                 title = title,
                 subtitle = subtitle,
                 groupLabel = OfflineRecordKind.MOMENT_HISTORY.badge,
+                body = moment.caption,
                 groupOrder = 4,
                 synonyms = listOf("此刻", "分享此刻", moment.locationLabel.trim()).filter { it.isNotBlank() },
             )

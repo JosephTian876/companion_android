@@ -7,11 +7,11 @@ import com.companion.space.MainActivity
 import com.companion.space.core.model.AccentPalettePreset
 import com.companion.space.core.model.CompanionWeather
 import com.companion.space.core.model.ThemeMode
-import com.companion.space.ui.components.CompanionAvatarSource
+import com.companion.space.core.media.CompanionAvatarSource
 import com.companion.space.ui.components.CompanionBottomSheetDefaults
 import com.companion.space.ui.components.FloatingNavIslandMetrics
 import com.companion.space.ui.components.MainTab
-import com.companion.space.ui.components.resolveCompanionAvatarSource
+import com.companion.space.core.media.resolveCompanionAvatarSource
 import com.companion.space.ui.navigation.IncomingAppAction
 import com.companion.space.ui.theme.AtmosphereWeatherKind
 import com.companion.space.ui.theme.AvatarDynamicThemeEngine

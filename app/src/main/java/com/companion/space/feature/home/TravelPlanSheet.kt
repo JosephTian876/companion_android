@@ -50,6 +50,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.heightIn
+import com.companion.space.core.model.GatewayResult
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -179,8 +184,8 @@ fun TravelPlanSheet(
     roleName: String,
     travelState: TravelLiveSnapshot,
     defaultOriginCity: String,
-    onSavePlan: (TripPlan) -> Unit,
-    onClearPlan: () -> Unit,
+    onEditPlan: suspend (TripPlan?, String) -> GatewayResult<Boolean>,
+    onResolveConflict: suspend (String, Boolean) -> GatewayResult<Boolean>,
     onSelectReactionMode: (TravelReactionMode) -> Unit,
     onReplayPendingQueue: () -> Unit,
     onDismiss: () -> Unit,
@@ -189,24 +194,27 @@ fun TravelPlanSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
-    val existingPlan = travelState.activePlan?.takeIf {
+    val scope = rememberCoroutineScope()
+    val version = rememberSaveable { travelState.planVersion }
+    val existingPlan = remember { travelState.activePlan }?.takeIf {
         it.status.lowercase() !in setOf("completed", "cancelled")
     }
 
-    var selectedMode by remember(existingPlan?.planId) {
+    var selectedMode by rememberSaveable {
         mutableStateOf(existingPlan?.mode?.takeIf { it.isNotBlank() } ?: "flight")
     }
-    var destCity by remember(existingPlan?.planId) {
+    var destCity by rememberSaveable {
         mutableStateOf(existingPlan?.destCity.orEmpty())
     }
-    var originCity by remember(existingPlan?.planId, defaultOriginCity) {
+    var originCity by rememberSaveable {
         mutableStateOf(existingPlan?.originCity?.ifBlank { defaultOriginCity } ?: defaultOriginCity)
     }
-    var flightNo by remember(existingPlan?.planId) {
+    var flightNo by rememberSaveable {
         mutableStateOf(existingPlan?.flightNo.orEmpty())
     }
-    var departureOffsetMin by remember(existingPlan?.planId) { mutableIntStateOf(0) }
-    var durationMin by remember(existingPlan?.planId) {
+    var departureOffsetMin by rememberSaveable { mutableIntStateOf(if (existingPlan != null) -1 else 0) }
+    var changedDuration by rememberSaveable { mutableStateOf(false) }
+    var durationMin by rememberSaveable {
         val defaultMin = TRAVEL_MODE_CHOICES.firstOrNull { it.wire == selectedMode }?.defaultDurationMin ?: 120
         val existingDur = if (existingPlan?.departureAt != null && existingPlan.etaAt != null && existingPlan.etaAt > existingPlan.departureAt) {
             ((existingPlan.etaAt - existingPlan.departureAt) / 60.0).toInt().coerceIn(15, 720)
@@ -217,7 +225,24 @@ fun TravelPlanSheet(
     }
     var validationError by remember { mutableStateOf<String?>(null) }
     // Collapse the manual form by default; show auto-detected read-only card first.
-    var manualEditorExpanded by remember { mutableStateOf(false) }
+    var manualEditorExpanded by rememberSaveable { mutableStateOf(false) }
+    var writing by remember { mutableStateOf(false) }
+    fun submit(action: suspend () -> GatewayResult<Boolean>) {
+        if (writing) return
+        writing = true
+        scope.launch {
+            try {
+                when (val result = action()) {
+                    is GatewayResult.Success -> onDismiss()
+                    is GatewayResult.Error -> validationError = result.message
+                }
+            } catch (_: java.io.IOException) {
+                validationError = "暂时无法保存，输入内容已保留。"
+            } finally {
+                writing = false
+            }
+        }
+    }
 
     CompanionBottomSheet(
         onDismissRequest = onDismiss,
@@ -333,6 +358,33 @@ fun TravelPlanSheet(
             }
 
             // Active Trip Plan summary card (if set)
+            validationError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.coralAlert,
+                )
+            }
+            if (travelState.planSyncMessage.isNotBlank()) {
+                Text(travelState.planSyncMessage, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
+            }
+            travelState.planConflict?.let { conflict ->
+                val remote = conflict.plan
+                val summary = remote?.title?.ifBlank { remote.destCity } ?: "已清空"
+                Text("小屋行程 · $summary", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactActionPill(
+                        text = "采用小屋计划",
+                        onClick = { submit { onResolveConflict(travelState.planVersion, false) } },
+                    )
+                    if (travelState.activePlan != null) {
+                        CompactActionPill(
+                            text = "用本机计划替换",
+                            onClick = { submit { onResolveConflict(travelState.planVersion, true) } },
+                        )
+                    }
+                }
+            }
             if (existingPlan != null) {
                 Column(
                     modifier = Modifier
@@ -372,7 +424,7 @@ fun TravelPlanSheet(
                         CompactActionPill(
                             text = "清除计划",
                             leadingIcon = Icons.Rounded.DeleteOutline,
-                            onClick = onClearPlan,
+                            onClick = { submit { onEditPlan(null, version) } },
                             containerColor = colors.frostedCard,
                             borderColor = colors.coralAlertBorder,
                             contentColor = colors.coralAlert,
@@ -522,8 +574,11 @@ fun TravelPlanSheet(
                                     shape = CircleShape,
                                 )
                                 .clickable {
-                                    selectedMode = choice.wire
-                                    durationMin = choice.defaultDurationMin
+                                    if (selectedMode != choice.wire) {
+                                        selectedMode = choice.wire
+                                        flightNo = ""
+                                        if (existingPlan == null && !changedDuration) durationMin = choice.defaultDurationMin
+                                    }
                                     validationError = null
                                 }
                                 .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -591,7 +646,7 @@ fun TravelPlanSheet(
                 // 1-tap Departure & Duration presets
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "出发时间与预计耗时",
+                        text = if (departureOffsetMin < 0) "保留原出发时间 · 可重新选择" else "出发时间与预计耗时",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textSecondary,
                     )
@@ -620,7 +675,10 @@ fun TravelPlanSheet(
                             val active = durationMin == mins
                             CompactActionPill(
                                 text = label,
-                                onClick = { durationMin = mins },
+                                onClick = {
+                                    durationMin = mins
+                                    changedDuration = true
+                                },
                                 containerColor = if (active) colors.warmLampSoft else colors.surfaceElevated,
                                 borderColor = if (active) colors.warmLampBorder else colors.hairlineRim,
                                 contentColor = if (active) colors.warmLamp else colors.textSecondary,
@@ -629,43 +687,27 @@ fun TravelPlanSheet(
                     }
                 }
 
-                validationError?.let { err ->
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.coralAlert,
-                    )
-                }
-
                 Button(
                     onClick = {
                         val cleanDest = destCity.trim()
-                        val cleanFlight = flightNo.trim().uppercase()
+                        val cleanFlight = if (selectedMode == "flight" || selectedMode == "rail") {
+                            flightNo.trim().uppercase()
+                        } else ""
                         if (cleanDest.isBlank() && cleanFlight.isBlank()) {
                             validationError = "请填写目的地或航班号 / 车次"
                             return@Button
                         }
-                        val nowSec = System.currentTimeMillis() / 1000.0
-                        val depAt = nowSec + departureOffsetMin * 60.0
-                        val etaAt = depAt + durationMin * 60.0
-                        onSavePlan(
-                            TripPlan(
-                                planId = existingPlan?.planId.orEmpty(),
-                                title = existingPlan?.title.orEmpty(),
-                                mode = selectedMode,
-                                flightNo = if (selectedMode == "flight" || selectedMode == "rail") cleanFlight else "",
-                                originCity = originCity.trim(),
-                                destCity = cleanDest,
-                                departureAt = depAt,
-                                etaAt = etaAt,
-                                status = if (departureOffsetMin == 0) "in_transit" else "planned",
-                                carriageSeat = existingPlan?.carriageSeat.orEmpty(),
-                                gatePlatform = existingPlan?.gatePlatform.orEmpty(),
-                                delayMinutes = existingPlan?.delayMinutes,
-                                source = "manual",
-                            ),
+                        val draft = buildTripPlanDraft(
+                            existingPlan, selectedMode, cleanFlight, originCity.trim(), cleanDest,
+                            departureOffsetMin, durationMin, changedDuration, System.currentTimeMillis() / 1000.0,
                         )
+                        if (changedDuration && draft.departureAt == null) {
+                            validationError = "请先选择出发时间"
+                            return@Button
+                        }
+                        submit { onEditPlan(draft, version) }
                     },
+                    enabled = !writing && travelState.planConflict == null,
                     shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentPrimary,
@@ -673,12 +715,12 @@ fun TravelPlanSheet(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp),
+                        .heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (existingPlan != null) "更新出行计划" else "保存并同步出行计划",
+                        text = if (existingPlan != null) "更新出行计划" else "保存出行计划",
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -730,4 +772,46 @@ fun TravelPlanSheet(
             Spacer(modifier = Modifier.height(6.dp))
         }
     }
+}
+
+internal fun buildTripPlanDraft(
+    previous: TripPlan?,
+    mode: String,
+    number: String,
+    origin: String,
+    destination: String,
+    departureOffsetMin: Int,
+    durationMin: Int,
+    changedDuration: Boolean,
+    nowSeconds: Double,
+): TripPlan {
+    val keepDeparture = previous != null && departureOffsetMin < 0
+    val departure = if (keepDeparture) previous?.departureAt else nowSeconds + departureOffsetMin * 60.0
+    val eta = if (keepDeparture && !changedDuration) previous?.etaAt else departure?.plus(durationMin * 60.0)
+    val service = number.takeIf { mode == "flight" || mode == "rail" }.orEmpty()
+    val sameService = previous != null && mode == previous.mode && previous.flightNo == service
+    val sameRoute = sameService && previous?.originCity == origin && previous?.destCity == destination
+    return TripPlan(
+        planId = previous?.planId.orEmpty(),
+        title = previous?.title.takeIf { sameRoute }.orEmpty(),
+        mode = mode,
+        flightNo = service,
+        originCity = origin,
+        destCity = destination,
+        originLat = previous?.originLat.takeIf { previous?.originCity == origin },
+        originLng = previous?.originLng.takeIf { previous?.originCity == origin },
+        destLat = previous?.destLat.takeIf { previous?.destCity == destination },
+        destLng = previous?.destLng.takeIf { previous?.destCity == destination },
+        departureAt = departure,
+        etaAt = eta,
+        status = when {
+            keepDeparture && sameService -> previous?.status ?: "planned"
+            departure != null && departure <= nowSeconds -> "in_transit"
+            else -> "planned"
+        },
+        carriageSeat = previous?.carriageSeat.takeIf { sameService }.orEmpty(),
+        gatePlatform = previous?.gatePlatform.takeIf { sameService }.orEmpty(),
+        delayMinutes = previous?.delayMinutes.takeIf { sameService && keepDeparture },
+        source = "manual",
+    )
 }

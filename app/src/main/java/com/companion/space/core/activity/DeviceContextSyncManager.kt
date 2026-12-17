@@ -25,6 +25,7 @@ import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.signals.SystemContextSignalManager
 import com.companion.space.core.travel.TravelAppCategorySignal
 import com.companion.space.data.repository.AuthRepository
+import com.companion.space.data.repository.executeWithAutoAuthRetry
 import com.companion.space.data.repository.LocationRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -109,6 +112,8 @@ class DeviceContextSyncManager @Inject constructor(
     }
 
     private var nowPlayingDebounceJob: Job? = null
+    private val activityWrites = Mutex()
+    @Volatile private var retryRoutine: Job? = null
 
     private val systemStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent?) {
@@ -203,7 +208,7 @@ class DeviceContextSyncManager @Inject constructor(
         lastUnlockLocationHeartbeatElapsedMs = nowElapsedMs
         val hb = runCatching { locationRepository.sendHeartbeat() }.getOrNull()
         if (hb is GatewayResult.Error && hb.reacquireLocation) {
-            runCatching { locationRepository.uploadCurrentLocationNow() }
+            runCatching { locationRepository.reacquireExpiredLocation() }
         }
         return true
     }
@@ -232,14 +237,15 @@ class DeviceContextSyncManager @Inject constructor(
         // even when continuous background location sharing is OFF!
         scope.launch {
             privacySettingsStore.settings
-                .map { it.gentleRoutineEnabled }
+                .map { it.pairingId to it.gentleRoutineEnabled }
                 .distinctUntilChanged()
-                .collect { enabled ->
+                .collect { (_, enabled) ->
+                    retryRoutine?.cancel()
+                    routineDetector.reset()
                     if (enabled) {
                         GentleRoutineWorker.schedulePeriodicCheck(context)
                     } else {
                         GentleRoutineWorker.cancelPeriodicCheck(context)
-                        routineDetector.reset()
                     }
                 }
         }
@@ -287,8 +293,6 @@ class DeviceContextSyncManager @Inject constructor(
     suspend fun syncDeviceStatus(force: Boolean = false): GatewayResult<Boolean> {
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val sessionToken = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
 
         val settings = privacySettingsStore.currentSettings()
         if (!settings.deviceStatusSharingEnabled) {
@@ -323,12 +327,6 @@ class DeviceContextSyncManager @Inject constructor(
                 .joinToString(" ")
                 .ifBlank { "Android 设备" }
         }
-        val sysCtx = if (settings.systemContextSignalsEnabled) {
-            systemContextSignalManager.refreshSnapshot()
-            systemContextSignalManager.currentOutboundPayload(settings)
-        } else {
-            null
-        }
         val request = DeviceStatusRequest(
             deviceName = deviceName,
             platform = "android",
@@ -340,22 +338,9 @@ class DeviceContextSyncManager @Inject constructor(
             localTime = OffsetDateTime.now().toString(),
             timezone = ZoneId.systemDefault().id,
             proactiveTravelMode = settings.proactiveTravelMode.wireValue,
-            wifiAnchor = sysCtx?.wifiAnchor,
-            wifiSsid = sysCtx?.wifiSsid,
-            audioRoute = sysCtx?.audioRoute,
-            bluetoothDeviceName = sysCtx?.bluetoothDeviceName,
-            carBluetoothConnected = sysCtx?.carBluetoothConnected,
-            drivingQuietShield = sysCtx?.drivingQuietShield,
-            dndActive = sysCtx?.dndActive,
-            dndFilterMode = sysCtx?.dndFilterMode,
-            nextAlarmHourBucket = sysCtx?.nextAlarmHourBucket,
-            nextAlarmEpochSec = sysCtx?.nextAlarmEpochSec,
-            isEarlyRise = sysCtx?.isEarlyRise,
-            lowBatteryAlert = sysCtx?.lowBatteryAlert,
-            morningUnplug = sysCtx?.morningUnplug,
         )
 
-        val res = withAuthRetry(baseUrl, sessionToken) { activeBase, tok ->
+        val res = withAuthRetry(baseUrl, settings) { activeBase, tok ->
             apiClient.uploadDeviceStatus(activeBase, tok, request)
         }
         return when (res) {
@@ -369,7 +354,12 @@ class DeviceContextSyncManager @Inject constructor(
         }
     }
 
-    suspend fun syncDeviceActivity(force: Boolean = false): GatewayResult<Boolean> {
+    suspend fun syncDeviceActivity(force: Boolean = false): GatewayResult<Boolean> =
+        activityWrites.withLock { uploadActivity(force, retryOnly = false) }
+
+    internal fun mayRetryRoutine(): Boolean = routineDetector.canRetry(System.currentTimeMillis())
+
+    private suspend fun uploadActivity(force: Boolean, retryOnly: Boolean): GatewayResult<Boolean> {
         val settings = privacySettingsStore.currentSettings()
         if (!hasAnyActivityOptIn(settings)) {
             return GatewayResult.Success(false)
@@ -382,8 +372,6 @@ class DeviceContextSyncManager @Inject constructor(
 
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val sessionToken = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
 
         val usageSample = if (settings.foregroundActivityEnabled && hasUsageStatsPermission(context)) {
             queryRecentForegroundApp(context, nowMs)
@@ -391,8 +379,9 @@ class DeviceContextSyncManager @Inject constructor(
             null
         }
 
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val audioMusicActive = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+        val audioMusicActive = settings.nowPlayingEnabled && runCatching {
+            (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive == true
+        }.getOrDefault(false)
         val nowPlaying = if (settings.nowPlayingEnabled) {
             NowPlayingListenerService.nowPlaying.value
         } else {
@@ -435,6 +424,7 @@ class DeviceContextSyncManager @Inject constructor(
             null
         }
 
+        if (retryOnly && routineSignal == null) return GatewayResult.Success(false)
         val payload = buildDeviceActivityPayload(
             settings = settings,
             usageSample = usageSample,
@@ -455,16 +445,32 @@ class DeviceContextSyncManager @Inject constructor(
             travelAppCategorySignal.record(null, nowMs)
         }
 
-        val res = withAuthRetry(baseUrl, sessionToken) { activeBase, tok ->
+        val res = withAuthRetry(baseUrl, settings) { activeBase, tok ->
             apiClient.uploadDeviceActivity(activeBase, tok, payload)
         }
-        return when (res) {
-            is GatewayResult.Success -> {
-                lastActivityUploadAtMs = nowMs
-                GatewayResult.Success(true)
-            }
-            is GatewayResult.Error -> res
+        val acknowledged = res is GatewayResult.Success && res.data.available &&
+            (routineSignal == null || res.data.routineSignal == routineSignal)
+        if (acknowledged) {
+            if (routineSignal != null) routineDetector.confirm(routineSignal, nowMs)
+            lastActivityUploadAtMs = nowMs
+            return GatewayResult.Success(true)
         }
+        if (routineSignal != null) {
+            val temporary = res is GatewayResult.Error &&
+                (res.httpCode == 0 || res.httpCode == 429 || res.httpCode in 500..599)
+            if (temporary && mayRetryRoutine()) {
+                retryRoutine = scope.launch {
+                    delay(GentleRoutineDetector.RETRY_INTERVAL_MS)
+                    activityWrites.withLock {
+                        val current = privacySettingsStore.currentSettings()
+                        if (current.gentleRoutineEnabled && current.pairingId == settings.pairingId && mayRetryRoutine()) {
+                            uploadActivity(force = true, retryOnly = true)
+                        }
+                    }
+                }
+            } else routineDetector.stopRetrying(nowMs)
+        }
+        return if (res is GatewayResult.Error) res else GatewayResult.Error("小屋未确认活动摘要")
     }
 
     suspend fun syncScreenHeartbeatIfEnabled(streaming: Boolean = false): GatewayResult<Boolean> {
@@ -472,10 +478,8 @@ class DeviceContextSyncManager @Inject constructor(
         if (!settings.screenHeartbeatEnabled) return GatewayResult.Success(false)
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
-        val sessionToken = authRepository.getActiveSessionToken()
-            ?: return GatewayResult.Error("尚未登录陪伴小屋", httpCode = 401)
         val clientId = authRepository.authState.value.deviceId.ifBlank { "android_client" }
-        return withAuthRetry(baseUrl, sessionToken) { activeBase, tok ->
+        return withAuthRetry(baseUrl, settings) { activeBase, tok ->
             apiClient.sendScreenHeartbeat(
                 baseUrl = activeBase,
                 sessionToken = tok,
@@ -486,18 +490,19 @@ class DeviceContextSyncManager @Inject constructor(
 
     private suspend fun <T> withAuthRetry(
         initialBaseUrl: String,
-        initialToken: String,
+        settings: PrivacySettings,
         call: suspend (activeBaseUrl: String, token: String) -> GatewayResult<T>,
-    ): GatewayResult<T> {
-        val first = call(initialBaseUrl, initialToken)
-        if (first is GatewayResult.Error && first.httpCode == 401) {
-            val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = initialToken)
-            if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                val latestBase = authRepository.getGatewayBaseUrl().ifBlank { initialBaseUrl }
-                return call(latestBase, refreshed.data.sessionToken)
-            }
-        }
-        return first
+    ): GatewayResult<T> = authRepository.executeWithAutoAuthRetry(initialBaseUrl) { url, token ->
+        val current = privacySettingsStore.currentSettings()
+        if (current.pairingId != settings.pairingId ||
+            current.deviceStatusSharingEnabled != settings.deviceStatusSharingEnabled ||
+            current.screenHeartbeatEnabled != settings.screenHeartbeatEnabled ||
+            current.foregroundActivityEnabled != settings.foregroundActivityEnabled ||
+            current.activityPrivacyMode != settings.activityPrivacyMode ||
+            current.gentleRoutineEnabled != settings.gentleRoutineEnabled ||
+            current.nowPlayingEnabled != settings.nowPlayingEnabled ||
+            current.locationGrantId != settings.locationGrantId
+        ) GatewayResult.Error("设备共享设置已变化") else call(url, token)
     }
 
     companion object {
@@ -628,7 +633,7 @@ class DeviceContextSyncManager @Inject constructor(
                 allowedRoutine != null -> "routine"
                 else -> "other"
             }
-            val musicSource = allowedNowPlaying?.app?.takeIf { it.isNotBlank() }
+            val musicSource = if (!settings.nowPlayingEnabled) "" else allowedNowPlaying?.app?.takeIf { it.isNotBlank() }
                 ?: if (classified?.isMusicApp == true) classified.appLabel else ""
 
             return DeviceActivityRequest(

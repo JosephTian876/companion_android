@@ -87,11 +87,9 @@ class NowPlayingListenerService : NotificationListenerService() {
         serviceScope.launch {
             privacySettingsStore.settings.collect { settings ->
                 val privacyModeChanged = latestSettings.activityPrivacyMode != settings.activityPrivacyMode
+                lifeSignalPipeline.onSettingsChanged(latestSettings, settings)
                 latestSettings = settings
                 optInEnabled = settings.nowPlayingEnabled
-                if (!settings.lifeSignalsEnabled) {
-                    lifeSignalPipeline.clearAllState()
-                }
                 if (!optInEnabled) {
                     unregisterActiveSessionsListener()
                     unregisterControllerCallbacks()
@@ -107,6 +105,7 @@ class NowPlayingListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        connected.value = false
         mainHandler.removeCallbacksAndMessages(null)
         unregisterActiveSessionsListener()
         unregisterControllerCallbacks()
@@ -117,6 +116,7 @@ class NowPlayingListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        connected.value = true
         if (optInEnabled) {
             registerActiveSessionsListener()
             refreshFromActiveMediaSessions()
@@ -126,6 +126,7 @@ class NowPlayingListenerService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        connected.value = false
         unregisterActiveSessionsListener()
         unregisterControllerCallbacks()
         super.onListenerDisconnected()
@@ -144,9 +145,17 @@ class NowPlayingListenerService : NotificationListenerService() {
         if (settings.lifeSignalsEnabled) {
             val pkg = sbn.packageName.orEmpty()
             if (LifeCardRuleRegistry.isPackageAllowed(pkg, settings)) {
-                val appLabel = resolveInstalledAppLabel(pkg)
-                val rawInput = RawNotificationInput.fromStatusBarNotification(sbn, appLabel)
-                lifeSignalPipeline.submitNotificationAsync(rawInput, settings)
+                val header = RawNotificationInput.header(sbn)
+                val known = LifeCardRuleRegistry.classifyPackageCategory(pkg)
+                val category = known?.takeIf { it.isSensitiveOptIn }
+                    ?: LifeCardRuleRegistry.classifyFromAndroidNotificationMetadata(header) ?: known
+                val custom = settings.lifeSignalCustomPackages.any { it.equals(pkg, ignoreCase = true) }
+                if (category?.isSensitiveOptIn == true &&
+                    (!custom || category.wireKey !in settings.lifeSignalEnabledCategories)
+                ) return
+                val input = if (category == null || category.isSensitiveOptIn) header
+                    else RawNotificationInput.fromStatusBarNotification(sbn, resolveInstalledAppLabel(pkg))
+                lifeSignalPipeline.submitNotificationAsync(input, settings)
             }
         }
     }
@@ -355,6 +364,8 @@ class NowPlayingListenerService : NotificationListenerService() {
             Notification.CATEGORY_REMINDER,
             Notification.CATEGORY_EVENT,
         )
+        private val connected = MutableStateFlow(false)
+        val listenerConnected: StateFlow<Boolean> = connected.asStateFlow()
         private val _nowPlaying = MutableStateFlow<NowPlayingInfo?>(null)
         val nowPlaying: StateFlow<NowPlayingInfo?> = _nowPlaying.asStateFlow()
 
@@ -401,8 +412,8 @@ class NowPlayingListenerService : NotificationListenerService() {
                 context.contentResolver,
                 "enabled_notification_listeners",
             ).orEmpty()
-            val expected = ComponentName(context, NowPlayingListenerService::class.java).flattenToString()
-            return enabled.split(':').any { it.equals(expected, ignoreCase = true) || it.contains(context.packageName) }
+            val expected = ComponentName(context, NowPlayingListenerService::class.java)
+            return enabled.split(':').any { ComponentName.unflattenFromString(it) == expected }
         }
 
         /**

@@ -6,25 +6,21 @@ package com.companion.space.feature.together
  *    that prevents vertical wrapping on the 4-tab mode switcher (`电话 / 一起看 / 阅读 / 协同`),
  *    keeps active pill highlights strictly inside the pill track with ZERO circular overflow,
  *    fixes `.work-context-list` horizontal alignment & generous spacing, and harmonizes cards.
- * 2. Replaces any raw ASCII persona slug shown in `#brandName` / `#workBotName` / `#callName`
- *    with the live companion display name (`roleName`) passed dynamically from Android, observing
- *    DOM updates so WebSocket `ready` frames never revert the header back to an internal ID.
+ * 2. Keeps explicit aliases in sync while preserving names supplied by the room.
  */
 object WorkRoomWebEnhancer {
 
     const val STYLE_ELEMENT_ID = "companion-android-work-polish"
 
-    private val ASCII_SLUG_REGEX = Regex("^[a-z0-9_\\-]{2,32}$", RegexOption.IGNORE_CASE)
+    private const val SLUG = "^[a-zA-Z0-9]+(?:[_-][a-zA-Z0-9]+)*_[0-9]+$"
+    private val slugPattern = Regex(SLUG)
 
-    fun looksLikeRawPersonaSlug(raw: String): Boolean {
-        val clean = raw.trim()
-        if (clean.isEmpty()) return false
-        return ASCII_SLUG_REGEX.matches(clean)
-    }
+    fun looksLikeRawPersonaSlug(raw: String): Boolean = slugPattern.matches(raw.trim())
 
     fun buildPolishScript(
         roleName: String,
         isDark: Boolean,
+        customRoleAliasSet: Boolean = false,
     ): String {
         val safeName = roleName.trim().ifBlank { "伙伴" }
         val escapedNameJson = escapeJsString(safeName)
@@ -33,44 +29,48 @@ object WorkRoomWebEnhancer {
 
         return """
             (function() {
-              try {
-                var STYLE_ID = '$STYLE_ELEMENT_ID';
-                var styleEl = document.getElementById(STYLE_ID);
-                if (!styleEl) {
-                  styleEl = document.createElement('style');
-                  styleEl.id = STYLE_ID;
-                  (document.head || document.documentElement).appendChild(styleEl);
-                }
-                styleEl.textContent = $escapedCssJson;
+              const styleId = '$STYLE_ELEMENT_ID';
+              let style = document.getElementById(styleId);
+              if (!style) {
+                style = document.createElement('style');
+                style.id = styleId;
+                (document.head || document.documentElement).appendChild(style);
+              }
+              const css = $escapedCssJson;
+              if (style.textContent !== css) style.textContent = css;
 
-                var preferredName = $escapedNameJson;
-                var slugPattern = /^[a-z0-9_-]{2,32}$/i;
-                function shouldReplaceName(text) {
-                  var clean = String(text || '').trim();
-                  if (!clean || clean === preferredName) return false;
-                  if (clean === '我会和你在一起') return false;
-                  return slugPattern.test(clean);
+              const state = window.__companionWorkNames;
+              if (state) return state.update($escapedNameJson, $customRoleAliasSet);
+
+              const fields = ['brandName', 'workBotName', 'callName', 'cameraBotName']
+                .map(id => document.getElementById(id)).filter(Boolean)
+                .map(el => ({ el, original: el.textContent, rendered: el.textContent }));
+              const slug = /$SLUG/;
+              let name, custom;
+              const observer = new MutationObserver(sync);
+              function sync() {
+                observer.disconnect();
+                for (const field of fields) {
+                  const el = field.el;
+                  if (el.textContent !== field.rendered) field.original = el.textContent;
+                  const raw = field.original.trim();
+                  const missing = !raw || raw === '伙伴' || slug.test(raw);
+                  field.rendered = custom || (missing && name !== '伙伴') ? name : field.original;
+                  if (el.textContent !== field.rendered) el.textContent = field.rendered;
+                  observer.observe(el, { childList: true, subtree: true, characterData: true });
                 }
-                function syncDisplayNames() {
-                  if (!preferredName || preferredName === '伙伴') return;
-                  var ids = ['brandName', 'workBotName', 'callName', 'cameraBotName'];
-                  for (var i = 0; i < ids.length; i++) {
-                    var el = document.getElementById(ids[i]);
-                    if (el && shouldReplaceName(el.textContent)) {
-                      el.textContent = preferredName;
-                    }
-                  }
-                }
-                syncDisplayNames();
-                if (!window.__companionWorkNameObserver) {
-                  var target = document.body || document.documentElement;
-                  if (target && typeof MutationObserver !== 'undefined') {
-                    var obs = new MutationObserver(function() { syncDisplayNames(); });
-                    obs.observe(target, { childList: true, subtree: true, characterData: true });
-                    window.__companionWorkNameObserver = obs;
-                  }
-                }
-              } catch (e) {}
+              }
+              function update(nextName, nextCustom) {
+                name = nextName;
+                custom = nextCustom;
+                sync();
+              }
+              window.__companionWorkNames = { update };
+              window.addEventListener('pagehide', function() {
+                observer.disconnect();
+                delete window.__companionWorkNames;
+              }, { once: true });
+              update($escapedNameJson, $customRoleAliasSet);
             })();
         """.trimIndent()
     }

@@ -256,6 +256,10 @@ class ParityV12CapabilitiesTest {
         assertTrue(WatchMediaSourceHelper.isBilibiliUrl("https://b23.tv/abc123"))
         assertTrue(WatchMediaSourceHelper.isBilibiliUrl("https://m.bilibili.com/video/BV123"))
         assertFalse(WatchMediaSourceHelper.isBilibiliUrl("https://cdn.example.com/movie.mp4"))
+        assertFalse(WatchMediaSourceHelper.isBilibiliUrl("https://example.invalid/?next=//www.bilibili.com/"))
+        assertFalse(WatchMediaSourceHelper.isBilibiliUrl("https://www.bilibili.com@example.invalid/video"))
+        assertTrue(WatchMediaSourceHelper.isBilibiliUrl("b23.tv/synthetic"))
+        assertEquals(null, WatchMediaSourceHelper.networkLink("file:///private"))
         assertFalse(WatchMediaSourceHelper.isBilibiliUrl("content://media/external/video/media/42"))
 
         assertTrue(
@@ -369,7 +373,8 @@ class ParityV12CapabilitiesTest {
             sessionToken = "tok_w",
             nativeClientHeader = TogetherSocketClient.CLIENT_HEADER_WATCH,
         )
-        assertTrue(connRes.isSuccess)
+        assertTrue("Transport without ready is not a room", connRes.isFailure)
+        assertFalse(client.isConnected.value)
         val upgradeReq = server.takeRequest()
         assertEquals("android-watch-v1", upgradeReq.getHeader(TogetherSocketClient.HEADER_NATIVE_CLIENT))
         client.disconnect()
@@ -555,10 +560,17 @@ class ParityV12CapabilitiesTest {
                 gatewayBaseUrl = "http://100.64.5.10:6322",
                 gatewayFallbackUrls = listOf("http://192.168.1.10:6322"),
                 deviceName = "My Phone",
+                pairingId = "pair-1",
+                locationPausedUntilEpochMs = 987654321L,
+                healthConnectEnabled = true,
+                lifeSignalsEnabled = true,
+                deviceStatusSharingEnabled = false,
                 accentPalette = AccentPalettePreset.MIST_LILAC,
                 frostedDepth = 0.7f,
                 customAvatarPath = "/tmp/avatar.png",
                 callTalkMode = CallTalkMode.PUSH_TO_TALK,
+                watchTogetherAutoDuckAudio = true,
+                readerVolumeKeyPageTurn = true,
                 readerLineSpacing = ReaderLineSpacing.SPACIOUS,
                 readerPaperTheme = ReaderPaperTheme.NIGHT_INK,
             )
@@ -568,10 +580,17 @@ class ParityV12CapabilitiesTest {
         assertEquals("http://100.64.5.10:6322", after.gatewayBaseUrl)
         assertEquals(listOf("http://192.168.1.10:6322"), after.gatewayFallbackUrls)
         assertEquals("My Phone", after.deviceName)
+        assertEquals("pair-1", after.pairingId)
+        assertEquals(987654321L, after.locationPausedUntilEpochMs)
+        assertTrue(after.healthConnectEnabled)
+        assertTrue(after.lifeSignalsEnabled)
+        assertFalse(after.deviceStatusSharingEnabled)
         assertEquals(AccentPalettePreset.BOTANICAL_JADE, after.accentPalette)
         assertEquals(0f, after.frostedDepth, 1e-4f)
         assertEquals("", after.customAvatarPath)
-        assertEquals(CallTalkMode.CONTINUOUS_VAD, after.callTalkMode)
+        assertEquals(CallTalkMode.PUSH_TO_TALK, after.callTalkMode)
+        assertTrue(after.watchTogetherAutoDuckAudio)
+        assertTrue(after.readerVolumeKeyPageTurn)
         assertEquals(ReaderLineSpacing.COMFORTABLE, after.readerLineSpacing)
         assertEquals(ReaderPaperTheme.XUAN_PAPER, after.readerPaperTheme)
     }
@@ -706,44 +725,54 @@ class ParityV12CapabilitiesTest {
                 val collectJob = backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
 
                 // Camera enable -> default front camera -> front soft flash works, rear torch ignored
-                vm.setCameraEnabled(true)
-                assertTrue(vm.uiState.value.isCameraEnabled)
-                assertTrue(lastCameraActive)
-                assertTrue(vm.uiState.value.useFrontCamera)
+                try {
+                    vm.setCameraEnabled(true)
+                    assertTrue(vm.uiState.value.isCameraEnabled)
+                    assertFalse("A pending camera bind must not claim an active frame", lastCameraActive)
+                    vm.onCameraFrame(byteArrayOf(1), periodic = false)
+                    assertTrue(lastCameraActive)
+                    assertTrue(vm.uiState.value.useFrontCamera)
 
-                vm.toggleFrontScreenFlash()
-                assertTrue(vm.uiState.value.isFrontScreenFlashOn)
-                vm.toggleRearTorch()
-                assertFalse("Rear torch must NOT turn on when front camera is active", vm.uiState.value.isRearTorchOn)
+                    vm.toggleFrontScreenFlash()
+                    assertTrue(vm.uiState.value.isFrontScreenFlashOn)
+                    vm.toggleRearTorch()
+                    assertFalse("Rear torch must NOT turn on when front camera is active", vm.uiState.value.isRearTorchOn)
 
-                // Flip camera -> switches to rear, resets flash & zoom -> rear torch works, front flash ignored
-                vm.updateZoomRatio(3.5f)
-                assertEquals(3.5f, vm.uiState.value.zoomRatio, 1e-4f)
-                vm.flipCamera()
-                assertFalse(vm.uiState.value.useFrontCamera)
-                assertFalse(vm.uiState.value.isFrontScreenFlashOn)
-                assertEquals(1.0f, vm.uiState.value.zoomRatio, 1e-4f)
+                    // Flip camera -> switches to rear, resets flash & zoom -> rear torch works, front flash ignored
+                    vm.updateZoomRatio(3.5f)
+                    assertEquals(3.5f, vm.uiState.value.zoomRatio, 1e-4f)
+                    vm.flipCamera()
+                    assertFalse("Switching lenses retires the old frame", lastCameraActive)
+                    vm.onCameraFrame(byteArrayOf(2), periodic = false)
+                    assertTrue(lastCameraActive)
+                    assertFalse(vm.uiState.value.useFrontCamera)
+                    assertFalse(vm.uiState.value.isFrontScreenFlashOn)
+                    assertEquals(1.0f, vm.uiState.value.zoomRatio, 1e-4f)
 
-                vm.toggleRearTorch()
-                assertTrue(vm.uiState.value.isRearTorchOn)
-                vm.toggleFrontScreenFlash()
-                assertFalse("Front screen flash must NOT turn on when rear camera is active", vm.uiState.value.isFrontScreenFlashOn)
+                    vm.toggleRearTorch()
+                    assertTrue(vm.uiState.value.isRearTorchOn)
+                    vm.toggleFrontScreenFlash()
+                    assertFalse("Front screen flash must NOT turn on when rear camera is active", vm.uiState.value.isFrontScreenFlashOn)
 
-                // Talk mode PTT <-> VAD, PTT hold, companion TTS mute, barge-in interrupt
-                vm.setTalkMode(CallTalkMode.PUSH_TO_TALK)
-                assertEquals(CallTalkMode.PUSH_TO_TALK, lastTalkMode)
-                vm.setPttPressed(true)
-                assertTrue(lastPttPressed)
-                vm.setPttPressed(false)
-                assertFalse(lastPttPressed)
+                    // Talk mode PTT <-> VAD, PTT hold, companion TTS mute, barge-in interrupt
+                    vm.setTalkMode(CallTalkMode.PUSH_TO_TALK)
+                    assertEquals(CallTalkMode.PUSH_TO_TALK, lastTalkMode)
+                    vm.setPttPressed(true)
+                    assertTrue(lastPttPressed)
+                    vm.setPttPressed(false)
+                    assertFalse(lastPttPressed)
 
-                vm.toggleCompanionTts()
-                assertFalse(vm.uiState.value.audioState.isCompanionTtsEnabled)
-                vm.interruptCompanionVoice()
-                assertEquals(1, interruptedCount)
-
-                collectJob.cancel()
-                vm.viewModelScope.cancel()
+                    vm.toggleCompanionTts()
+                    assertFalse(vm.uiState.value.audioState.isCompanionTtsEnabled)
+                    vm.interruptCompanionVoice()
+                    assertEquals(1, interruptedCount)
+                    vm.setCameraEnabled(false)
+                    vm.onCameraFrame(byteArrayOf(3), periodic = true)
+                    assertFalse(lastCameraActive)
+                } finally {
+                    collectJob.cancel()
+                    vm.viewModelScope.cancel()
+                }
             }
         } finally {
             Dispatchers.resetMain()
@@ -762,10 +791,12 @@ class ParityV12CapabilitiesTest {
         override suspend fun getById(id: Long): LocalBookEntity? = null
         override suspend fun upsert(entity: LocalBookEntity): Long = 1L
         override suspend fun updateProgress(bookId: Long, chapterTitle: String, paragraphIndex: Int, updatedAtMs: Long) = Unit
-        override suspend fun markSynced(bookId: Long, updatedAtMs: Long) = Unit
+        override suspend fun markSynced(bookId: Long, path: String, pairing: String, remoteId: String) = 1
     }
 
     private object StubGameStatsDao : GameStatsDao {
+        override suspend fun claimRound(round: com.companion.space.core.database.GameRoundEntity) = 1L
+        override suspend fun roundOutcome(identity: String): String? = null
         override fun observeAll(): Flow<List<GameStatsEntity>> = flowOf(emptyList())
         override suspend fun getAll(): List<GameStatsEntity> = emptyList()
         override suspend fun getByType(gameType: String): GameStatsEntity? = null
@@ -787,12 +818,12 @@ class ParityV12CapabilitiesTest {
             resumeToken: String,
             fileName: String,
             bytes: ByteArray,
-        ) = GatewayResult.Success(true)
+        ) = GatewayResult.Success("test-book")
         override suspend fun importBookToTogetherRoom(
             roomUrl: String,
             fileName: String,
             bytes: ByteArray,
-        ) = GatewayResult.Success(true)
+        ) = GatewayResult.Success("test-book")
     }
 
     private object StubCompanionRepository : CompanionRepository {

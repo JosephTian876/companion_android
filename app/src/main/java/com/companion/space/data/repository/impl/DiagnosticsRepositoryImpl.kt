@@ -14,6 +14,7 @@ import com.companion.space.core.model.DiagnosticCheckItem
 import com.companion.space.core.model.DiagnosticStatus
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.SystemPermissionChecker
+import com.companion.space.core.network.CompanionEventsSocket
 import com.companion.space.core.network.GatewayApiClient
 import com.companion.space.core.network.IoHostValidator
 import com.companion.space.core.preferences.MapFeatureMode
@@ -42,6 +43,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
     private val systemPermissionChecker: SystemPermissionChecker,
     private val healthConnectBridge: HealthConnectBridge,
     private val serverCapabilityCache: ServerCapabilityCache,
+    private val eventsSocket: CompanionEventsSocket? = null,
 ) : DiagnosticsRepository {
 
     constructor(
@@ -70,6 +72,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
     override suspend fun runFullChainHealthCheck(): List<DiagnosticCheckItem> = withContext(Dispatchers.IO) {
         val items = mutableListOf<DiagnosticCheckItem>()
         val settings = privacySettingsStore.currentSettings()
+        val pairing = settings.pairingId
         val baseUrl = settings.gatewayBaseUrl.trim()
 
         // 1. Network Transport
@@ -100,7 +103,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
                     id = "dns_policy",
                     title = "网关地址与安全策略",
                     status = DiagnosticStatus.PASS,
-                    detail = "已通过私网/HTTPS 安全校验与后台 DNS 解析",
+                    detail = "地址格式与连接策略通过",
                     latencyMs = latency,
                 )
             } else {
@@ -191,13 +194,17 @@ class DiagnosticsRepositoryImpl @Inject constructor(
 
         // 5. Authenticated /status & capabilities
         val token = authRepository.getActiveSessionToken()
-        var mapAvailable = false
+        if (pairing != authRepository.authState.value.pairingId || baseUrl != authRepository.getGatewayBaseUrl()) {
+            return@withContext items
+        }
+        var mapAvailable: Boolean? = null
         if (baseUrl.isNotBlank() && !token.isNullOrBlank()) {
             val t0 = System.currentTimeMillis()
             val statusRes = apiClient.fetchStatus(baseUrl, token)
             val latency = System.currentTimeMillis() - t0
             items += when (statusRes) {
                 is GatewayResult.Success -> {
+                    if (!authRepository.confirmStatus(pairing, statusRes.data)) return@withContext items
                     serverCapabilityCache.updateFromStatus(baseUrl, statusRes.data)
                     val caps = statusRes.data.capabilities
                     mapAvailable = statusRes.data.map.available || caps.map
@@ -235,8 +242,26 @@ class DiagnosticsRepositoryImpl @Inject constructor(
             )
         }
 
+        val connected = eventsSocket?.isConnected?.value == true &&
+            eventsSocket.currentBaseUrlSnapshot().trimEnd('/') == baseUrl.trimEnd('/')
+        items += DiagnosticCheckItem(
+            id = "realtime_connection",
+            title = "实时连接",
+            status = when {
+                connected -> DiagnosticStatus.PASS
+                token.isNullOrBlank() -> DiagnosticStatus.SKIPPED
+                else -> DiagnosticStatus.WARN
+            },
+            detail = when {
+                connected -> "当前小屋实时通道已连接"
+                token.isNullOrBlank() -> "完成配对后可查看实时状态"
+                else -> "实时通道未连接，仍可手动刷新"
+            },
+        )
+
         // 6. Companion Map Proxy (/map/health) — strictly skipped without network call when map is disabled!
-        val effectiveMapEnabled = settings.mapFeatureMode.resolveEffectiveEnabled(mapAvailable)
+        val effectiveMapEnabled = settings.mapFeatureMode.resolveEffectiveEnabled(mapAvailable == true)
+        if (pairing != authRepository.authState.value.pairingId) return@withContext items
         if (!effectiveMapEnabled) {
             items += DiagnosticCheckItem(
                 id = "map_companion",
@@ -244,7 +269,7 @@ class DiagnosticsRepositoryImpl @Inject constructor(
                 status = DiagnosticStatus.SKIPPED,
                 detail = when (settings.mapFeatureMode) {
                     MapFeatureMode.PURE_COMPANION -> "已跳过（当前为纯陪伴模式）"
-                    else -> "已跳过（服务端未开启地图插件，不影响核心陪伴功能）"
+                    else -> if (mapAvailable == null) "本次未能确认地图状态" else "小屋未启用地图，不影响基础陪伴"
                 },
                 requiresExtensions = setOf("world_map"),
             )
@@ -264,8 +289,12 @@ class DiagnosticsRepositoryImpl @Inject constructor(
                 is GatewayResult.Error -> DiagnosticCheckItem(
                     id = "map_companion",
                     title = "陪伴地图服务 (/map/health)",
-                    status = if (mapAvailable) DiagnosticStatus.WARN else DiagnosticStatus.SKIPPED,
-                    detail = "陪伴地图插件未安装或未启动（不影响核心功能）",
+                    status = DiagnosticStatus.WARN,
+                    detail = when (mapHealth.httpCode) {
+                        401, 403 -> "本次没有访问地图的权限，请检查配对"
+                        404, 405 -> "当前小屋不支持这个地图入口"
+                        else -> "暂时无法确认地图状态，请稍后重试"
+                    },
                     latencyMs = latency,
                     requiresExtensions = setOf("world_map"),
                 )
@@ -290,25 +319,33 @@ class DiagnosticsRepositoryImpl @Inject constructor(
             ?: (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
-        val allOk = batteryExempt && hasFineLoc && hasNotif
-        val summaryParts = listOf(
-            "后台电池白名单：${if (batteryExempt) "已豁免" else "未豁免"}",
-            "精确定位：${if (hasFineLoc) "已授权" else "未授权"}",
-            "通知权限：${if (hasNotif) "已授权" else "未授权"}",
-        ).joinToString(" · ")
+        val background = settings.allowsBackgroundLocationWork()
+        val needsLocation = settings.locationSharingEnabled && perms?.hasLocationPermission != true && !hasFineLoc
+        val needsNotification = background && !hasNotif
+        val needsBattery = background && !batteryExempt
         val keepAliveAction = when {
-            !hasFineLoc -> DiagnosticActionType.REQUEST_LOCATION to "授予定位"
-            !batteryExempt -> DiagnosticActionType.REQUEST_BATTERY_EXEMPTION to "开启电池白名单"
-            !hasNotif -> DiagnosticActionType.REQUEST_NOTIFICATION to "开启通知"
+            needsLocation -> DiagnosticActionType.REQUEST_LOCATION to "授予定位"
+            needsNotification -> DiagnosticActionType.REQUEST_NOTIFICATION to "开启通知"
+            needsBattery -> DiagnosticActionType.REQUEST_BATTERY_EXEMPTION to "检查后台权限"
             else -> null
         }
-
+        val summary = when {
+            !settings.locationSharingEnabled -> "未启用位置共享，无需补充定位权限"
+            needsLocation -> "当前位置共享缺少定位权限"
+            !background -> "仅在应用前台使用定位"
+            needsNotification -> "持续共享的状态通知不可见"
+            needsBattery -> "系统可能限制持续后台更新"
+            else -> "当前模式所需的权限已就绪"
+        }
         items += DiagnosticCheckItem(
             id = "permissions_keepalive",
-            title = "后台常驻与系统权限体检",
-            status = if (allOk) DiagnosticStatus.PASS else DiagnosticStatus.WARN,
-            detail = summaryParts,
-            actionHint = if (allOk) "" else "建议一键补齐缺失的定位、电池无限制或通知权限",
+            title = "位置共享和后台权限",
+            status = when {
+                keepAliveAction != null -> DiagnosticStatus.WARN
+                !settings.locationSharingEnabled -> DiagnosticStatus.SKIPPED
+                else -> DiagnosticStatus.PASS
+            },
+            detail = summary,
             actionType = keepAliveAction?.first,
             actionLabel = keepAliveAction?.second.orEmpty(),
         )
@@ -347,31 +384,34 @@ class DiagnosticsRepositoryImpl @Inject constructor(
         // 9. Activity Recognition & Hardware Step Counter Sensor
         val hasStepSensor = perms?.hasStepCounterSensor == true
         val hasActivityPerm = perms?.hasActivityRecognitionPermission == true
+        val stepsRequested = settings.allowsHardwareStepTracking
         items += DiagnosticCheckItem(
             id = "hardware_step_counter",
             title = "运动权限与硬件计步器",
             status = when {
+                !stepsRequested -> DiagnosticStatus.SKIPPED
                 !hasStepSensor -> DiagnosticStatus.WARN
                 hasActivityPerm -> DiagnosticStatus.PASS
                 settings.healthConnectEnabled || settings.locationSharingEnabled -> DiagnosticStatus.WARN
                 else -> DiagnosticStatus.SKIPPED
             },
             detail = when {
-                !hasStepSensor -> "未检测到硬件计步传感器 (TYPE_STEP_COUNTER)，将依赖系统健康连接"
+                !stepsRequested -> "未选择本机计步"
+                !hasStepSensor -> "未检测到硬件计步传感器，可按需选择系统健康连接"
                 hasActivityPerm -> "硬件计步器就绪，运动与健身权限已授权"
                 else -> "已检测到硬件计步传感器，但尚未授予「运动与健身」权限"
             },
-            actionHint = if (hasStepSensor && !hasActivityPerm) {
+            actionHint = if (stepsRequested && hasStepSensor && !hasActivityPerm) {
                 "授予运动与健身权限后，即可零依赖本机精准计步并提升静止省电识别"
             } else {
                 ""
             },
-            actionType = if (hasStepSensor && !hasActivityPerm) {
+            actionType = if (stepsRequested && hasStepSensor && !hasActivityPerm) {
                 DiagnosticActionType.REQUEST_ACTIVITY_RECOGNITION
             } else {
                 null
             },
-            actionLabel = if (hasStepSensor && !hasActivityPerm) "授权本机计步" else "",
+            actionLabel = if (stepsRequested && hasStepSensor && !hasActivityPerm) "授权本机计步" else "",
         )
 
         // 10. Media Notification Listener (Now Playing)
@@ -433,38 +473,16 @@ class DiagnosticsRepositoryImpl @Inject constructor(
         items
     }
 
-    override fun formatSanitizedReport(items: List<DiagnosticCheckItem>): String {
-        val timestamp = ZonedDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-        val header = buildString {
-            appendLine("=== 陪伴空间 · 全链路诊断报告（已脱敏）===")
-            appendLine("生成时间：$timestamp")
-            appendLine("设备型号：${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT})")
-            appendLine("说明：本报告不包含任何密钥、令牌、精确经纬度或私网 IP。")
+    override fun formatSanitizedReport(items: List<DiagnosticCheckItem>): String = buildString {
+        appendLine("陪伴空间 · 连接诊断")
+        appendLine("Android API " + Build.VERSION.SDK_INT)
+        for (item in items) {
+            // Fixed local fields only. A gateway may echo personal data in its error details.
+            append(item.status.name)
+            append(" · ")
+            append(item.id)
+            item.latencyMs?.let { append(" · $it ms") }
             appendLine()
         }
-        val body = items.joinToString("\n") { item ->
-            val icon = when (item.status) {
-                DiagnosticStatus.PASS -> "[PASS]"
-                DiagnosticStatus.WARN -> "[WARN]"
-                DiagnosticStatus.FAIL -> "[FAIL]"
-                DiagnosticStatus.SKIPPED -> "[SKIP]"
-            }
-            val latencyStr = item.latencyMs?.let { " (${it}ms)" }.orEmpty()
-            val sanitizedDetail = sanitizeText(item.detail)
-            val hint = item.actionHint.takeIf { it.isNotBlank() }?.let { "\n  建议：${sanitizeText(it)}" }.orEmpty()
-            "$icon ${item.title}$latencyStr：$sanitizedDetail$hint"
-        }
-        return header + body
-    }
-
-    private fun sanitizeText(raw: String): String {
-        return raw
-            .replace(TOKEN_PATTERN, "[已脱敏凭证]")
-            .replace(IPV4_PATTERN, "[已脱敏内网IP]")
-    }
-
-    companion object {
-        private val TOKEN_PATTERN = Regex("""(Bearer\s+\S+|token=[^&\s]+|[A-Za-z0-9_\-]{32,})""", RegexOption.IGNORE_CASE)
-        private val IPV4_PATTERN = Regex("""\b\d{1,3}(?:\.\d{1,3}){3}\b""")
-    }
+    }.trimEnd()
 }

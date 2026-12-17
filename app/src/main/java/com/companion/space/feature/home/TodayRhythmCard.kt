@@ -156,8 +156,10 @@ object TodayRhythmPlanner {
                         key = key,
                         kind = RhythmItemKind.AUDIO_ROUTE,
                         emoji = "🚗",
-                        title = "行车静音护航中",
-                        subtitle = "驾驶期间自动放轻打扰，一路平安",
+                        title = "检测到车载设备",
+                        subtitle = if (systemContext.quietConfirmedUntilMs > nowMs) {
+                            "小屋已确认暂停部分主动提醒"
+                        } else "行车静音尚未得到小屋确认",
                         isWarmAccent = true,
                         isDismissible = true,
                     )
@@ -390,12 +392,10 @@ fun TodayRhythmCard(
                         text = when {
                             stealthActive -> "隐身守护中 · 已暂停位置同步"
                             signalsConfigured -> "今日默契 · 轻声守护中"
-                            else -> "今日默契 · 可按需开启外卖/取餐码与家 Wi-Fi 感知"
+                            else -> "今日默契 · 可分别开启外卖提醒和到家感知"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     CompactActionPill(

@@ -57,7 +57,7 @@ object HealthFusionEngine {
             )
         }
 
-        val anyMetricSelected = settings.healthStepsEnabled ||
+        val anyMetricSelected = settings.healthStepsEnabled || settings.healthAverageRateEnabled ||
             settings.healthSleepEnabled ||
             settings.healthHeartRateEnabled ||
             settings.healthBloodPressureEnabled ||
@@ -94,9 +94,7 @@ object HealthFusionEngine {
                 validPrev.todaySteps > resolvedSteps
             if (transientEmptyRead || hcTemporarilyMissing) {
                 resolvedSteps = validPrev.todaySteps
-                if (stepsSource == StepsSource.NONE) {
-                    stepsSource = validPrev.stepsSource
-                }
+                stepsSource = validPrev.stepsSource
             }
         }
 
@@ -111,7 +109,7 @@ object HealthFusionEngine {
         } else {
             null
         }
-        val resolvedAvgHr = if (settings.healthHeartRateEnabled) {
+        val resolvedAvgHr = if (settings.healthAverageRateEnabled) {
             input.hcAvgHeartRateBpm ?: validPrev?.avgHeartRateBpm
         } else {
             null
@@ -149,7 +147,7 @@ object HealthFusionEngine {
             (resolvedSys != null && resolvedDia != null) ||
             resolvedExerciseMinutes != null
 
-        val stepsOnly = settings.healthStepsEnabled &&
+        val stepsOnly = settings.healthStepsEnabled && !settings.healthAverageRateEnabled &&
             !settings.healthSleepEnabled &&
             !settings.healthHeartRateEnabled &&
             !settings.healthBloodPressureEnabled &&
@@ -165,7 +163,7 @@ object HealthFusionEngine {
                     StepsSource.MERGED -> "已融合健康连接与本机计步"
                     StepsSource.HEALTH_CONNECT -> "数据来自系统健康连接"
                     StepsSource.HARDWARE_SENSOR -> "数据来自本机硬件计步器"
-                    StepsSource.NONE -> "已同步健康摘要"
+                    StepsSource.NONE -> "本机已有健康摘要"
                 }
                 HealthSyncState.READY to sourceHint
             }

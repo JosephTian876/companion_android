@@ -40,7 +40,20 @@ class LanMdnsDiscovery @Inject constructor(
         val executor = Executors.newSingleThreadExecutor()
         val discovered = ConcurrentHashMap<String, DiscoveredGateway>()
         val activeDiscoveryListeners = CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
-        val activeInfoCallbacks = CopyOnWriteArrayList<Any>()
+        val activeInfoCallbacks = ConcurrentHashMap<String, Any>()
+        val currentServices = ConcurrentHashMap<String, NsdServiceInfo>()
+        fun keyOf(info: NsdServiceInfo): String {
+            val network = if (Build.VERSION.SDK_INT >= 33) info.network else null
+            return listOf(info.serviceType, info.serviceName, network).joinToString("|")
+        }
+        fun forget(info: NsdServiceInfo) {
+            val key = keyOf(info)
+            if (!currentServices.remove(key, info)) return
+            if (Build.VERSION.SDK_INT >= 34) activeInfoCallbacks.remove(key)?.let {
+                Api34NsdHelper.unregisterCallback(nsdManager, it)
+            }
+            discovered.remove(key)
+        }
         val legacyResolveQueue = ArrayDeque<NsdServiceInfo>()
         val legacyResolveLock = Any()
         val legacyResolving = AtomicBoolean(false)
@@ -67,17 +80,19 @@ class LanMdnsDiscovery @Inject constructor(
             trySend(sorted)
         }
 
-        fun recordResolved(serviceName: String, hostAddress: String?, port: Int) {
-            val cleanHost = hostAddress?.trim()?.removePrefix("/") ?: return
-            if (port !in 1..65535) return
-            if (!PrivateNetworkPolicy.isPrivateCleartextHost(cleanHost)) return
-
-            val key = "$cleanHost:$port"
-            discovered[key] = DiscoveredGateway(
-                serviceName = serviceName.ifBlank { "局域网网关" },
-                host = cleanHost,
-                port = port,
-            )
+        fun recordResolved(info: NsdServiceInfo, hostAddress: String?, port: Int) {
+            val key = keyOf(info)
+            if (closed.get() || currentServices[key] !== info) return
+            val host = hostAddress?.trim()?.removePrefix("/").orEmpty()
+            if (host.isBlank() || port !in 1..65535 || !PrivateNetworkPolicy.isPrivateCleartextHost(host)) {
+                discovered.remove(key)
+            } else {
+                discovered[key] = DiscoveredGateway(
+                    serviceName = info.serviceName.orEmpty().ifBlank { "局域网网关" },
+                    host = host,
+                    port = port,
+                )
+            }
             emitSnapshot()
         }
 
@@ -104,7 +119,7 @@ class LanMdnsDiscovery @Inject constructor(
 
                         override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                             val hostAddr = serviceInfo.host?.hostAddress
-                            recordResolved(serviceInfo.serviceName, hostAddr, serviceInfo.port)
+                            recordResolved(nextInfo, hostAddr, serviceInfo.port)
                             legacyResolving.set(false)
                             drainNextLegacyResolve()
                         }
@@ -119,12 +134,17 @@ class LanMdnsDiscovery @Inject constructor(
         }
 
         fun resolveService(info: NsdServiceInfo) {
+            if (closed.get()) return
+            val key = keyOf(info)
+            currentServices[key]?.let { forget(it) }
+            currentServices[key] = info
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val cb = Api34NsdHelper.registerCallback(nsdManager, info, executor) { name, host, port ->
-                    recordResolved(name, host, port)
+                val cb = Api34NsdHelper.registerCallback(nsdManager, info, executor) { _, host, port ->
+                    recordResolved(info, host, port)
                 }
                 if (cb != null) {
-                    activeInfoCallbacks.add(cb)
+                    if (closed.get() || currentServices[key] !== info) Api34NsdHelper.unregisterCallback(nsdManager, cb)
+                    else activeInfoCallbacks[key] = cb
                 }
             } else {
                 // On Android < 14, concurrent resolveService() fails with FAILURE_ALREADY_ACTIVE.
@@ -161,8 +181,7 @@ class LanMdnsDiscovery @Inject constructor(
                 }
 
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                    val name = serviceInfo.serviceName
-                    discovered.entries.removeIf { it.value.serviceName == name }
+                    currentServices[keyOf(serviceInfo)]?.let { forget(it) }
                     emitSnapshot()
                 }
             }
@@ -183,7 +202,7 @@ class LanMdnsDiscovery @Inject constructor(
                 runCatching { nsdManager.stopServiceDiscovery(listener) }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                activeInfoCallbacks.forEach { cb ->
+                activeInfoCallbacks.values.forEach { cb ->
                     Api34NsdHelper.unregisterCallback(nsdManager, cb)
                 }
             }
@@ -214,7 +233,7 @@ class LanMdnsDiscovery @Inject constructor(
                     onResolved(serviceInfo.serviceName, best?.hostAddress, serviceInfo.port)
                 }
 
-                override fun onServiceLost() = Unit
+                override fun onServiceLost() = onResolved(info.serviceName, null, 0)
                 override fun onServiceInfoCallbackUnregistered() = Unit
             }
             return runCatching {

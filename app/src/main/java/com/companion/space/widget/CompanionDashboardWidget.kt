@@ -16,7 +16,6 @@ import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
@@ -31,8 +30,6 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.companion.space.ui.theme.BotanicalRadius
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * 4x4 Botanical Companion Dashboard widget with partner portrait avatar, dynamic
@@ -48,33 +45,29 @@ class CompanionDashboardWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Responsive(WidgetResponsiveLayout.DASHBOARD_SIZES)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = WidgetStateStore.readSnapshot(context)
-        val avatarBitmap = withContext(Dispatchers.IO) {
-            WidgetStateStore.loadWidgetAvatarBitmap(snapshot.cachedAvatarLocalPath)
-        }
-        val thirdAction = WidgetActionRouting.resolveDashboardThirdAction(snapshot.mapEnabled)
+        provideWidget(context) { snapshot, avatarBitmap ->
+            val thirdAction = WidgetActionRouting.resolveDashboardThirdAction(snapshot.mapEnabled)
 
-        val openHomeIntent = WidgetActionRouting.buildMainActivityIntent(
-            context = context,
-            targetRoute = WidgetActionRouting.ROUTE_HOME,
-        )
-        val openMomentIntent = WidgetActionRouting.buildMainActivityIntent(
-            context = context,
-            quickAction = WidgetActionRouting.ACTION_OPEN_MOMENT,
-            targetRoute = WidgetActionRouting.ROUTE_MOMENT,
-        )
-        val openCallIntent = WidgetActionRouting.buildMainActivityIntent(
-            context = context,
-            quickAction = WidgetActionRouting.ACTION_OPEN_CALL,
-            targetRoute = WidgetActionRouting.ROUTE_CALL,
-        )
-        val openThirdIntent = WidgetActionRouting.buildMainActivityIntent(
-            context = context,
-            quickAction = thirdAction.quickAction,
-            targetRoute = thirdAction.targetRoute,
-        )
+            val openHomeIntent = WidgetActionRouting.buildMainActivityIntent(
+                context = context,
+                targetRoute = WidgetActionRouting.ROUTE_HOME,
+            )
+            val openMomentIntent = WidgetActionRouting.buildMainActivityIntent(
+                context = context,
+                quickAction = WidgetActionRouting.ACTION_OPEN_MOMENT,
+                targetRoute = WidgetActionRouting.ROUTE_MOMENT,
+            )
+            val openCallIntent = WidgetActionRouting.buildMainActivityIntent(
+                context = context,
+                quickAction = WidgetActionRouting.ACTION_OPEN_CALL,
+                targetRoute = WidgetActionRouting.ROUTE_CALL,
+            )
+            val openThirdIntent = WidgetActionRouting.buildMainActivityIntent(
+                context = context,
+                quickAction = thirdAction.quickAction,
+                targetRoute = thirdAction.targetRoute,
+            )
 
-        provideContent {
             BotanicalGlanceTheme(snapshot = snapshot) { palette ->
                 DashboardContent(
                     snapshot = snapshot,
@@ -202,13 +195,13 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                     maxLines = if (isCompact) 1 else if (isExpanded) 3 else 2,
                 )
                 Spacer(modifier = GlanceModifier.height(5.dp))
-                val syncTime = snapshot.formattedUpdatedTime()
+                val syncTime = snapshot.syncLabel()
                 val weatherSummary = listOf(
                     snapshot.companionCity,
                     snapshot.companionLocalTime,
                     snapshot.companionWeatherLabel,
                     snapshot.formattedCompanionTemp(),
-                    if (isExpanded && syncTime.isNotBlank()) "同步 $syncTime" else "",
+                    if (isExpanded) syncTime else "",
                 ).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "此刻安静陪伴中" }
                 Text(
                     text = weatherSummary,

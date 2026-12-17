@@ -114,14 +114,14 @@ class Beta4GatewayContractTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 return when (request.path) {
                     "/health" -> MockResponse().setResponseCode(200).setBody(
-                        """{"ok":true,"data":{"api_version":"2.0","capabilities":{"refresh_token":true,"presence":true}}}""",
+                        """{"ok":true,"data":{"api_version":"2.0","gateway_id":"home1","capabilities":{"refresh_retry_nonce":true,"refresh_token":true,"presence":true}}}""",
                     )
                     "/auth/refresh" -> {
                         capturedBodies += request.body.readUtf8()
                         val n = fallbackRefreshCount.incrementAndGet()
                         val grace = if (n == 1) "true" else "false"
                         MockResponse().setResponseCode(200).setBody(
-                            """{"ok":true,"data":{"api_version":"2.0","user_id":"u_owner","device_id":"dev_beta4_01","session_token":"sess_rot_$n","session_expires_at":9999999999.0,"refresh_token":"ref_rot_$n","refresh_expires_at":9999999999.0,"grace_retry":$grace}}""",
+                            """{"ok":true,"data":{"api_version":"2.0","gateway_id":"home1","user_id":"u_owner","device_id":"dev_beta4_01","session_token":"sess_rot_$n","session_expires_at":9999999999.0,"refresh_token":"ref_rot_$n","refresh_expires_at":9999999999.0,"grace_retry":$grace}}""",
                         )
                     }
                     else -> MockResponse().setResponseCode(404)
@@ -166,6 +166,8 @@ class Beta4GatewayContractTest {
                     refreshToken = "ref_initial_secret",
                     refreshExpiresAt = 9999999999.0,
                     deviceId = "dev_beta4_01",
+                    gatewayId = "home1",
+                    refreshRetryNonce = true,
                 ),
             )
             val capCache = ServerCapabilityCache()
@@ -275,7 +277,7 @@ class Beta4GatewayContractTest {
 
     // -------------------------------------------------------------------------
     // 3. Presence lat/lng, /health capabilities, WS push, Moment idempotency_key,
-    //    and mc_map_sid fallback cookie
+    //    and mc_map_sid cookie verification
     // -------------------------------------------------------------------------
 
     @Test
@@ -435,9 +437,9 @@ class Beta4GatewayContractTest {
                 authRepository = fakeAuth,
                 apiClient = apiClient,
                 momentHistoryDao = fakeDao,
-                hapticFeedbackEngine = object : HapticFeedbackEngine {
-                    override fun perform(emotion: HapticEmotion) = Unit
-                },
+                settings = store,
+                delivery = mockk(),
+                context = mockk(),
                 mapFeatureGate = mapGate,
             )
             val momRes = momentRepo.sendMoment(
@@ -463,7 +465,7 @@ class Beta4GatewayContractTest {
             assertEquals("401 retry MUST send identical idempotency_key", idem1, idem2)
             assertEquals("false", req1["pin_to_map"]?.jsonPrimitive?.content)
 
-            // (e) Fallback WebView map cookie uses canonical `mc_map_sid` when map extension is available
+            // (e) A legacy 200 response cannot turn a bearer token into a map session
             capCache.markMapAvailability(baseUrl, true)
             val mockCtx = mockk<Context>(relaxed = true)
             every { mockCtx.filesDir } returns tempDir
@@ -485,12 +487,8 @@ class Beta4GatewayContractTest {
                 mapFeatureGate = mapGate,
                 gameFeatureGate = GameFeatureGate.createForTest(store, capCache, dsScope),
             )
-            val cookies = companionRepo.primeMapSessionCookies()
-            assertEquals(1, cookies.size)
-            assertTrue(
-                "Fallback cookie must use canonical mc_map_sid, got ${cookies.first().second}",
-                cookies.first().second.startsWith("mc_map_sid="),
-            )
+            val cookies = requireNotNull(companionRepo.primeMapSessionCookies())
+            assertTrue("A successful response without a map cookie must remain unconfirmed", cookies.isEmpty())
         } finally {
             server.shutdown()
             dsScope.cancel()

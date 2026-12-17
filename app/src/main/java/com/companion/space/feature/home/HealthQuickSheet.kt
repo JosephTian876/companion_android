@@ -53,12 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
-import androidx.health.connect.client.permission.HealthPermission
-import androidx.health.connect.client.records.BloodPressureRecord
-import androidx.health.connect.client.records.ExerciseSessionRecord
-import androidx.health.connect.client.records.HeartRateRecord
-import androidx.health.connect.client.records.SleepSessionRecord
-import androidx.health.connect.client.records.StepsRecord
+import com.companion.space.core.health.selectedHealthPermissions
 import com.companion.space.core.health.HealthPermissionIntentHelper
 import com.companion.space.core.model.HealthSummarySnapshot
 import com.companion.space.core.model.HealthSyncState
@@ -131,20 +126,6 @@ object HealthCardCopy {
     }
 }
 
-/**
- * Complete Health Connect read permissions requested by [HealthQuickSheet],
- * including `READ_EXERCISE` (`ExerciseSessionRecord`) fixed in P2 #14.
- */
-object HealthQuickSheetPermissions {
-    val REQUIRED_PERMISSIONS: Set<String> = setOf(
-        HealthPermission.getReadPermission(StepsRecord::class),
-        HealthPermission.getReadPermission(SleepSessionRecord::class),
-        HealthPermission.getReadPermission(HeartRateRecord::class),
-        HealthPermission.getReadPermission(BloodPressureRecord::class),
-        HealthPermission.getReadPermission(ExerciseSessionRecord::class),
-    )
-}
-
 @Composable
 fun HealthQuickSheet(
     settings: PrivacySettings,
@@ -165,7 +146,7 @@ fun HealthQuickSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
-    val healthPermissions = remember { HealthQuickSheetPermissions.REQUIRED_PERMISSIONS }
+    val healthPermissions = remember(settings) { settings.selectedHealthPermissions() }
     val healthPermissionLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract(),
     ) { granted ->
@@ -256,7 +237,7 @@ fun HealthQuickSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "今日步数",
+                            text = if (settings.healthStepsEnabled) "今日步数" else "健康摘要",
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.textSecondary,
                         )

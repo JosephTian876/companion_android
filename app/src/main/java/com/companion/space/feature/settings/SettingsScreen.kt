@@ -1,5 +1,7 @@
 package com.companion.space.feature.settings
 
+import com.companion.space.ui.components.LocationAction
+import com.companion.space.ui.components.rememberLocationRequest
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -42,6 +44,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,13 +57,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
-import androidx.health.connect.client.permission.HealthPermission
-import androidx.health.connect.client.records.BloodPressureRecord
-import androidx.health.connect.client.records.ExerciseSessionRecord
-import androidx.health.connect.client.records.HeartRateRecord
-import androidx.health.connect.client.records.RestingHeartRateRecord
-import androidx.health.connect.client.records.SleepSessionRecord
-import androidx.health.connect.client.records.StepsRecord
+import com.companion.space.core.health.selectedHealthPermissions
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -78,7 +77,6 @@ import com.companion.space.core.search.SettingsFocusCoordinator
 import com.companion.space.core.search.SettingsSubExpand
 import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.theme.BotanicalTheme
-import java.io.File
 
 internal fun mapCalibrationHelperCaption(mode: CoordSystemMode): String = when (mode) {
     CoordSystemMode.AUTO -> "推荐：自动识别所在地区，防止地图上的小蓝点偏移几百米"
@@ -120,46 +118,45 @@ fun SettingsScreen(
     val listState = rememberLazyListState()
 
     var expandedCategory by remember { mutableStateOf<SettingsHubCategory?>(null) }
-    var aliasInput by remember(state.settings.customRoleAlias) {
+    var aliasInput by remember(state.settings.pairingId) {
         mutableStateOf(state.settings.customRoleAlias)
     }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
     var showDevicesSection by remember { mutableStateOf(false) }
-    var showAppIconSheet by remember { mutableStateOf(false) }
+    var showAppIconSheet by rememberSaveable { mutableStateOf(false) }
     var showPrivacyDisclosureSheet by remember { mutableStateOf(false) }
     var showNotificationOnboardingSheet by remember { mutableStateOf(false) }
     var showNotificationLabSheet by remember { mutableStateOf(false) }
     var showAdvancedDebug by remember { mutableStateOf(false) }
-    var activeCropTarget by remember { mutableStateOf<LocalMediaCropTarget?>(null) }
+    var activeCropTarget by rememberSaveable { mutableStateOf<LocalMediaCropTarget?>(null) }
     var showSafeResetDialog by remember { mutableStateOf(false) }
-    var showCapsuleExportDialog by remember { mutableStateOf(false) }
-    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
-    var pendingImportCapsuleUri by remember { mutableStateOf<Uri?>(null) }
+    val capsules = viewModel.capsules
+    val capsule by capsules.state.collectAsStateWithLifecycle()
+    var showCapsuleExportDialog by rememberSaveable { mutableStateOf(false) }
+    var waitingForTarget by rememberSaveable { mutableStateOf(false) }
+    var pendingImportCapsuleUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var showWidgetGuideDialog by remember { mutableStateOf(false) }
     var showQsTilesGuideDialog by remember { mutableStateOf(false) }
 
     val exportCapsuleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        val passphrase = pendingExportPassphrase
-        pendingExportPassphrase = null
-        if (uri != null && !passphrase.isNullOrBlank()) {
-            viewModel.exportTimeCapsule(uri, passphrase)
+        if (waitingForTarget) {
+            waitingForTarget = false
+            capsules.targetPicked(uri)
         }
     }
 
     val importCapsuleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) {
-            pendingImportCapsuleUri = uri
-        }
+        if (uri == null) capsules.report("已取消选择备份")
+        else pendingImportCapsuleUri = uri
     }
     var expandPack3BSignal by remember { mutableIntStateOf(0) }
     var expandSensitivePackSignal by remember { mutableIntStateOf(0) }
     var openCustomAppPickerSignal by remember { mutableIntStateOf(0) }
     var expandKeepAliveGuideSignal by remember { mutableIntStateOf(0) }
-    var pendingLocationMode by remember { mutableStateOf<LocationShareMode?>(null) }
     var showBackgroundLocationDialog by remember { mutableStateOf(false) }
     val iconViewModel: AppIconViewModel = hiltViewModel()
     val iconState by iconViewModel.uiState.collectAsStateWithLifecycle()
@@ -169,7 +166,6 @@ fun SettingsScreen(
     LaunchedEffect(pendingFocus?.requestId) {
         val req = pendingFocus ?: return@LaunchedEffect
         val anchor = req.anchor
-        focusCoordinator.consumePendingRequest(req.requestId)
 
         val targetCategory = anchor.category
         if (targetCategory != null) {
@@ -205,13 +201,13 @@ fun SettingsScreen(
                 viewModel.showStatusHint("请先开启高亮的上方总开关，展开后即可调整该细项设置")
             },
         )
+        focusCoordinator.consumePendingRequest(req.requestId)
     }
 
     // Direct sheet launch requests triggered from global search
     val pendingSheet = focusCoordinator?.pendingDirectSheet
     LaunchedEffect(pendingSheet?.requestId) {
         val req = pendingSheet ?: return@LaunchedEffect
-        focusCoordinator.consumePendingDirectSheet(req.requestId)
         when (req.sheet) {
             SettingsDirectSheet.DIAGNOSTICS -> {
                 if (req.fallbackAnchor == SettingAnchorKey.PRIV_FULL_DIAGNOSTICS) {
@@ -252,6 +248,7 @@ fun SettingsScreen(
                 showQsTilesGuideDialog = true
             }
         }
+        focusCoordinator.consumePendingDirectSheet(req.requestId)
     }
 
     // Re-check all real Android OS permissions every time user returns from System Settings!
@@ -268,17 +265,7 @@ fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val healthPermissions = remember {
-        setOf(
-            HealthPermission.getReadPermission(StepsRecord::class),
-            HealthPermission.getReadPermission(SleepSessionRecord::class),
-            HealthPermission.getReadPermission(HeartRateRecord::class),
-            HealthPermission.getReadPermission(RestingHeartRateRecord::class),
-            HealthPermission.getReadPermission(BloodPressureRecord::class),
-            HealthPermission.getReadPermission(ExerciseSessionRecord::class),
-            HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND,
-        )
-    }
+    val healthPermissions = remember(state.settings) { state.settings.selectedHealthPermissions() }
     val healthPermissionLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract(),
     ) { granted ->
@@ -312,45 +299,16 @@ fun SettingsScreen(
         }
     }
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grantMap ->
-        val granted = grantMap[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grantMap[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        val mode = pendingLocationMode
-        pendingLocationMode = null
+    val requestLocation = rememberLocationRequest(state.settings.pairingId) { action, granted ->
+        val mode = (action as? LocationAction.Select)?.mode
         viewModel.onLocationPermissionResult(granted = granted, pendingMode = mode)
-        // Android 10–16 strictly requires requesting ACCESS_BACKGROUND_LOCATION in a second step
-        // AFTER foreground location is granted!
-        if (granted &&
-            mode == LocationShareMode.CONTINUOUS_BACKGROUND &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            showBackgroundLocationDialog = true
-        }
-    }
-
-    fun requestLocationModeWithPermissionCheck(targetMode: LocationShareMode) {
-        viewModel.setLocationShareMode(targetMode)
-        if (targetMode != LocationShareMode.OFF && !state.permissions.hasLocationPermission) {
-            pendingLocationMode = targetMode
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                ),
-            )
-        } else if (targetMode == LocationShareMode.CONTINUOUS_BACKGROUND &&
+        if (granted && mode == LocationShareMode.CONTINUOUS_BACKGROUND &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             !state.permissions.hasBackgroundLocationPermission
-        ) {
-            showBackgroundLocationDialog = true
-        }
+        ) showBackgroundLocationDialog = true
     }
+
+    fun requestLocationModeWithPermissionCheck(mode: LocationShareMode) = requestLocation(LocationAction.Select(mode))
 
     LaunchedEffect(showDevicesSection) {
         if (showDevicesSection) {
@@ -359,7 +317,7 @@ fun SettingsScreen(
     }
 
     val connLabel = when (state.authState.connectionState) {
-        ConnectionState.CONNECTED_V2 -> "已连接 · 实时同步"
+        ConnectionState.CONNECTED_V2 -> "已配对"
         ConnectionState.CONNECTED_V1 -> "已连接 · 兼容模式"
         ConnectionState.CONNECTING -> "正在连接…"
         ConnectionState.RECONNECTING -> "网络切换重连中…"
@@ -483,6 +441,7 @@ fun SettingsScreen(
                 onSaveRoleAlias = viewModel::saveRoleAlias,
                 onSignOut = viewModel::signOut,
                 onRevokeDevice = viewModel::revokeDevice,
+                onRevokeTrustedHost = viewModel::revokeTrustedHost,
                 focusCoordinator = focusCoordinator,
             )
         }
@@ -501,6 +460,9 @@ fun SettingsScreen(
                 onSetDynamicAvatarThemeEnabled = viewModel::setDynamicAvatarThemeEnabled,
                 onSetAccentPalette = viewModel::setAccentPalette,
                 onSetFrostedDepth = viewModel::setFrostedDepth,
+                interactionPreferences = {
+                    InteractionPreferences(state.settings, focusCoordinator, viewModel::updateInteractionPreference)
+                },
                 onSelectCropTarget = { activeCropTarget = it },
                 onOpenAppIconSheet = { showAppIconSheet = true },
                 onPinCompanionAvatar = { displayName, preferredAvatarUrl ->
@@ -516,7 +478,7 @@ fun SettingsScreen(
                 resetAvatarAction = {
                     CompactActionPill(
                         text = "恢复自动同步电脑端头像",
-                        onClick = { viewModel.setCustomAvatarPath("") },
+                        onClick = { viewModel.clearCustomAvatar(state.settings.customAvatarPath) },
                     )
                 },
                 hapticTestAction = {
@@ -539,26 +501,10 @@ fun SettingsScreen(
                 onToggleExpanded = {
                     expandedCategory = if (isExpanded) null else SettingsHubCategory.LIFE_HEALTH
                 },
-                onToggleHealthMaster = { enable ->
-                    viewModel.setHealthConnectEnabled(enable)
-                    if (enable) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                            state.permissions.hasStepCounterSensor &&
-                            !state.permissions.hasActivityRecognitionPermission
-                        ) {
-                            runCatching {
-                                activityRecognitionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                            }
-                        } else if (state.isHealthConnectAvailable && !state.permissions.hasHealthConnectPermission) {
-                            HealthPermissionIntentHelper.launchPermissionsOrFallback(
-                                context = context,
-                                permissions = healthPermissions,
-                                launcher = healthPermissionLauncher,
-                                onFallbackFeedback = viewModel::showStatusHint,
-                            )
-                        }
-                    }
-                },
+                onToggleHealthMaster = viewModel::setHealthConnectEnabled,
+                onSetAverageRate = viewModel::setHealthAverageRateEnabled,
+                onSetWorkoutDetails = viewModel::setHealthWorkoutDetailsEnabled,
+                onSetHealthBackground = viewModel::setHealthBackgroundEnabled,
                 onSetHealthStepsEnabled = viewModel::setHealthStepsEnabled,
                 onSetHealthSleepEnabled = viewModel::setHealthSleepEnabled,
                 onSetHealthHeartRateEnabled = viewModel::setHealthHeartRateEnabled,
@@ -610,9 +556,13 @@ fun SettingsScreen(
                 expandPack3BSignal = expandPack3BSignal,
                 expandSensitivePackSignal = expandSensitivePackSignal,
                 openCustomAppPickerSignal = openCustomAppPickerSignal,
+                onConsumeAppPicker = { openCustomAppPickerSignal = 0 },
                 onSetForegroundActivityEnabled = viewModel::setForegroundActivityEnabled,
                 onSetActivityPrivacyMode = viewModel::setActivityPrivacyMode,
                 onSetScreenHeartbeatEnabled = viewModel::setScreenHeartbeatEnabled,
+                onSetDeviceStatus = viewModel::setDeviceStatusSharing,
+                onSetExternalAddress = viewModel::setExternalAddressLookup,
+                onSetExternalTiles = viewModel::setExternalMapTiles,
                 onToggleLocationSharing = { enabled ->
                     if (enabled) {
                         val nextMode = state.settings.locationShareMode.takeIf { it != LocationShareMode.OFF }
@@ -625,13 +575,7 @@ fun SettingsScreen(
                 onSelectLocationMode = ::requestLocationModeWithPermissionCheck,
                 onRequestLocationPermission = {
                     if (!state.permissions.hasLocationPermission) {
-                        pendingLocationMode = state.settings.effectiveLocationShareMode
-                        locationPermissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                            ),
-                        )
+                        requestLocation(LocationAction.Check)
                     } else {
                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                             data = Uri.parse("package:${context.packageName}")
@@ -661,8 +605,12 @@ fun SettingsScreen(
                     showDiagnosticsSheet = true
                     viewModel.runDiagnostics()
                 },
+                capsule = capsule,
                 onOpenCapsuleExport = { showCapsuleExportDialog = true },
-                onLaunchCapsuleImport = { importCapsuleLauncher.launch(arrayOf("*/*")) },
+                onLaunchCapsuleImport = {
+                    runCatching { importCapsuleLauncher.launch(arrayOf("*/*")) }
+                        .onFailure { capsules.report("文件选择器不可用，尚未开始恢复") }
+                },
                 onOpenSafeReset = { showSafeResetDialog = true },
                 onOpenAbout = onOpenAbout,
                 focusCoordinator = focusCoordinator,
@@ -678,14 +626,7 @@ fun SettingsScreen(
             onBuildSanitizedReport = viewModel::formatSanitizedDiagnosticsReport,
             onRepairAction = { action ->
                 when (action) {
-                    DiagnosticActionType.REQUEST_LOCATION -> {
-                        locationPermissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                            ),
-                        )
-                    }
+                    DiagnosticActionType.REQUEST_LOCATION -> requestLocation(LocationAction.Check)
                     DiagnosticActionType.REQUEST_BATTERY_EXEMPTION -> {
                         runCatching {
                             context.startActivity(
@@ -752,9 +693,10 @@ fun SettingsScreen(
 
     if (showNotificationOnboardingSheet) {
         NotificationAccessOnboardingSheet(
+            enabled = state.settings.lifeSignalsEnabled || state.settings.nowPlayingEnabled,
             onPermissionVerified = {
                 viewModel.refreshSystemPermissions()
-                viewModel.showStatusHint("通知使用权已就绪并完成绑定")
+                viewModel.showStatusHint("已获得通知使用权")
             },
             onDismiss = { showNotificationOnboardingSheet = false },
         )
@@ -763,7 +705,6 @@ fun SettingsScreen(
     if (showNotificationLabSheet) {
         LocalNotificationLabSheet(
             detailLevel = state.settings.lifeSignalDetailLevel,
-            onSelectDetailLevel = viewModel::setLifeSignalDetailLevel,
             onRunSimulation = viewModel::runNotificationLabSimulation,
             onDismiss = { showNotificationLabSheet = false },
         )
@@ -783,30 +724,10 @@ fun SettingsScreen(
     }
 
     activeCropTarget?.let { cropTarget ->
-        val currentPath = when (cropTarget) {
-            LocalMediaCropTarget.AVATAR -> state.settings.customAvatarPath
-            LocalMediaCropTarget.DAY_WALLPAPER -> state.settings.dayWallpaperPath
-            LocalMediaCropTarget.NIGHT_WALLPAPER -> state.settings.nightWallpaperPath
-        }
         ImageCropSheet(
             target = cropTarget,
-            currentPath = currentPath,
-            onSaved = { saved ->
-                when (cropTarget) {
-                    LocalMediaCropTarget.AVATAR -> viewModel.setCustomAvatarPath(saved)
-                    LocalMediaCropTarget.DAY_WALLPAPER -> viewModel.setDayWallpaperPath(saved)
-                    LocalMediaCropTarget.NIGHT_WALLPAPER -> viewModel.setNightWallpaperPath(saved)
-                }
-                activeCropTarget = null
-            },
-            onCleared = {
-                when (cropTarget) {
-                    LocalMediaCropTarget.AVATAR -> viewModel.setCustomAvatarPath("")
-                    LocalMediaCropTarget.DAY_WALLPAPER -> viewModel.setDayWallpaperPath("")
-                    LocalMediaCropTarget.NIGHT_WALLPAPER -> viewModel.setNightWallpaperPath("")
-                }
-                activeCropTarget = null
-            },
+            currentPath = cropTarget.path(state.settings),
+            onCommit = { expected, frame -> viewModel.saveAppearance(cropTarget, expected, frame) },
             onDismiss = { activeCropTarget = null },
         )
     }
@@ -819,7 +740,7 @@ fun SettingsScreen(
             onDismissRequest = { showCapsuleExportDialog = false },
             title = { Text("设置加密时光胶囊口令") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "所有本地手记、纪念日、游戏战绩、常用地点与附件会使用你的口令离线加密为 .cspace 文件；不会导出电脑端配对密钥。",
                         style = MaterialTheme.typography.bodySmall,
@@ -867,15 +788,21 @@ fun SettingsScreen(
                                 errText = "两次输入的口令不一致，请重新核对"
                             else -> {
                                 showCapsuleExportDialog = false
-                                pendingExportPassphrase = trimmed
+                                if (!capsules.chooseTarget(trimmed)) return@Button
+                                waitingForTarget = true
                                 val dateTag = java.time.LocalDate.now()
                                     .format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
-                                exportCapsuleLauncher.launch("companion-capsule-$dateTag.cspace")
+                                runCatching {
+                                    exportCapsuleLauncher.launch("companion-capsule-$dateTag.cspace")
+                                }.onFailure {
+                                    waitingForTarget = false
+                                    capsules.targetPicked(null, unavailable = true)
+                                }
                             }
                         }
                     },
                 ) {
-                    Text("选择保存位置", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("选择保存位置")
                 }
             },
             dismissButton = {
@@ -891,11 +818,11 @@ fun SettingsScreen(
         var importErr by remember(importUri) { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { pendingImportCapsuleUri = null },
-            title = { Text("输入时光胶囊口令以恢复") },
+            title = { Text("查看时光胶囊") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "验证通过后会安全合并恢复本地手记、纪念日、战绩、常用地点与附件，不会影响当前电脑端配对状态。",
+                        text = "先检查备份和本机资料并显示预览。确认恢复前不会更改现有资料或配对。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -927,11 +854,11 @@ fun SettingsScreen(
                             importErr = "请输入至少 ${TimeCapsuleCrypto.MIN_PASSPHRASE_LENGTH} 位备份口令"
                         } else {
                             pendingImportCapsuleUri = null
-                            viewModel.importTimeCapsule(importUri, trimmed)
+                            capsules.checkArchive(importUri, trimmed)
                         }
                     },
                 ) {
-                    Text("解密并恢复", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("检查并预览")
                 }
             },
             dismissButton = {
@@ -942,29 +869,60 @@ fun SettingsScreen(
         )
     }
 
+    capsule.preview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = capsules::cancelRestore,
+            title = { Text("确认恢复时光胶囊？") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val counts = preview.changes
+                    Text("新增 ${preview.added} 条，更新 ${preview.replacements} 条，跳过 ${preview.skipped} 条。")
+                    Text("手记 ${counts.diaryCount} · 纪念日 ${counts.anniversaryCount} · 书籍 ${counts.localBookCount} · 地点 ${counts.savedPlaceCount} · 此刻 ${counts.momentCount} · 战绩 ${counts.gameStatsCount}")
+                    Text("使用 ${counts.mediaFileCount} 个附件，未使用 ${preview.unusedMedia} 个。")
+                    if (preview.conflicts > 0) {
+                        Text("跳过的记录中有 ${preview.conflicts} 条存在冲突，保留本机内容。")
+                    }
+                    if (counts.pausedCount > 0) {
+                        Text("${counts.pausedCount} 篇待发手记仅保存在本机，不会自动分享。")
+                    }
+                }
+            },
+            confirmButton = {
+                if (preview.changes.totalRecords > 0) {
+                    Button(onClick = capsules::confirmRestore) { Text("确认恢复") }
+                } else {
+                    TextButton(onClick = capsules::cancelRestore) { Text("没有可恢复的更改") }
+                }
+            },
+            dismissButton = {
+                if (preview.changes.totalRecords > 0) {
+                    TextButton(onClick = capsules::cancelRestore) { Text("取消") }
+                }
+            },
+        )
+    }
+
     if (showSafeResetDialog) {
+        val expected = remember { state.settings }
         AlertDialog(
             onDismissRequest = { showSafeResetDialog = false },
-            title = { Text("清理临时缓存并恢复默认外观？") },
+            title = { Text("恢复默认外观？") },
             text = {
                 Text(
-                    "将恢复默认主题色板、壁纸、排版设置并清理临时缓存文件。\n\n你的电脑端小屋连接和加密登录信息会被完整保留，无需重新配对。",
+                    "将恢复主题和阅读排版，清除本机自选的伙伴头像、日间和夜间壁纸。\n\n配对、隐身、共享权限和通话方式均保留。",
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showSafeResetDialog = false
-                        runCatching {
-                            File(context.filesDir, "custom_media").deleteRecursively()
-                            context.cacheDir.listFiles()?.forEach { f ->
-                                if (f.isFile) f.delete()
-                            }
-                        }
-                        viewModel.safeResetUiPreservingTokens()
+                        viewModel.safeResetUiPreservingTokens(expected)
                     },
                 ) {
-                    Text("确认清理", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("确认恢复", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             },
             dismissButton = {

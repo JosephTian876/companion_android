@@ -61,6 +61,9 @@ internal fun SettingsLifeHealthSectionCard(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onToggleHealthMaster: (Boolean) -> Unit,
+    onSetAverageRate: (Boolean) -> Unit,
+    onSetWorkoutDetails: (Boolean) -> Unit,
+    onSetHealthBackground: (Boolean) -> Unit,
     onSetHealthStepsEnabled: (Boolean) -> Unit,
     onSetHealthSleepEnabled: (Boolean) -> Unit,
     onSetHealthHeartRateEnabled: (Boolean) -> Unit,
@@ -88,9 +91,13 @@ internal fun SettingsLifeHealthSectionCard(
     expandPack3BSignal: Int,
     expandSensitivePackSignal: Int,
     openCustomAppPickerSignal: Int,
+    onConsumeAppPicker: () -> Unit,
     onSetForegroundActivityEnabled: (Boolean) -> Unit,
     onSetActivityPrivacyMode: (Boolean) -> Unit,
     onSetScreenHeartbeatEnabled: (Boolean) -> Unit,
+    onSetDeviceStatus: (Boolean) -> Unit,
+    onSetExternalAddress: (Boolean) -> Unit,
+    onSetExternalTiles: (Boolean) -> Unit,
     onToggleLocationSharing: (Boolean) -> Unit,
     onSelectLocationMode: (LocationShareMode) -> Unit,
     onRequestLocationPermission: () -> Unit,
@@ -176,7 +183,7 @@ internal fun SettingsLifeHealthSectionCard(
 
                 SimpleToggleRow(
                     title = "今日步数",
-                    subtitle = "自动融合本机计步传感器与系统健康总步数",
+                    subtitle = "本机计步从本次授权开始统计。另授予健康连接权限后，可读取系统全天总步数",
                     checked = state.settings.healthStepsEnabled,
                     onCheckedChange = onSetHealthStepsEnabled,
                     modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_HEALTH_STEPS, focusCoordinator),
@@ -196,6 +203,12 @@ internal fun SettingsLifeHealthSectionCard(
                     modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_HEALTH_HEART_RATE, focusCoordinator),
                 )
                 SimpleToggleRow(
+                    title = "24 小时平均心率",
+                    subtitle = "单独读取常规心率，仅同步平均值",
+                    checked = state.settings.healthAverageRateEnabled,
+                    onCheckedChange = onSetAverageRate,
+                )
+                SimpleToggleRow(
                     title = "血压记录",
                     subtitle = "读取收缩压与舒张压摘要",
                     checked = state.settings.healthBloodPressureEnabled,
@@ -204,10 +217,24 @@ internal fun SettingsLifeHealthSectionCard(
                 )
                 SimpleToggleRow(
                     title = "运动记录（跑步/健身）",
-                    subtitle = "同步最近的跑步、骑行或健身记录，运动后收一句贴心提醒",
+                    subtitle = "同步今天最近一次运动的类型与时长",
                     checked = state.settings.healthExerciseEnabled,
                     onCheckedChange = onSetHealthExerciseEnabled,
                     modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_HEALTH_EXERCISE, focusCoordinator),
+                )
+                if (state.settings.healthExerciseEnabled) {
+                    SimpleToggleRow(
+                        title = "同步当天运动明细",
+                        subtitle = "包含最近 20 次运动的类型、开始时间和时长",
+                        checked = state.settings.healthWorkoutDetailsEnabled,
+                        onCheckedChange = onSetWorkoutDetails,
+                    )
+                }
+                SimpleToggleRow(
+                    title = "后台读取健康摘要",
+                    subtitle = "允许退出页面后读取上面勾选的项目，仍需系统授权",
+                    checked = state.settings.healthBackgroundEnabled,
+                    onCheckedChange = onSetHealthBackground,
                 )
 
                 Spacer(modifier = Modifier.height(2.dp))
@@ -398,6 +425,7 @@ internal fun SettingsLifeHealthSectionCard(
             expandPack3BSignal = expandPack3BSignal,
             expandSensitivePackSignal = expandSensitivePackSignal,
             openCustomAppPickerSignal = openCustomAppPickerSignal,
+            onConsumeAppPicker = onConsumeAppPicker,
         )
 
         HorizontalDivider(
@@ -456,11 +484,18 @@ internal fun SettingsLifeHealthSectionCard(
 
         // 3g. Online Status Sync
         PrivacyToggleRow(
-            title = "在线状态同步",
+            title = "打开应用时通知伙伴",
             subtitle = "打开 App 时让 ${state.displayRoleName} 知道你来了，绝不录屏或截屏",
             checked = state.settings.screenHeartbeatEnabled,
             onCheckedChange = onSetScreenHeartbeatEnabled,
             modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_SCREEN_HEARTBEAT, focusCoordinator),
+        )
+        PrivacyToggleRow(
+            title = "共享设备状态",
+            subtitle = "向小屋同步电量、充电和亮屏状态",
+            checked = state.settings.deviceStatusSharingEnabled,
+            onCheckedChange = onSetDeviceStatus,
+            modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_DEVICE_STATUS, focusCoordinator),
         )
 
         HorizontalDivider(
@@ -493,6 +528,22 @@ internal fun SettingsLifeHealthSectionCard(
                 ),
                 selectedValue = state.settings.effectiveLocationShareMode,
                 onSelect = onSelectLocationMode,
+            )
+        }
+        PrivacyToggleRow(
+            title = "允许外部地名查询",
+            subtitle = "小屋没有返回地名时，向系统地理服务或 OpenStreetMap Nominatim 发送这次共享的坐标",
+            checked = state.settings.externalAddressLookup,
+            onCheckedChange = onSetExternalAddress,
+            modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_EXTERNAL_ADDRESS, focusCoordinator),
+        )
+        if (state.effectiveMapEnabled) {
+            PrivacyToggleRow(
+                title = "允许外部底图",
+                subtitle = "小屋底图不可用时，可向 Esri 或 OpenStreetMap 请求当前可见区域。对方能看到浏览范围和网络地址",
+                checked = state.settings.externalMapTiles,
+                onCheckedChange = onSetExternalTiles,
+                modifier = Modifier.settingAnchor(SettingAnchorKey.LIFE_EXTERNAL_TILES, focusCoordinator),
             )
         }
         if (state.settings.locationSharingEnabled) {

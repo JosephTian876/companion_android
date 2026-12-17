@@ -36,9 +36,18 @@ data class VaultTokens(
     val deviceId: String? = null,
     val sessionExpiresAt: Double = 0.0,
     val refreshExpiresAt: Double = 0.0,
+    val pairingId: String = "",
+    val gatewayId: String = "",
+    val userId: String = "",
+    val personaId: String = "",
+    val refreshRetryNonce: Boolean = false,
+    val momentReceipts: Boolean = false,
+    val locationReceipts: Boolean = false,
+    val travelPlanRevision: Boolean = false,
+    val healthSnapshotPatch: Boolean = false,
 ) {
     val hasAnyCredential: Boolean
-        get() = !sessionToken.isNullOrBlank() || !refreshToken.isNullOrBlank() || !pairingToken.isNullOrBlank()
+        get() = !sessionToken.isNullOrBlank() || !refreshToken.isNullOrBlank()
 }
 
 sealed interface VaultReadResult<out T> {
@@ -79,7 +88,7 @@ class SharedPreferencesVaultStorage(
     override fun writeString(key: String, value: String) {
         // Synchronous commit on Dispatchers.IO guarantees newly rotated refresh_token survives
         // immediate process kills (preventing RFC 6819 replay revocation on next cold start).
-        prefs.edit().putString(key, value).commit()
+        check(prefs.edit().putString(key, value).commit()) { "无法保存凭证" }
     }
 
     override fun remove(key: String) {
@@ -87,7 +96,7 @@ class SharedPreferencesVaultStorage(
     }
 
     override fun clear() {
-        prefs.edit().clear().commit()
+        check(prefs.edit().clear().commit()) { "无法清除凭证" }
     }
 
     companion object {
@@ -356,17 +365,17 @@ class ResilientTokenVault(
                 val id = read.value.deviceId?.takeIf { it.isNotBlank() }
                 if (id != null) return id
                 val generated = generateDeviceId()
-                saveTokensLocked(read.value.copy(deviceId = generated))
+                saveTokensLocked(read.value.copy(deviceId = generated)).getOrThrow()
                 return generated
             }
             VaultReadResult.Empty, is VaultReadResult.PermanentlyInvalidated -> {
                 val generated = generateDeviceId()
-                saveTokensLocked(VaultTokens(deviceId = generated))
+                saveTokensLocked(VaultTokens(deviceId = generated)).getOrThrow()
                 return generated
             }
             is VaultReadResult.TransientError -> {
                 // Do not overwrite vault while keystore is transiently unavailable.
-                return generateDeviceId()
+                throw read.cause
             }
         }
     }

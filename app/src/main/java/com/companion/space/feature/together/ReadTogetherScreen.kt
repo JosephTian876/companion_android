@@ -208,8 +208,10 @@ fun ReadTogetherScreen(
         }
     }
 
-    LaunchedEffect(initialRoomUrl) {
-        viewModel.startNovelSessionIfNeeded(initialRoomUrl)
+    LaunchedEffect(initialRoomUrl, initialBookId) {
+        if (!initialRoomUrl.isNullOrBlank() || initialBookId == null) {
+            viewModel.startNovelSessionIfNeeded(initialRoomUrl)
+        }
     }
 
     LaunchedEffect(initialBookId) {
@@ -218,26 +220,25 @@ fun ReadTogetherScreen(
         }
     }
 
-    // Track first visible paragraph for debounced novel_progress sync
-    LaunchedEffect(state.isReaderOpen, state.chapterIndex) {
-        if (state.isReaderOpen) {
-            snapshotFlow { readerListState.firstVisibleItemIndex }
-                .distinctUntilChanged()
-                .collect { idx ->
-                    val paraIdx = (idx - 1).coerceAtLeast(0)
-                    viewModel.onVisibleParagraphChanged(paraIdx)
-                }
+    val readingTarget = state.activeLocalBook?.id?.let { "local:$it" }
+        ?: state.activeServerBook?.id?.let { "room:$it" }
+    LaunchedEffect(readingTarget, state.chapterIndex, state.jumpToParagraphTarget) {
+        if (!state.isReaderOpen) return@LaunchedEffect
+        val paragraphs = state.activeParagraphs
+        val target = state.jumpToParagraphTarget
+        if (target != null) {
+            readerListState.scrollToItem(if (target == 0) 0 else target + 1)
+            viewModel.consumeJumpTarget()
+            return@LaunchedEffect
         }
+        snapshotFlow { readerListState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { index ->
+                val paragraph = index - 1
+                if (paragraph in paragraphs.indices) viewModel.onVisibleParagraphChanged(paragraph)
+            }
     }
 
-    // Jump to requested paragraph (restore progress or "跳到这段")
-    LaunchedEffect(state.jumpToParagraphTarget) {
-        val target = state.jumpToParagraphTarget ?: return@LaunchedEffect
-        runCatching { readerListState.animateScrollToItem((target + 1).coerceAtLeast(0)) }
-        viewModel.consumeJumpTarget()
-    }
-
-    // Auto-scroll loop while enabled & no overlays open
     LaunchedEffect(state.isReaderOpen, state.autoScrollEnabled, showChatDrawer, showReaderSettingsSheet, showTocSheet) {
         if (state.isReaderOpen && state.autoScrollEnabled && !showChatDrawer && !showReaderSettingsSheet && !showTocSheet) {
             while (true) {
@@ -358,7 +359,7 @@ fun ReadTogetherScreen(
                         IconButton(
                             onClick = {
                                 documentPickerLauncher.launch(
-                                    arrayOf("text/plain", "application/epub+zip", "*/*"),
+                                    arrayOf("text/plain", "application/epub+zip", "application/octet-stream"),
                                 )
                             },
                         ) {
@@ -437,7 +438,7 @@ fun ReadTogetherScreen(
                     onOpenLocalBook = viewModel::openLocalBook,
                     onImportClick = {
                         documentPickerLauncher.launch(
-                            arrayOf("text/plain", "application/epub+zip", "*/*"),
+                            arrayOf("text/plain", "application/epub+zip", "application/octet-stream"),
                         )
                     },
                     onRefreshCloud = viewModel::refreshNovelRoomAndLibrary,
@@ -493,7 +494,7 @@ fun ReadTogetherScreen(
                                         Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("同步到云端与${state.roleName}共读", maxLines = 1, softWrap = false)
+                                    Text("上传整本到小屋书架")
                                 }
                             }
                         }
@@ -887,7 +888,7 @@ private fun UnifiedBookshelfView(
 @Composable
 private fun ReaderSideChatDrawer(
     state: ReadTogetherUiState,
-    onSendChat: (String) -> Unit,
+    onSendChat: (String, () -> Unit) -> Unit,
     onClearQuote: () -> Unit,
     onJumpToParagraph: (Int) -> Unit,
     onClose: () -> Unit,
@@ -1016,7 +1017,8 @@ private fun ReaderSideChatDrawer(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             AssistChip(
-                                onClick = { onSendChat("展开说说这一段吧") },
+                                enabled = state.isWsConnected && !state.isSendingChat,
+                            onClick = { onSendChat("展开说说这一段吧") {} },
                                 label = { Text("展开说说", maxLines = 1, softWrap = false) },
                             )
                             state.quotedParagraphIndex?.let { idx ->
@@ -1120,11 +1122,10 @@ private fun ReaderSideChatDrawer(
                     onClick = {
                         val clean = input.trim()
                         if (clean.isNotBlank() || !state.quotedParagraph.isNullOrBlank()) {
-                            onSendChat(clean)
-                            input = ""
+                            onSendChat(clean) { if (input.trim() == clean) input = "" }
                         }
                     },
-                    enabled = !state.isSendingChat && (input.isNotBlank() || !state.quotedParagraph.isNullOrBlank()),
+                    enabled = state.isWsConnected && !state.isSendingChat && (input.isNotBlank() || !state.quotedParagraph.isNullOrBlank()),
                 ) {
                     if (state.isSendingChat) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)

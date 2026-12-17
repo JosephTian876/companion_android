@@ -1,5 +1,16 @@
 package com.companion.space.core
 
+import com.companion.space.core.sync.DiaryDelivery
+import com.companion.space.core.sync.TravelReplay
+import com.companion.space.core.datastore.PrivacySettingsStore
+import com.companion.space.core.model.ConnectionState
+import com.companion.space.core.model.LocationShareMode
+import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.MomentUploadRequest
+import io.mockk.mockk
+import io.mockk.coEvery
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
@@ -25,6 +36,7 @@ import com.companion.space.core.icon.LauncherAliasBridge
 import com.companion.space.core.icon.PinnedShortcutBridge
 import com.companion.space.core.model.AuthSessionData
 import com.companion.space.core.model.AuthState
+import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.DiaryEntry
 import com.companion.space.core.model.DiscoveredGateway
 import com.companion.space.core.model.GatewayResult
@@ -183,6 +195,10 @@ class V140OssSurpassTest {
             assertEquals(MapWebViewHealth.RECOVERING, afterManual.health)
 
             // Origin-scoped WebMessage channel dispatch
+            host.dispatchOriginScopedWebMessage("""{"action":"map_ready"}""")
+            assertFalse("A late ready message cannot restore a dead renderer", host.state.value.isMapReady)
+            host.releaseWebView()
+            host.attachTo(container)
             var receivedView: String? = null
             host.bindScreenCallbacks(
                 onOpenNativeSubView = {},
@@ -237,6 +253,10 @@ class V140OssSurpassTest {
         assertEquals("前往机场", preFlight.activeStageLabel)
         assertEquals(LiveUpdateTrackerIconKind.TRAVEL_PLANE, preFlight.trackerIconKind)
 
+        val commuting = LiveUpdateProgressPlanner.plan("travel", "回家", 85, "commuting")
+        assertEquals("通勤中", commuting.activeStageLabel)
+        assertEquals(LiveUpdateTrackerIconKind.DEFAULT_COMPANION, commuting.trackerIconKind)
+        assertFalse(commuting.segments.any { it.label == "飞行中" })
         val inFlight = LiveUpdateProgressPlanner.plan(
             categoryTag = "travel",
             title = "飞行中 · 海港城",
@@ -271,7 +291,6 @@ class V140OssSurpassTest {
         val enabledAliases = mutableMapOf<ComponentName, Boolean>()
         val iconManager = AppIconManager(
             context = context,
-            okHttpClient = OkHttpClient(),
             aliasBridge = object : LauncherAliasBridge {
                 override fun setEnabled(component: ComponentName, enabledFlag: Boolean) {
                     enabledAliases[component] = enabledFlag
@@ -443,6 +462,7 @@ class V140OssSurpassTest {
         val capturedPaths = CopyOnWriteArrayList<String>()
         val capturedBodies = CopyOnWriteArrayList<String>()
         var failMomentsWith503 = false
+        var onMoment: (() -> Unit)? = null
 
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -450,16 +470,30 @@ class V140OssSurpassTest {
                 val body = request.body.readUtf8()
                 capturedPaths += path
                 capturedBodies += body
+                if (path == "/moment") {
+                    onMoment?.invoke()
+                    onMoment = null
+                }
                 return when {
-                    path.startsWith("/location/travel-event") -> MockResponse().setResponseCode(200)
+                    path.startsWith("/moment/receipt?") -> {
+                        val key = request.requestUrl?.queryParameter("idempotency_key")
+                        MockResponse().setBody("""{"ok":true,"data":{"moment_id":"reconciled","idempotency_key":"$key","delivered_to_chat":true}}""")
+                    }
+                    path.startsWith("/travel/event") -> MockResponse().setResponseCode(200)
                         .setBody("""{"status":"ok","data":{"accepted":true,"event_id":"utrv_outbox_1"}}""")
-                    path.startsWith("/location") -> MockResponse().setResponseCode(200)
-                        .setBody("""{"status":"ok","data":{"available":true}}""")
+                    path.startsWith("/location") -> {
+                        val fix = json.parseToJsonElement(body).jsonObject
+                        val at = fix["captured_at"]!!.jsonPrimitive.content
+                        MockResponse().setBody(
+                            """{"status":"ok","data":{"available":true,"accepted":true,"request_id":"uloc_fresh_1","captured_at":$at,"received_at":1770000000}}""",
+                        )
+                    }
                     path.startsWith("/moment") -> if (failMomentsWith503) {
                         MockResponse().setResponseCode(503).setBody("""{"status":"error","message":"busy"}""")
                     } else {
+                        val key = json.parseToJsonElement(body).jsonObject["idempotency_key"]!!.jsonPrimitive.content
                         MockResponse().setResponseCode(200)
-                            .setBody("""{"status":"ok","data":{"moment_id":"mom_outbox_${capturedPaths.size}","kind":"text","delivered_to_chat":true}}""")
+                            .setBody("""{"status":"ok","data":{"idempotency_key":"$key","moment_id":"mom_outbox_${capturedPaths.size}","kind":"text","delivered_to_chat":true}}""")
                     }
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -476,14 +510,28 @@ class V140OssSurpassTest {
                 .build()
             val apiClient = GatewayApiClient(okHttp, json, Dispatchers.IO)
 
-            val drainer = OfflineOutboxDrainer(
-                authRepository = authRepo,
-                apiClient = apiClient,
-                pendingTravelEventDao = db.pendingTravelEventDao(),
-                diaryEntryDao = db.diaryEntryDao(),
-                momentHistoryDao = db.momentHistoryDao(),
-                json = json,
+            val settingsStore = mockk<PrivacySettingsStore>()
+            coEvery { settingsStore.currentSettings() } returns PrivacySettings(
+                locationSharingEnabled = true,
+                locationShareMode = LocationShareMode.CONTINUOUS_BACKGROUND,
+                pairingId = "pair-a", locationGrantId = "grant-a",
             )
+            val delivery = DiaryDelivery(
+                authRepo, apiClient, db.diaryEntryDao(), db.momentHistoryDao(), settingsStore, mockk(), json,
+            )
+            val drainer = OfflineOutboxDrainer(
+                authRepo, db.pendingTravelEventDao(), db.diaryEntryDao(), delivery,
+                TravelReplay(authRepo, apiClient, db.pendingTravelEventDao(), settingsStore, json),
+            )
+            suspend fun prepare(id: Long): String {
+                val note = db.diaryEntryDao().getById(id)!!.toDomain()
+                return delivery.prepare(
+                    note, MomentUploadRequest(
+                        kind = "text", caption = note.content, capturedAt = note.createdAtMs / 1000.0, pairingId = "pair-a",
+                    ),
+                )!!
+            }
+            val grant = settingsStore.currentSettings().locationGrantId
 
             // Seed 1 travel event + 1 fresh location fix + 1 stale (>9min) location fix
             val travelReq = TravelEventUploadRequest(
@@ -499,9 +547,12 @@ class V140OssSurpassTest {
                 coordSystem = "wgs84",
                 accuracyM = 12.0,
                 capturedAt = (nowMs - 60_000L) / 1000.0,
+                requestId = "uloc_fresh_1", expectedGatewayId = "home-a",
+                expectedPersonaId = "role-a", expectedUserId = "user-a",
             )
             db.pendingTravelEventDao().enqueue(
                 PendingTravelEventEntity(
+                    pairingId = "pair-a", grantId = grant,
                     eventId = travelReq.eventId,
                     eventKind = PendingTravelEventEntity.KIND_TRAVEL_EVENT,
                     eventType = travelReq.eventType,
@@ -512,6 +563,7 @@ class V140OssSurpassTest {
             )
             db.pendingTravelEventDao().enqueue(
                 PendingTravelEventEntity(
+                    pairingId = "pair-a", grantId = grant,
                     eventId = "uloc_fresh_1",
                     eventKind = PendingTravelEventEntity.KIND_LOCATION_FIX,
                     eventType = "commuting",
@@ -522,6 +574,7 @@ class V140OssSurpassTest {
             )
             db.pendingTravelEventDao().enqueue(
                 PendingTravelEventEntity(
+                    pairingId = "pair-a", grantId = grant,
                     eventId = "uloc_stale_1",
                     eventKind = PendingTravelEventEntity.KIND_LOCATION_FIX,
                     eventType = "commuting",
@@ -566,12 +619,13 @@ class V140OssSurpassTest {
             )
             assertTrue(drainer.hasPendingWork())
 
-            val expectedKey1 = OfflineOutboxDrainer.buildDiaryIdempotencyKey(db.diaryEntryDao().getById(diaryId1)!!)
-            val expectedKey2 = OfflineOutboxDrainer.buildDiaryIdempotencyKey(db.diaryEntryDao().getById(diaryId2)!!)
+            val expectedKey1 = prepare(diaryId1)
+            val expectedKey2 = prepare(diaryId2)
 
             // Drain BOTH DAOs in one unified run!
             val report = drainer.drainAll(nowMs = nowMs)
             assertEquals(2, report.travelEventsSynced)
+            assertEquals(1, capturedPaths.count { it == "/location" })
             assertEquals(2, report.diaryEntriesSynced)
             assertEquals(1, report.droppedExpired)
             assertEquals(0, report.transientFailures)
@@ -604,10 +658,38 @@ class V140OssSurpassTest {
                     syncMomentId = DiaryEntry.PENDING_SYNC_MARKER,
                 ),
             )
+            prepare(retryDiaryId)
             val retryReport = drainer.drainAll(nowMs = nowMs + 2_000L)
             assertEquals(0, retryReport.diaryEntriesSynced)
             assertEquals(1, retryReport.transientFailures)
             assertEquals(DiaryEntry.PENDING_SYNC_MARKER, db.diaryEntryDao().getById(retryDiaryId)!!.syncMomentId)
+            val posts = capturedPaths.count { it == "/moment" }
+            failMomentsWith503 = false
+            val reconciled = drainer.drainAll(nowMs = nowMs + 3_000L)
+            assertEquals(1, reconciled.diaryEntriesSynced)
+            assertEquals(posts, capturedPaths.count { it == "/moment" })
+            assertEquals("reconciled", db.diaryEntryDao().getById(retryDiaryId)!!.syncMomentId)
+
+            // Force a second page. While the first send is in flight, remove one entry and
+            // cancel another. Neither queued payload may be reconstructed from a stale page.
+            val ids = (1..43).map { number ->
+                val id = db.diaryEntryDao().insert(
+                    DiaryEntryEntity(title = "模拟手记", content = "note-$number", createdAtMs = nowMs),
+                )
+                prepare(id)
+                id
+            }
+            onMoment = {
+                kotlinx.coroutines.runBlocking {
+                    db.diaryEntryDao().deleteById(ids[1])
+                    check(delivery.cancel(ids[2]))
+                }
+            }
+            val paged = drainer.drainAll(nowMs = nowMs + 4_000L)
+            assertEquals(41, paged.diaryEntriesSynced)
+            assertEquals(posts + 41, capturedPaths.count { it == "/moment" })
+            assertEquals("paused", db.diaryEntryDao().getById(ids[2])!!.delivery)
+            assertFalse(drainer.hasPendingWork())
         } finally {
             server.shutdown()
             db.close()
@@ -634,20 +716,29 @@ class V140OssSurpassTest {
         assertEquals(WidgetLayoutTier.STANDARD, WidgetResponsiveLayout.resolveDashboardTier(DpSize(270.dp, 255.dp)))
         assertEquals(WidgetLayoutTier.EXPANDED, WidgetResponsiveLayout.resolveDashboardTier(DpSize(340.dp, 310.dp)))
 
-        // Execute silent 1-tap RefreshCompanionWidgetAction offline safely (no crash, updates timestamp)
+        // Execute silent 1-tap RefreshCompanionWidgetAction offline safely, without moving the last confirmed time
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val before = WidgetStateStore.readSnapshot(context)
         val dummyGlanceId = object : GlanceId {}
         RefreshCompanionWidgetAction().onAction(context, dummyGlanceId, actionParametersOf())
         val updatedSnap = WidgetStateStore.readSnapshot(context)
-        assertTrue("Silent widget refresh must update snapshot timestamp", updatedSnap.updatedAtMs > 0L)
-        assertTrue(updatedSnap.formattedUpdatedTime().matches(Regex("^\\d{2}:\\d{2}$")))
+        assertTrue(updatedSnap.lastAttemptMs > 0L)
+        assertEquals(before.updatedAtMs, updatedSnap.updatedAtMs)
+        assertTrue(updatedSnap.syncLabel().contains("离线"))
+        val confirmed = updatedSnap.copy(updatedAtMs = updatedSnap.lastAttemptMs + 10L)
+        assertTrue(confirmed.syncLabel().contains("已同步"))
+        WidgetStateStore.bindPairing(context, "a")
+        WidgetStateStore.updateFromPresence(context, CompanionPresence(roleName = "A"))
+        assertEquals("A", WidgetStateStore.readSnapshot(context).roleName)
+        WidgetStateStore.bindPairing(context, "b")
+        assertEquals("伙伴", WidgetStateStore.readSnapshot(context).roleName)
     }
 
     private class FakeAuthRepository(
         private val baseUrl: String,
         private val token: String,
     ) : AuthRepository {
-        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(baseUrl = baseUrl))
+        override val authState: StateFlow<AuthState> = MutableStateFlow(AuthState(connectionState = ConnectionState.CONNECTED_V2, baseUrl = baseUrl, pairingId = "pair-a", gatewayId = "home-a", userId = "user-a", personaId = "role-a", momentReceipts = true, locationReceipts = true))
         override fun parseQrPairingUri(raw: String): ParsedQrPairingUri? = null
         override suspend fun pairWithToken(baseUrl: String, pairingToken: String, userId: String): GatewayResult<AuthSessionData> =
             GatewayResult.Error("unused")

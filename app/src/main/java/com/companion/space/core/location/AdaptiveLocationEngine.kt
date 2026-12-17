@@ -314,7 +314,7 @@ class AdaptiveLocationEngine private constructor(
                 stepWakeAccumulator.reset()
                 return
             }
-            val nowMs = System.currentTimeMillis()
+            val nowMs = sensorSampleTimeMs(event?.timestamp ?: return) ?: return
             if (stepWakeAccumulator.recordStep(nowMs)) {
                 _significantMotionEvents.tryEmit(nowMs)
                 applyPowerMode(LocationPowerMode.BALANCED_MOTION)
@@ -350,6 +350,8 @@ class AdaptiveLocationEngine private constructor(
     fun stop() {
         synchronized(listenerLock) {
             started.set(false)
+            mainHandler.removeCallbacks(finishConfirmation)
+            confirmingMotion = false
             appliedPowerMode = null
             unregisterGpsUpdates()
             unregisterNetworkUpdates()
@@ -373,22 +375,44 @@ class AdaptiveLocationEngine private constructor(
         }
     }
 
-    private fun applyPowerModeLocked(mode: LocationPowerMode) {
+    private var confirmingMotion = false
+    private val finishConfirmation = Runnable {
+        synchronized(listenerLock) {
+            if (confirmingMotion && started.get() && appliedPowerMode == LocationPowerMode.BALANCED_MOTION) {
+                appliedPowerMode = null
+                applyPowerModeLocked(LocationPowerMode.BALANCED_MOTION)
+            }
+        }
+    }
+
+    fun confirmMotionIfNeeded() = synchronized(listenerLock) {
+        if (!started.get() || confirmingMotion || appliedPowerMode != LocationPowerMode.BALANCED_MOTION ||
+            isAnchoredAtHomeOrWorkWifi() || !hasFineLocationPermission()
+        ) return@synchronized
+        confirmingMotion = true
+        registerGpsUpdates(MotionGeofenceEngine.CONFIRM_INTERVAL_MS, 10f, includeFusedSecondary = false)
+        mainHandler.postDelayed(finishConfirmation, MotionGeofenceEngine.MOTION_WINDOW_MAX_AGE_MS)
+    }
+
+    private fun applyPowerModeLocked(requested: LocationPowerMode) {
+        val mode = if (isAnchoredAtHomeOrWorkWifi()) LocationPowerMode.LOW_POWER_GEOFENCE else requested
         _powerMode.value = mode
         if (!started.get() || !hasLocationPermission()) return
         if (appliedPowerMode == mode) return
 
+        mainHandler.removeCallbacks(finishConfirmation)
+        confirmingMotion = false
         appliedPowerMode = mode
         when (mode) {
             LocationPowerMode.HIGH_ACCURACY_GPS -> {
                 disarmMotionSensors()
-                registerGpsUpdates(minTimeMs = 15_000L, minDistanceM = 10f, includeFusedSecondary = true)
+                registerGpsUpdates(minTimeMs = MotionGeofenceEngine.CONFIRM_INTERVAL_MS, minDistanceM = 10f, includeFusedSecondary = true)
                 registerGnssStatus()
                 registerNetworkUpdates(minTimeMs = 45_000L, minDistanceM = 30f)
             }
             LocationPowerMode.BALANCED_MOTION -> {
                 disarmMotionSensors()
-                registerGpsUpdates(minTimeMs = 60_000L, minDistanceM = 35f, includeFusedSecondary = false)
+                registerGpsUpdates(minTimeMs = MotionGeofenceEngine.BALANCED_INTERVAL_MS, minDistanceM = 35f, includeFusedSecondary = false)
                 registerGnssStatus()
                 registerNetworkUpdates(minTimeMs = 90_000L, minDistanceM = 50f)
             }
@@ -622,8 +646,8 @@ class AdaptiveLocationEngine private constructor(
             null
         }
 
-        if (liveFix != null) return liveFix
-        return getBestLastKnownFix(lm)
+        if (liveFix != null && System.currentTimeMillis() - liveFix.timestampMs in 0L..60_000L) return liveFix
+        return getBestLastKnownFix(lm, effectiveAllowGps)
     }
 
     @SuppressLint("MissingPermission")
@@ -798,20 +822,22 @@ class AdaptiveLocationEngine private constructor(
     }
 
     @SuppressLint("MissingPermission")
-    private fun getBestLastKnownFix(lm: LocationManager): RawLocationFix? {
+    private fun getBestLastKnownFix(lm: LocationManager, allowGps: Boolean): RawLocationFix? {
+        val nowMs = System.currentTimeMillis()
         val providers = buildList {
-            add(LocationManager.GPS_PROVIDER)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (allowGps) add(LocationManager.GPS_PROVIDER)
+            if (allowGps && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(LocationManager.FUSED_PROVIDER)
             }
             add(LocationManager.NETWORK_PROVIDER)
             add(LocationManager.PASSIVE_PROVIDER)
         }
         val fixes = providers.mapNotNull { provider ->
-            runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
+            runCatching { lm.getLastKnownLocation(provider) }.getOrNull()?.takeIf {
+                nowMs - it.time in 0L..60_000L && (allowGps || it.provider == LocationManager.NETWORK_PROVIDER)
+            }
         }
         fixes.firstOrNull { isHardwareGpsProvider(it.provider) }?.let { recordHardwareGpsIfApplicable(it) }
-        val nowMs = System.currentTimeMillis()
         val freshGnss = currentFreshGnssSnapshot()
         // Prefer recent trusted hardware GPS fix within 60s before older/coarser cached fixes
         val recentGps = fixes.firstOrNull {

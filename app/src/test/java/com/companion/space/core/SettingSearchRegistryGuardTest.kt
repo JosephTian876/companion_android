@@ -19,7 +19,7 @@ import org.junit.Test
 
 /**
  * Six automated SSOT quality & safety guards for [SettingSearchRegistry]:
- * 1. Global ID uniqueness, exact 117 static count, 100% SettingAnchorKey & BuiltInGamesCatalog coverage
+ * 1. Global ID uniqueness, exact 102 static count, 100% SettingAnchorKey & BuiltInGamesCatalog coverage
  * 2. Zero engineering jargon in user-visible titles and subtitles
  * 3. Non-empty completeness, concise titles (<= 18 chars), >= 2 synonyms, 100% Hanzi pinyin coverage
  * 4. Dual-mode zero dead-link route check + strict pure-mode map isolation (never returns tab_map)
@@ -32,8 +32,8 @@ class SettingSearchRegistryGuardTest {
     fun guard1_uniquenessAndFullCoverageOfAnchorsGamesAndDataStoreKeys() {
         val entries = SettingSearchRegistry.entries
 
-        // Exact 99 static entries (71 settings + 14 cross-page + 14 global quick; 0 hardcoded games!)
-        assertEquals("Expected exact 99 SSOT static search entries", 99, entries.size)
+        // Exact 102 static entries (74 settings + 14 cross-page + 14 global quick; 0 hardcoded games!)
+        assertEquals("Expected exact 102 SSOT static search entries", 102, entries.size)
 
         // Global ID uniqueness
         val idSet = entries.map { it.id }.toSet()
@@ -168,12 +168,12 @@ class SettingSearchRegistryGuardTest {
             AppDestination.NOTEBOOK,
         )
         val validRoutePrefixes = listOf(
-            "pairing?qr=",
-            "call?roomUrl=",
-            "watch?roomUrl=",
+            "pairing?request=",
+            "call?launch=",
+            "watch?launch=",
             "read?bookId=",
-            "work?roomUrl=",
-            "game_room?type=",
+            "work?launch=",
+            "game_room?launch=",
             "note_editor?noteId=",
         )
 
@@ -203,13 +203,22 @@ class SettingSearchRegistryGuardTest {
             }
         }
 
-        // 2. Verify exactly 3 map-only entries exist
+        // A settings search must not dial or fetch a room, even without a prior pairing.
+        val interactionSettings = listOf(
+            "call_talk_mode", "call_tts_language", "watch_auto_duck_audio", "read_typography_sheet",
+            "read_paper_theme", "read_eye_care_filter", "read_auto_scroll", "read_volume_page_turn",
+        )
+        for (id in interactionSettings) {
+            val destination = SettingSearchRegistry.entries.single { it.id == id }.destination
+            assertTrue(id, destination is SearchDestination.SettingsAnchor)
+        }
+        // 2. Verify all map-only entries, including direct tile consent
         val mapOnlyIds = SettingSearchRegistry.entries
             .filter { it.mapVisibility == MapVisibilityPolicy.REQUIRES_MAP_ENABLED }
             .map { it.id }
             .toSet()
         assertEquals(
-            setOf("life_map_coord_calibration", "priv_keep_alive_loc_alarm", "nav_map_stage"),
+            setOf("life_map_coord_calibration", "priv_keep_alive_loc_alarm", "nav_map_stage", "life_external_tiles"),
             mapOnlyIds,
         )
 
@@ -259,14 +268,14 @@ class SettingSearchRegistryGuardTest {
     fun guard5_safetyTieredInlineTogglesAndZeroInlineOnSensitiveOrDestructiveItems() {
         val entriesById = SettingSearchRegistry.entries.associateBy { it.id }
 
-        // Exact 10 Tier 1 + 6 Tier 2 = 16 inline toggles
+        // Exact 11 Tier 1 + 6 Tier 2 = 17 inline toggles
         val tier1Bindings = InlineToggleBinding.entries.filter { it.tier == InlineToggleTier.TIER_1_LOCAL }
         val tier2Bindings = InlineToggleBinding.entries.filter { it.tier == InlineToggleTier.TIER_2_PERMISSION_AWARE }
-        assertEquals("Expected exact 10 Tier 1 local inline toggles", 10, tier1Bindings.size)
+        assertEquals("Expected exact 11 Tier 1 local inline toggles", 11, tier1Bindings.size)
         assertEquals("Expected exact 6 Tier 2 permission-aware inline toggles", 6, tier2Bindings.size)
 
         val wiredBindings = SettingSearchRegistry.entries.mapNotNull { it.inlineToggle }
-        assertEquals("Every InlineToggleBinding must be wired exactly once", 16, wiredBindings.size)
+        assertEquals("Every InlineToggleBinding must be wired exactly once", 17, wiredBindings.size)
         assertEquals(InlineToggleBinding.entries.toSet(), wiredBindings.toSet())
 
         // High-risk, destructive, map-mode, and 5 sensitive opt-in categories MUST strictly forbid inline toggles
@@ -275,6 +284,8 @@ class SettingSearchRegistryGuardTest {
             "conn_map_feature_mode",
             "conn_game_feature_mode",
             "loc_revoke_server",
+            "life_external_address",
+            "life_external_tiles",
             "priv_safe_reset",
             "life_cat_sensitive_im",
             "life_cat_sensitive_sms_otp",

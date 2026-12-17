@@ -39,6 +39,7 @@ data class MotionGeofenceDecision(
     val shouldReleaseGps: Boolean,
     val shouldUpload: Boolean,
     val reason: String,
+    val confirmMotion: Boolean = false,
 )
 
 /**
@@ -129,18 +130,47 @@ class MotionGeofenceEngine(
         state: PersistedGeofenceState,
         savedPlaces: List<SavedPlace> = emptyList(),
     ) = synchronized(stateLock) {
-        activePlaceId = state.activePlaceId
-        activePlaceEnteredAtMs = state.activePlaceEnteredAtMs
-        dwellReportedForPlaceId = state.dwellReportedForPlaceId
-        lastConfirmedPlaceName = state.lastConfirmedPlaceName
-        lastConfirmedPlaceKind = state.lastConfirmedPlaceKind.ifBlank { "custom" }
-        activePlaceSnapshot = state.activePlaceId?.let { id ->
-            savedPlaces.firstOrNull { it.id == id } ?: activePlaceSnapshot
-        }
+        val active = savedPlaces.firstOrNull { it.id == state.activePlaceId }
+        activePlaceId = active?.id
+        activePlaceSnapshot = active
+        activePlaceEnteredAtMs = if (active == null) 0L else state.activePlaceEnteredAtMs
+        dwellReportedForPlaceId = state.dwellReportedForPlaceId?.takeIf { it == activePlaceId }
+        lastConfirmedPlaceName = active?.name.orEmpty()
+        lastConfirmedPlaceKind = active?.kind ?: "custom"
         pendingEnterPlaceId = null
         pendingEnterCount = 0
         pendingExitCount = 0
         pendingExitFirstAtMs = 0L
+        lastDecision = null
+    }
+
+    /** Forget a retired fence without generating an arrival or departure. */
+    fun invalidatePlace(id: Long, replacement: SavedPlace? = null) = synchronized(stateLock) {
+        if (activePlaceId == id && replacement != null && activePlaceSnapshot?.let {
+                it.latitude == replacement.latitude && it.longitude == replacement.longitude &&
+                    it.coordSystem == replacement.coordSystem && it.radiusMeters == replacement.radiusMeters
+            } == true
+        ) {
+            activePlaceSnapshot = replacement
+            lastConfirmedPlaceName = replacement.name
+            lastConfirmedPlaceKind = replacement.kind
+            lastDecision = null
+            return@synchronized
+        }
+        if (activePlaceId == id) {
+            activePlaceId = null
+            activePlaceSnapshot = null
+            activePlaceEnteredAtMs = 0L
+            dwellReportedForPlaceId = null
+            pendingExitCount = 0
+            pendingExitFirstAtMs = 0L
+            lastConfirmedPlaceName = ""
+            lastConfirmedPlaceKind = "custom"
+        }
+        if (pendingEnterPlaceId == id) {
+            pendingEnterPlaceId = null
+            pendingEnterCount = 0
+        }
         lastDecision = null
     }
 
@@ -238,6 +268,9 @@ class MotionGeofenceEngine(
     ): MotionGeofenceDecision {
         // Idempotent duplicate-fix guard: if the exact same GPS fix is evaluated back-to-back,
         // return the cached decision instead of re-mutating hysteresis or dropping geofence events.
+        activePlaceSnapshot?.let { previous ->
+            if (savedPlaces.none { it == previous }) invalidatePlace(previous.id)
+        }
         val prevLat = lastLat
         val prevLon = lastLon
         val cached = lastDecision
@@ -311,7 +344,7 @@ class MotionGeofenceEngine(
         val geofenceEvent: GeofenceEventType?
 
         val currentActive = activePlaceId?.let { id ->
-            savedPlaces.firstOrNull { it.id == id } ?: activePlaceSnapshot
+            savedPlaces.firstOrNull { it.id == id }
         }
 
         if (currentActive != null) {
@@ -393,6 +426,8 @@ class MotionGeofenceEngine(
                         pendingExitFirstAtMs = 0L
                         activePlaceId = null
                         activePlaceSnapshot = null
+                        lastConfirmedPlaceName = ""
+                        lastConfirmedPlaceKind = "custom"
                         activePlaceEnteredAtMs = 0L
                         dwellReportedForPlaceId = null
                         matchedPlacePayload = PlaceMatchPayload(
@@ -551,6 +586,8 @@ class MotionGeofenceEngine(
             shouldReleaseGps = releaseGps,
             shouldUpload = shouldUpload,
             reason = reason,
+            confirmMotion = nextPowerMode == LocationPowerMode.BALANCED_MOTION && movingConfirmStreak == 1 &&
+                dEff >= WALKING_MIN_NET_DISP_M && !indoorWeak && !inertialStationary,
         )
         lastDecision = decision
         return decision
@@ -809,10 +846,12 @@ class MotionGeofenceEngine(
                 GEOFENCE_EXIT_ACC_MULTIPLIER * accuracyMeters.toDouble().coerceAtLeast(0.0),
             )
 
+        const val BALANCED_INTERVAL_MS = 60_000L
+        const val CONFIRM_INTERVAL_MS = 15_000L
         const val MOTION_WINDOW_MAX_SAMPLES = 5
-        const val MOTION_WINDOW_MAX_AGE_MS = 45_000L
-        const val MOTION_WINDOW_HARD_MAX_AGE_MS = 90_000L
         const val MOTION_MIN_SAMPLES = 3
+        const val MOTION_WINDOW_MAX_AGE_MS = MOTION_MIN_SAMPLES * CONFIRM_INTERVAL_MS
+        const val MOTION_WINDOW_HARD_MAX_AGE_MS = (MOTION_MIN_SAMPLES - 1) * BALANCED_INTERVAL_MS + CONFIRM_INTERVAL_MS
         const val MOTION_MIN_DURATION_SEC = 20.0
         const val MOTION_MIN_DURATION_MS = 20_000L
         const val STATIONARY_CONFIRM_FIXES = 2

@@ -13,6 +13,9 @@ import com.companion.space.core.health.HealthFusionEngine
 import com.companion.space.core.health.HealthFusionInput
 import com.companion.space.core.health.HealthStateStore
 import com.companion.space.core.health.HealthTelemetryWorker
+import com.companion.space.core.health.healthAccess
+import com.companion.space.core.health.visibleFor
+import com.companion.space.data.repository.executeWithAutoAuthRetry
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.HealthSnapshotDayPayload
 import com.companion.space.core.model.HealthSnapshotDevicePayload
@@ -63,55 +66,32 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
     override val healthSummary: StateFlow<HealthSummarySnapshot> = _healthSummary.asStateFlow()
 
     init {
-        // Hydrate persisted today snapshot ONLY when the user explicitly opted into health sharing.
         scope.launch {
-            val settings = privacySettingsStore.currentSettings()
-            val todayIso = HealthStateStore.currentLocalDateIso()
-            val persisted = healthStateStore.readTodaySummary(todayIso)
-            val hwAllowed = settings.allowsHardwareStepTracking && hardwareStepCounterEngine.canTrackHardwareSteps()
-            if (settings.healthConnectEnabled && persisted != null) {
-                _healthSummary.value = persisted
-            } else if (!settings.healthConnectEnabled) {
-                hardwareStepCounterEngine.stopContinuousBatchTracking()
-                hardwareStepCounterEngine.cancelMidnightRollover()
-                HealthTelemetryWorker.cancelPeriodicSync(context)
-                _healthSummary.value = HealthSummarySnapshot(
-                    dateIso = todayIso,
-                    stepsSource = StepsSource.NONE,
-                    syncState = HealthSyncState.DISABLED,
-                )
-            }
-            if (hwAllowed) {
-                hardwareStepCounterEngine.scheduleNextMidnightRollover()
-            } else {
-                hardwareStepCounterEngine.stopContinuousBatchTracking()
-                hardwareStepCounterEngine.cancelMidnightRollover()
-            }
-        }
-        // Strictly opt-in periodic WorkManager & hardware step tracking gated by user switches.
-        scope.launch {
+            var first = true
             privacySettingsStore.settings
-                .map { it.healthConnectEnabled to it.healthStepsEnabled }
-                .distinctUntilChanged()
-                .collect { (healthEnabled, stepsEnabled) ->
-                    val allowHw = healthEnabled && stepsEnabled && hardwareStepCounterEngine.canTrackHardwareSteps()
-                    if (allowHw) {
+                .distinctUntilChanged { old, new -> old.healthAccess() == new.healthAccess() }
+                .collect { settings ->
+                    val today = HealthStateStore.currentLocalDateIso()
+                    val existing = if (first) healthStateStore.readTodaySummary(today) else _healthSummary.value
+                    first = false
+                    val visible = (existing ?: HealthSummarySnapshot(dateIso = today)).visibleFor(settings)
+                    _healthSummary.value = visible
+                    if (settings.healthConnectEnabled) {
+                        healthStateStore.saveTodaySummary(visible)
+                    } else healthStateStore.clearSummary()
+                    if (settings.allowsHardwareStepTracking && settings.healthBackgroundEnabled && hardwareStepCounterEngine.canTrackHardwareSteps()) {
                         hardwareStepCounterEngine.scheduleNextMidnightRollover()
                     } else {
                         hardwareStepCounterEngine.stopContinuousBatchTracking()
                         hardwareStepCounterEngine.cancelMidnightRollover()
+                        if (!settings.allowsHardwareStepTracking) {
+                            hardwareStepCounterEngine.forgetStepSession()
+                            runCatching { WidgetStateStore.clearHealth(context) }
+                        }
                     }
-                    if (healthEnabled) {
+                    if (settings.healthConnectEnabled && settings.healthBackgroundEnabled) {
                         HealthTelemetryWorker.schedulePeriodicSync(context)
-                    } else {
-                        HealthTelemetryWorker.cancelPeriodicSync(context)
-                        _healthSummary.value = HealthSummarySnapshot(
-                            dateIso = HealthStateStore.currentLocalDateIso(),
-                            stepsSource = StepsSource.NONE,
-                            syncState = HealthSyncState.DISABLED,
-                            statusDetail = "健康作息守护已关闭",
-                        )
-                    }
+                    } else HealthTelemetryWorker.cancelPeriodicSync(context)
                 }
         }
     }
@@ -142,12 +122,20 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
             )
         }
 
+        if (isBackground && !settings.healthBackgroundEnabled) {
+            return@withLock GatewayResult.Error("未开启后台健康读取", errorCode = "background_disabled")
+        }
+        val grant = settings.healthAccess()
+        suspend fun authorized(): Boolean =
+            privacySettingsStore.currentSettings().healthAccess() == grant &&
+                HealthStateStore.currentLocalDateIso() == todayIso
+        val changed = GatewayResult.Error("健康授权或日期已变化，已停止同步", errorCode = "grant_changed")
         val hasStepSensor = hardwareStepCounterEngine.hasStepCounterSensor()
         val hasActivityPerm = hardwareStepCounterEngine.hasActivityRecognitionPermission()
         val canTrackHwSteps = hasStepSensor && hasActivityPerm
 
-        val previousToday = _healthSummary.value.takeIf { it.dateIso == todayIso }
-            ?: healthStateStore.readTodaySummary(todayIso)
+        val previousToday = (_healthSummary.value.takeIf { it.dateIso == todayIso }
+            ?: healthStateStore.readTodaySummary(todayIso))?.visibleFor(settings)
 
         // Emit transient SYNCING while preserving any visible today data
         _healthSummary.value = (previousToday ?: HealthSummarySnapshot(dateIso = todayIso)).copy(
@@ -161,8 +149,9 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
         } else {
             healthConnectBridge.readRawMetrics(settings)
         }
+        if (!authorized()) return@withLock changed
         val shouldReadHwSteps = canTrackHwSteps && settings.allowsHardwareStepTracking
-        if (shouldReadHwSteps) {
+        if (shouldReadHwSteps && settings.healthBackgroundEnabled) {
             hardwareStepCounterEngine.scheduleNextMidnightRollover()
         } else {
             hardwareStepCounterEngine.stopContinuousBatchTracking()
@@ -173,7 +162,9 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
         } else {
             null
         }
-        val hwSteps = (hwResult as? HardwareStepReadResult.Ready)?.todaySteps
+        if (!authorized()) return@withLock changed
+        val hw = hwResult as? HardwareStepReadResult.Ready
+        val hwSteps = hw?.todaySteps?.takeIf { hw.updatedAtMs > 0L }
 
         val stepsPerm = HealthPermission.getReadPermission(StepsRecord::class)
         val fused = HealthFusionEngine.fuse(
@@ -201,9 +192,27 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
             ),
         )
 
-        _healthSummary.value = fused
-        healthStateStore.saveTodaySummary(fused)
-        WidgetStateStore.updateHealthSteps(context, fused.todaySteps, todayIso)
+        val freshSteps = if (settings.allowsHardwareStepTracking) HealthFusionEngine.maxOfNotNull(
+            hcRead.todaySteps, hwSteps?.takeIf { hw?.fresh == true && !hw.estimated },
+        ) else null
+        val fresh = fused.copy(
+            pairingId = settings.pairingId,
+            todaySteps = freshSteps,
+            lastNightSleepHours = hcRead.sleepHours,
+            restingHeartRateBpm = hcRead.restingHeartRateBpm,
+        ).visibleFor(settings)
+        val current = fused.copy(pairingId = settings.pairingId).visibleFor(settings)
+        val estimated = hw?.estimated == true && current.todaySteps == hwSteps
+        val hasFresh = fresh.todaySteps != null || hcRead.measurements.isNotEmpty() || hcRead.workouts.isNotEmpty()
+        val local = current.copy(
+            syncedAtMs = if (hasFresh) System.currentTimeMillis() else previousToday?.syncedAtMs ?: 0L,
+            statusDetail = if (estimated) "跨日计步为本机估算，未作为精确步数上传" else if (hasFresh) "已读取本机摘要，小屋尚未确认" else
+                if (current.syncState == HealthSyncState.READY) "暂无新数据，显示本机上次摘要" else current.statusDetail,
+        )
+        _healthSummary.value = local
+        healthStateStore.saveTodaySummary(local)
+        if (settings.allowsHardwareStepTracking) WidgetStateStore.updateHealthSteps(context, local.todaySteps, todayIso)
+        if (!hasFresh) return@withLock GatewayResult.Success(local)
 
         val nowEpochSec = Instant.now().epochSecond.toDouble()
         val deviceName = settings.deviceName.trim().ifBlank {
@@ -213,104 +222,75 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
                 .joinToString(" ")
                 .ifBlank { "Android" }
         }
-        val snapshotReq = buildHealthSnapshotRequest(
-            todayIso = todayIso,
-            fused = fused,
-            hcRead = hcRead,
-            nowEpochSec = nowEpochSec,
-            timezone = ZoneId.systemDefault().id,
-            deviceName = deviceName,
+        authRepository.getGatewayBaseUrl()
+        val owner = authRepository.authState.value
+        if (!owner.hasSession || owner.pairingId != settings.pairingId) return@withLock GatewayResult.Success(local)
+        val permissionsUsed = hcRead.grantedPermissions.intersect(grant.permissions)
+        suspend fun canSend(): Boolean = authorized() && owner.pairingId == authRepository.authState.value.pairingId &&
+            (permissionsUsed.isEmpty() || healthConnectBridge.stillGranted(permissionsUsed)) &&
+            (hwSteps == null || hardwareStepCounterEngine.canTrackHardwareSteps())
+        if (!canSend()) return@withLock changed
+        val snapshot = buildHealthSnapshotRequest(
+            todayIso, fresh, hcRead.copy(
+                sleepMinutes = hcRead.sleepMinutes.takeIf { settings.healthSleepEnabled },
+                workouts = hcRead.workouts.takeIf { grant.workoutDetails }.orEmpty(),
+            ), nowEpochSec, ZoneId.systemDefault().id, deviceName,
+            patchSupported = owner.healthSnapshotPatch,
         )
-
+        var persisted = false
+        var legacy = snapshot == null
+        if (snapshot != null) {
+            val result = authRepository.executeWithAutoAuthRetry { url, token ->
+                if (canSend()) apiClient.uploadHealthSnapshot(url, token, snapshot) else changed
+            }
+            if (result is GatewayResult.Success) {
+                legacy = result.data.serverUnsupported
+                persisted = !legacy && result.data.accepted && result.data.daysWritten > 0
+            }
+        }
         val measurements = buildList {
-            fused.todaySteps?.let { steps ->
-                add(
-                    TelemetryMeasurement(
-                        type = "steps",
-                        value = steps.toDouble(),
-                        unit = "count",
-                        label = "今日步数",
-                        capturedAt = nowEpochSec,
-                        dateIso = todayIso,
-                    ),
-                )
+            if (legacy && freshSteps != null) {
+                add(TelemetryMeasurement("steps", freshSteps.toDouble(), "count", "今日步数", nowEpochSec, todayIso))
             }
-            // Ensure every telemetry measurement carries a fresh sync timestamp so legacy /telemetry
-            // (600s max_age) never drops resting_heart_rate measured up to 48h earlier.
-            hcRead.measurements.forEach { m ->
-                add(m.copy(capturedAt = nowEpochSec))
-            }
-        }
-
-        if (snapshotReq == null && measurements.isEmpty() && hcRead.events.isEmpty()) {
-            return@withLock GatewayResult.Success(fused)
-        }
-
-        val baseUrl = authRepository.getGatewayBaseUrl()
-        val token = authRepository.getActiveSessionToken()
-        if (baseUrl.isBlank() || token.isNullOrBlank()) {
-            return@withLock GatewayResult.Success(fused)
-        }
-
-        var snapshotAccepted = false
-        var snapshotUnsupported = false
-        var activeBaseUrl = baseUrl
-        var activeToken = token
-
-        // 1. Primary persisted upload: POST /health/snapshot (SQLite-backed, preserves 48h resting HR)
-        if (snapshotReq != null) {
-            var snapRes = apiClient.uploadHealthSnapshot(activeBaseUrl, activeToken, snapshotReq)
-            if (snapRes is GatewayResult.Error && snapRes.httpCode == 401) {
-                val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = activeToken)
-                if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                    activeToken = refreshed.data.sessionToken
-                    activeBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { activeBaseUrl }
-                    snapRes = apiClient.uploadHealthSnapshot(activeBaseUrl, activeToken, snapshotReq)
+            for (m in hcRead.measurements) {
+                val included = when (m.type) {
+                    "blood_pressure_systolic", "blood_pressure_diastolic" -> settings.healthBloodPressureEnabled
+                    "heart_rate" -> settings.healthAverageRateEnabled
+                    "exercise_minutes" -> settings.healthExerciseEnabled && (legacy || !settings.healthWorkoutDetailsEnabled)
+                    "sleep_duration" -> legacy && settings.healthSleepEnabled
+                    "resting_heart_rate" -> legacy && settings.healthHeartRateEnabled
+                    else -> false
                 }
+                if (included && nowEpochSec - m.capturedAt in 0.0..600.0) add(m)
             }
-            if (snapRes is GatewayResult.Success) {
-                snapshotUnsupported = snapRes.data.serverUnsupported
-                snapshotAccepted = snapRes.data.accepted && !snapRes.data.serverUnsupported
-            }
-        } else {
-            snapshotUnsupported = true
         }
-
-        // 2. Fallback / supplementary upload to POST /telemetry ONLY when:
-        //    - gateway does not support /health/snapshot yet, OR
-        //    - blood pressure / 24h avg HR telemetry measurements are present alongside snapshot.
-        val hasTelemetryOnlyMetrics = fused.systolicMmHg != null ||
-            fused.diastolicMmHg != null ||
-            fused.avgHeartRateBpm != null
-        val shouldCallTelemetry = (measurements.isNotEmpty() || hcRead.events.isNotEmpty()) &&
-            (snapshotUnsupported || !snapshotAccepted || hasTelemetryOnlyMetrics)
-
-        if (shouldCallTelemetry) {
-            val sourceTag = when (fused.stepsSource) {
-                StepsSource.HARDWARE_SENSOR -> "hardware_sensor"
-                StepsSource.MERGED -> "health_connect"
-                StepsSource.HEALTH_CONNECT -> "health_connect"
-                StepsSource.NONE -> "health_connect"
-            }
-            val telemetryReq = TelemetryUploadRequest(
-                source = sourceTag,
+        var temporary = false
+        if (measurements.isNotEmpty()) {
+            val telemetry = TelemetryUploadRequest(
+                source = if (fresh.stepsSource == StepsSource.HARDWARE_SENSOR) "hardware_sensor" else "health_connect",
                 capturedAt = nowEpochSec,
                 measurements = measurements,
-                events = hcRead.events,
             )
-            var uploadRes = apiClient.uploadTelemetry(activeBaseUrl, activeToken, telemetryReq)
-            if (uploadRes is GatewayResult.Error && uploadRes.httpCode == 401) {
-                val refreshed = authRepository.refreshOrRecoverSession(failedSessionToken = activeToken)
-                if (refreshed is GatewayResult.Success && refreshed.data.sessionToken.isNotBlank()) {
-                    activeToken = refreshed.data.sessionToken
-                    activeBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { activeBaseUrl }
-                    uploadRes = apiClient.uploadTelemetry(activeBaseUrl, activeToken, telemetryReq)
-                }
+            val result = authRepository.executeWithAutoAuthRetry { url, token ->
+                if (canSend()) apiClient.uploadTelemetry(url, token, telemetry) else changed
             }
+            temporary = result is GatewayResult.Success && result.data
         }
-
-        // Local fused summary is already valid & saved.
-        GatewayResult.Success(fused)
+        if (!authorized()) return@withLock changed
+        val detail = when {
+            persisted && (measurements.isEmpty() || temporary) -> "小屋已保存今日摘要"
+            persisted -> "小屋已保存今日摘要，临时指标未确认"
+            temporary && !legacy -> "小屋仅确认临时指标，今日摘要未确认"
+            temporary -> "小屋已收到临时指标，未写入每日摘要"
+            else -> "仅本机已更新，小屋尚未确认"
+        }
+        val confirmed = local.copy(
+            confirmedAtMs = if (persisted || temporary) System.currentTimeMillis() else 0L,
+            statusDetail = if (estimated) "$detail · 步数为本机估算" else detail,
+        )
+        _healthSummary.value = confirmed
+        healthStateStore.saveTodaySummary(confirmed)
+        GatewayResult.Success(confirmed)
     }
 
     companion object {
@@ -326,15 +306,12 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
             nowEpochSec: Double,
             timezone: String,
             deviceName: String = "Android",
+            patchSupported: Boolean = false,
         ): HealthSnapshotUploadRequest? {
             val asleepMin = hcRead.sleepMinutes
                 ?: fused.lastNightSleepHours?.let { (it * 60.0).roundToInt().coerceIn(0, 1440) }
             val sleepPayload = if (asleepMin != null && asleepMin > 0) {
-                HealthSnapshotSleepPayload(
-                    asleepMin = asleepMin,
-                    bedtime = hcRead.sleepBedtimeSec?.takeIf { it > 0.0 },
-                    waketime = hcRead.sleepWaketimeSec?.takeIf { it > 0.0 },
-                )
+                HealthSnapshotSleepPayload(asleepMin = asleepMin)
             } else {
                 null
             }
@@ -344,9 +321,13 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
                 .filter { it.start > 0.0 && it.durationSec in 1..86_400 }
                 .take(20)
 
-            if (sleepPayload == null && restingHr == null && steps == null && workouts.isEmpty()) {
-                return null
+            val fields = buildList {
+                if (steps != null) add("steps")
+                if (sleepPayload != null) add("sleep")
+                if (restingHr != null) add("resting_hr")
+                if (workouts.isNotEmpty()) add("workouts")
             }
+            if (fields.isEmpty() || (!patchSupported && fields.size != 4)) return null
 
             val source = when (fused.stepsSource) {
                 StepsSource.HARDWARE_SENSOR -> if (sleepPayload != null || restingHr != null || workouts.isNotEmpty()) {
@@ -359,7 +340,7 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
 
             return HealthSnapshotUploadRequest(
                 schemaVersion = 1,
-                requestId = "hc_${todayIso}_${nowEpochSec.toLong()}",
+                requestId = java.util.UUID.randomUUID().toString(),
                 source = source,
                 timezone = timezone.ifBlank { "UTC" },
                 capturedAt = nowEpochSec,
@@ -369,6 +350,7 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
                 ),
                 days = listOf(
                     HealthSnapshotDayPayload(
+                        updateFields = fields.takeIf { patchSupported },
                         date = todayIso,
                         sleep = sleepPayload,
                         restingHr = restingHr,

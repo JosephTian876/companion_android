@@ -19,7 +19,8 @@ import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -61,7 +62,10 @@ class ThreeTierReverseGeocoder(
     private val tier3NominatimLookup: suspend (lat: Double, lng: Double) -> ReverseGeocodeResult?,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val gridCache = ConcurrentHashMap<String, ReverseGeocodeResult>()
+    private val gridCache = object : LinkedHashMap<String, ReverseGeocodeResult>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ReverseGeocodeResult>?) = size > 128
+    }
+    private val lookup = Mutex()
 
     @Inject
     constructor(
@@ -87,53 +91,38 @@ class ThreeTierReverseGeocoder(
         gatewayBaseUrl: String = "",
         bearerToken: String? = null,
         savedPlaces: List<SavedPlace> = emptyList(),
+        allowExternal: Boolean = false,
+        pairingId: String = "",
     ): ReverseGeocodeResult = withContext(ioDispatcher) {
-        val key = gridCellKey(latitude, longitude)
-        gridCache[key]?.let { return@withContext it }
-
-        // Tier 1: Optional injected gateway lookup (disabled in production to avoid 404s)
-        if (gatewayBaseUrl.isNotBlank()) {
-            val t1 = runCatching {
-                tier1GatewayLookup(latitude, longitude, gatewayBaseUrl.trimEnd('/'), bearerToken)
-            }.getOrNull()
-            if (t1 != null && !isUnresolvedPlaceholder(t1.displayLabel)) {
-                gridCache[key] = t1
-                return@withContext t1
+        val key = "$pairingId|$gatewayBaseUrl|$allowExternal|" + gridCellKey(latitude, longitude)
+        lookup.withLock {
+            synchronized(gridCache) { gridCache[key] }?.let { return@withLock it }
+            suspend fun query(block: suspend () -> ReverseGeocodeResult?): ReverseGeocodeResult? =
+                try {
+                    block()?.takeUnless { isUnresolvedPlaceholder(it.displayLabel) }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    null
+                }
+            val gateway = if (gatewayBaseUrl.isNotBlank()) {
+                query { tier1GatewayLookup(latitude, longitude, gatewayBaseUrl.trimEnd('/'), bearerToken) }
+            } else null
+            val result = gateway ?: if (allowExternal) {
+                query { tier2AndroidLookup(latitude, longitude) } ?: query { tier3NominatimLookup(latitude, longitude) }
+            } else null
+            if (result != null) {
+                synchronized(gridCache) { gridCache[key] = result }
+                return@withLock result
             }
+            val place = findNearestSavedPlace(latitude, longitude, savedPlaces)
+            if (place != null) ReverseGeocodeResult(displayLabel = "在" + place.name + "附近", poi = place.name)
+            else ReverseGeocodeResult(displayLabel = LocationSnapshot.formatHumanCoordinateLabel(latitude, longitude))
         }
-
-        // Tier 2: Native Android Geocoder(Locale.CHINA)
-        val t2 = runCatching { tier2AndroidLookup(latitude, longitude) }.getOrNull()
-        if (t2 != null && !isUnresolvedPlaceholder(t2.displayLabel)) {
-            gridCache[key] = t2
-            return@withContext t2
-        }
-
-        // Tier 3: Direct cached Nominatim (zh-CN)
-        val t3 = runCatching { tier3NominatimLookup(latitude, longitude) }.getOrNull()
-        if (t3 != null && !isUnresolvedPlaceholder(t3.displayLabel)) {
-            gridCache[key] = t3
-            return@withContext t3
-        }
-
-        // Human fallback: match nearby saved place or crisp coordinate description (NEVER "等待地理解析"!)
-        val nearbyPlace = findNearestSavedPlace(latitude, longitude, savedPlaces)
-        if (nearbyPlace != null) {
-            return@withContext ReverseGeocodeResult(
-                displayLabel = "在${nearbyPlace.name}附近",
-                poi = nearbyPlace.name,
-                tier = 0,
-            )
-        }
-
-        ReverseGeocodeResult(
-            displayLabel = LocationSnapshot.formatHumanCoordinateLabel(latitude, longitude),
-            tier = 0,
-        )
     }
 
     fun clearCache() {
-        gridCache.clear()
+        synchronized(gridCache) { gridCache.clear() }
     }
 
     companion object {

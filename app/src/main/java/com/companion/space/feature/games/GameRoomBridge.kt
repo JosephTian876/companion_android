@@ -700,34 +700,16 @@ object GameRoomBridge {
               if (existingTrim) existingTrim.remove();
             }
 
-            var genericAiWord = new RegExp('\\b' + 'b' + 'ot\\b', 'gi');
-            function replaceTextNode(node) {
-              if (!node || !partner) return;
-              var val = node.nodeValue;
-              if (!val) return;
-              var next = val;
-              if (partner !== '陪伴者' && next.indexOf('陪伴者') !== -1) {
-                next = next.split('陪伴者').join(partner);
-              }
-              if (genericAiWord.test(next)) {
-                next = next.replace(genericAiWord, partner);
-              }
-              if (next !== val) {
-                node.nodeValue = next;
-              }
-            }
             function replacePartnerLabels(root) {
-              if (!root || !partner) return;
-              if (root.nodeType === 3) {
-                replaceTextNode(root);
-                return;
+              if (!root || !partner || !root.querySelectorAll) return;
+              var selector = '[data-companion-name], [data-role-label="companion"]';
+              function apply(el) {
+                if (!el || !el.matches(selector) || el.isContentEditable || el.children.length) return;
+                if (el.matches('input,textarea,select,option,script,style')) return;
+                if (el.textContent !== partner) el.textContent = partner;
               }
-              if (root.nodeType !== 1 && root.nodeType !== 11) return;
-              var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-              var node;
-              while ((node = walker.nextNode())) {
-                replaceTextNode(node);
-              }
+              if (root.nodeType === 1) apply(root);
+              root.querySelectorAll(selector).forEach(apply);
             }
             replacePartnerLabels(document.body);
 
@@ -758,14 +740,16 @@ object GameRoomBridge {
                 var token = String(outcomeOrWinner || '').trim();
                 if (!token) return;
                 if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.onGameFinished === 'function') {
-                  reported = true;
-                  stopObserver();
-                  window.$JS_BRIDGE_NAME.onGameFinished(token, String(summary || ''));
+                  if (window.$JS_BRIDGE_NAME.onGameFinished(token, String(summary || '').slice(0, 1024)) === true) {
+                    reported = true;
+                    stopObserver();
+                  }
                 }
               }
 
               window.addEventListener('message', function(ev) {
-                var d = ev && ev.data;
+                if (ev.source !== window || ev.origin !== location.origin) return;
+                var d = ev.data;
                 if (d && (d.type === 'companion_game_finished' || d.type === 'game_companion_finished' || d.type === 'gc:finished')) {
                   notifyFinished(d.outcome || d.winner || '', d.summary || '');
                 }
@@ -785,19 +769,13 @@ object GameRoomBridge {
 
               function scanResultContainers(nodesBatch) {
                 if (reported || !document.body) return;
-                var containers = document.querySelectorAll(RESULT_SELECTORS);
-                for (var i = 0; i < containers.length; i++) {
-                  inspectStructuredOutcome(containers[i]);
-                  if (reported) return;
-                }
-                if (nodesBatch && nodesBatch.length > 0) {
-                  for (var j = 0; j < nodesBatch.length; j++) {
-                    var n = nodesBatch[j];
-                    if (n && n.nodeType === 1) {
-                      inspectStructuredOutcome(n);
-                      if (reported) return;
-                    }
-                  }
+                var roots = nodesBatch || [document.body];
+                for (var i = 0; i < roots.length && !reported; i++) {
+                  var node = roots[i];
+                  if (!node || node.nodeType !== 1) continue;
+                  inspectStructuredOutcome(node);
+                  var found = node.querySelectorAll(RESULT_SELECTORS);
+                  for (var j = 0; j < found.length && !reported; j++) inspectStructuredOutcome(found[j]);
                 }
               }
 
@@ -828,12 +806,17 @@ object GameRoomBridge {
                   return;
                 }
                 for (var i = 0; i < mutations.length; i++) {
+                  if (mutations[i].type === 'attributes') {
+                    inspectStructuredOutcome(mutations[i].target);
+                    if (reported) return;
+                    continue;
+                  }
                   var added = mutations[i].addedNodes;
                   if (added && added.length) {
                     for (var j = 0; j < added.length; j++) {
-                      if (pendingNodes.length < 64) {
-                        pendingNodes.push(added[j]);
-                      }
+                      if (added[j].nodeType !== 1) continue;
+                      if (pendingNodes.length >= 64) { clearTimeout(throttleTimer); flushMutations(); }
+                      pendingNodes.push(added[j]);
                     }
                   }
                 }
@@ -842,7 +825,11 @@ object GameRoomBridge {
                 }
               });
               if (document.body) {
-                obs.observe(document.body, { childList: true, subtree: true });
+                obs.observe(document.body, {
+                  childList: true, subtree: true, attributes: true,
+                  attributeFilter: ['data-game-outcome', 'data-game-result', 'data-winner']
+                });
+                window.addEventListener('pagehide', stopObserver, { once: true });
               }
               scanResultContainers(null);
             }

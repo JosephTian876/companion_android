@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,6 +64,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -76,9 +82,10 @@ import com.companion.space.ui.components.CompanionSegmentedBar
 import com.companion.space.ui.components.CompanionSwitch
 import com.companion.space.ui.components.SegmentedTabItem
 import com.companion.space.ui.theme.BotanicalTheme
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,12 +106,11 @@ fun MomentSnapSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recording by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var activeVoiceFile by remember { mutableStateOf<File?>(null) }
     var recordStartMs by remember { mutableLongStateOf(0L) }
     var permissionHint by remember { mutableStateOf<String?>(null) }
-    val recordedVoicePathRef = androidx.compose.runtime.rememberUpdatedState(state.recordedVoicePath)
-    val sentSuccessRef = androidx.compose.runtime.rememberUpdatedState(state.sentSuccess)
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -146,50 +152,58 @@ fun MomentSnapSheet(
         }
     }
 
-    fun startVoiceRecording() {
-        if (state.isRecordingVoice) return
-        scope.launch {
-            val started = withContext(Dispatchers.IO) {
-                runCatching {
-                    val outFile = File(context.cacheDir, "voice-moment-${System.currentTimeMillis()}.m4a")
-                    val mr = createMediaRecorder(context).apply {
-                        setAudioSource(MediaRecorder.AudioSource.MIC)
-                        setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                        setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                        setAudioEncodingBitRate(96_000)
-                        setAudioSamplingRate(44_100)
-                        setOutputFile(outFile.absolutePath)
-                        prepare()
-                        start()
-                    }
-                    Pair(mr, outFile)
-                }.getOrNull()
-            }
-            if (started != null) {
-                recorder = started.first
-                activeVoiceFile = started.second
-                recordStartMs = System.currentTimeMillis()
-                viewModel.setVoiceRecordingState(isRecording = true, durationMs = 0L)
-            } else {
-                permissionHint = "无法启动录音，请确认麦克风未被占用"
-            }
-        }
+    fun stopVoiceRecording(save: Boolean) {
+        recording?.complete(save)
     }
 
-    fun stopVoiceRecording() {
-        val mr = recorder ?: return
-        val file = activeVoiceFile
-        val elapsed = (System.currentTimeMillis() - recordStartMs).coerceAtLeast(300L)
-        recorder = null
+    fun startVoiceRecording() {
+        if (recording != null || state.isSending) return
+        val finish = CompletableDeferred<Boolean>()
+        recording = finish
+        recordStartMs = android.os.SystemClock.elapsedRealtime()
+        viewModel.setVoiceRecordingState(isRecording = true, durationMs = 0L)
         scope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { mr.stop() }
-                runCatching { mr.release() }
-            }
-            if (file != null && file.exists() && file.length() > 0L) {
-                viewModel.setRecordedVoice(file.absolutePath, elapsed)
-            } else {
-                viewModel.setVoiceRecordingState(isRecording = false, durationMs = 0L)
+            val file = File(context.cacheDir, "voice-moment-" + java.util.UUID.randomUUID() + ".m4a")
+            var keep = false
+            try {
+                val elapsed = withContext(Dispatchers.IO) {
+                    val recorder = createMediaRecorder(context)
+                    try {
+                        recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+                        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                        recorder.setAudioEncodingBitRate(96_000)
+                        recorder.setAudioSamplingRate(44_100)
+                        recorder.setOutputFile(file.absolutePath)
+                        recorder.prepare()
+                        ensureActive()
+                        if (finish.isCompleted) return@withContext null
+                        recorder.start()
+                        val start = android.os.SystemClock.elapsedRealtime()
+                        val save = withTimeoutOrNull(240_000L) { finish.await() } ?: true
+                        recorder.stop()
+                        if (save && file.length() > 0L) android.os.SystemClock.elapsedRealtime() - start else null
+                    } finally {
+                        recorder.release()
+                    }
+                }
+                if (elapsed != null) {
+                    val previous = activeVoiceFile
+                    activeVoiceFile = file
+                    keep = true
+                    viewModel.setRecordedVoice(file.absolutePath, elapsed)
+                    previous?.delete()
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                permissionHint = "录音未完成，请确认麦克风可用后重试"
+            } finally {
+                if (!keep) file.delete()
+                if (recording === finish) {
+                    recording = null
+                    if (!keep) viewModel.setVoiceRecordingState(isRecording = false, durationMs = 0L)
+                }
             }
         }
     }
@@ -198,8 +212,7 @@ fun MomentSnapSheet(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            permissionHint = null
-            startVoiceRecording()
+            permissionHint = "麦克风已就绪，请再次按住录音"
         } else {
             permissionHint = "需要麦克风权限才能录制此刻语音"
         }
@@ -207,8 +220,8 @@ fun MomentSnapSheet(
 
     // Live timer while recording voice
     LaunchedEffect(state.isRecordingVoice) {
-        while (state.isRecordingVoice) {
-            val elapsed = System.currentTimeMillis() - recordStartMs
+        while (recording?.isCompleted == false) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - recordStartMs
             viewModel.setVoiceRecordingState(isRecording = true, durationMs = elapsed)
             delay(150L)
         }
@@ -222,33 +235,34 @@ fun MomentSnapSheet(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) stopVoiceRecording(save = false)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            val pendingRecorder = recorder
-            val pendingFile = activeVoiceFile
-            val keepFilePath = if (sentSuccessRef.value) null else recordedVoicePathRef.value
-            recorder = null
-            activeVoiceFile = null
-            if (pendingRecorder != null || pendingFile != null) {
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    if (pendingRecorder != null) {
-                        runCatching { pendingRecorder.stop() }
-                        runCatching { pendingRecorder.release() }
-                    }
-                    // Immediately remove cancelled/abandoned voice-moment-*.m4a temp recordings off UI thread
-                    if (pendingFile != null &&
-                        pendingFile.name.startsWith("voice-moment-") &&
-                        pendingFile.absolutePath != keepFilePath
-                    ) {
-                        runCatching { pendingFile.delete() }
-                    }
-                }
-            }
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            stopVoiceRecording(save = false)
+            recording = null
+            viewModel.clearShareOptions()
+        }
+    }
+
+    fun hasMicPermission(): Boolean = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.RECORD_AUDIO,
+    ) == PackageManager.PERMISSION_GRANTED
+
+    fun toggleRecording() {
+        when {
+            state.isSending -> Unit
+            recording != null -> stopVoiceRecording(save = true)
+            !hasMicPermission() -> audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            else -> startVoiceRecording()
         }
     }
 
     CompanionBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!state.isSending) onDismiss() },
         sheetState = sheetState,
     ) {
         Column(
@@ -263,7 +277,7 @@ fun MomentSnapSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
                         text = "分享此刻",
                         style = MaterialTheme.typography.headlineSmall,
@@ -275,7 +289,7 @@ fun MomentSnapSheet(
                         color = colors.textSecondary,
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = onDismiss, enabled = !state.isSending) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "关闭",
@@ -290,7 +304,10 @@ fun MomentSnapSheet(
                     SegmentedTabItem(MomentCaptureMode.VOICE, "语音留言", Icons.Rounded.Mic),
                 ),
                 selectedValue = state.mode,
-                onSelect = viewModel::setMode,
+                onSelect = { mode ->
+                    if (mode != state.mode) stopVoiceRecording(save = false)
+                    viewModel.setMode(mode)
+                },
             )
 
             if (state.mode == MomentCaptureMode.PHOTO) {
@@ -398,23 +415,24 @@ fun MomentSnapSheet(
                             .background(
                                 if (state.isRecordingVoice) colors.coralAlert else colors.accentPrimary,
                             )
-                            .pointerInput(state.isRecordingVoice) {
+                            .semantics {
+                                onClick(label = if (state.isRecordingVoice) "停止录音" else "开始录音") {
+                                    toggleRecording()
+                                    true
+                                }
+                            }
+                            .pointerInput(Unit) {
                                 detectTapGestures(
                                     onPress = {
-                                        val hasAudio = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO,
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (!hasAudio) {
-                                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        } else if (state.isRecordingVoice) {
-                                            stopVoiceRecording()
-                                        } else {
-                                            val pressStartedAt = System.currentTimeMillis()
+                                        if (!hasMicPermission() || recording != null) {
+                                            toggleRecording()
+                                        } else if (!state.isSending) {
                                             startVoiceRecording()
-                                            val released = tryAwaitRelease()
-                                            if (released && (System.currentTimeMillis() - pressStartedAt) > 450L) {
-                                                stopVoiceRecording()
+                                            var released = false
+                                            try {
+                                                released = tryAwaitRelease()
+                                            } finally {
+                                                stopVoiceRecording(save = released)
                                             }
                                         }
                                     },
@@ -430,9 +448,13 @@ fun MomentSnapSheet(
                         )
                     }
 
+                    OutlinedButton(onClick = ::toggleRecording, enabled = !state.isSending) {
+                        Text(if (state.isRecordingVoice) "结束录音" else "点击开始录音")
+                    }
                     if (!state.recordedVoicePath.isNullOrBlank() && !state.isRecordingVoice) {
                         OutlinedButton(
                             onClick = {
+                                if (state.isSending) return@OutlinedButton
                                 val discardedPath = state.recordedVoicePath
                                 viewModel.setRecordedVoice(null, 0L)
                                 activeVoiceFile = null
@@ -457,6 +479,7 @@ fun MomentSnapSheet(
 
             OutlinedTextField(
                 value = state.caption,
+                enabled = !state.isSending,
                 onValueChange = viewModel::updateCaption,
                 label = { Text("附上一句话（给${state.roleName}）") },
                 placeholder = { Text("今天的风很舒服，想分享给你…") },
@@ -510,7 +533,7 @@ fun MomentSnapSheet(
                     )
                 }
 
-                if (effectiveMapEnabled || state.locationPreview.isNotBlank()) {
+                if (state.locationPreview.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -610,11 +633,14 @@ fun MomentSnapSheet(
             }
 
             Button(
-                onClick = { viewModel.sendMoment(effectiveMapEnabledOverride = effectiveMapEnabled) },
-                enabled = !state.isSending && !state.isRecordingVoice,
+                onClick = {
+                    if (state.isSending) viewModel.cancelSending()
+                    else viewModel.sendMoment(effectiveMapEnabledOverride = effectiveMapEnabled)
+                },
+                enabled = !state.isRecordingVoice,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
+                    .heightIn(min = 52.dp),
                 shape = MaterialTheme.shapes.medium,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
@@ -628,7 +654,7 @@ fun MomentSnapSheet(
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("正在送达…")
+                    Text("停止发送")
                 } else {
                     Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))

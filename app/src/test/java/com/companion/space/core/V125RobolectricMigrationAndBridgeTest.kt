@@ -194,6 +194,9 @@ class V125RobolectricMigrationAndBridgeTest {
                 CompanionDatabase.MIGRATION_2_3,
                 CompanionDatabase.MIGRATION_3_4,
                 CompanionDatabase.MIGRATION_4_5,
+                CompanionDatabase.MIGRATION_5_6,
+                CompanionDatabase.MIGRATION_6_7,
+                CompanionDatabase.MIGRATION_7_8,
             )
             .allowMainThreadQueries()
             .build()
@@ -320,7 +323,6 @@ class V125RobolectricMigrationAndBridgeTest {
         val enabled = mutableMapOf<ComponentName, Boolean>()
         val iconManager = AppIconManager(
             context = context,
-            okHttpClient = OkHttpClient(),
             aliasBridge = object : LauncherAliasBridge {
                 override fun setEnabled(component: ComponentName, enabledFlag: Boolean) {
                     enabled[component] = enabledFlag
@@ -361,7 +363,7 @@ class V125RobolectricMigrationAndBridgeTest {
         assertEquals(AppIconPreset.BLOSSOM.smallNotificationIconRes, built.smallIcon.resId)
         assertNotNull("Large icon must be attached to live update notification", built.getLargeIcon())
 
-        // AppIconViewModel.selectPreset immediately dispatches liveUpdatesController.refreshActiveNotifications()
+        // AppIconViewModel.selectPreset dispatches liveUpdatesController.refreshActiveNotifications()
         var refreshCount = 0
         val recordingLiveUpdates = object : LiveUpdatesController {
             override fun ensureChannels() = Unit
@@ -409,7 +411,7 @@ class V125RobolectricMigrationAndBridgeTest {
             liveUpdatesController = recordingLiveUpdates,
         )
 
-        vm.selectPreset(AppIconPreset.STARLIGHT)
+        runBlocking { vm.selectPreset(AppIconPreset.STARLIGHT)?.join() }
         assertEquals(1, refreshCount)
         assertEquals(AppIconPreset.STARLIGHT, iconManager.getCurrentPreset())
 

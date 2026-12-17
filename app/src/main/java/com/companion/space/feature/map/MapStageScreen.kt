@@ -1,5 +1,7 @@
 package com.companion.space.feature.map
 
+import com.companion.space.ui.components.LocationAction
+import com.companion.space.ui.components.rememberLocationRequest
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -43,8 +45,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,7 +59,8 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -93,6 +99,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -112,6 +119,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
@@ -128,6 +136,7 @@ import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.feature.home.TravelPlanSheet
 import com.companion.space.ui.components.CardHeaderRhythmSpec
+import com.companion.space.ui.components.FloatingNavIslandMetrics
 import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.CompactCircleIconButton
 import com.companion.space.ui.components.GlassCard
@@ -150,6 +159,7 @@ fun MapStageScreen(
     onNavigateToCottage: () -> Unit = {},
     onCloseMapView: () -> Unit = {},
     viewModel: MapStageViewModel = hiltViewModel(),
+    useNavigationRail: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = BotanicalTheme.colors
@@ -158,8 +168,8 @@ fun MapStageScreen(
     val retainedWebHost = LocalRetainedMapWebViewHost.current
     val retainedWebState = retainedWebHost?.state?.collectAsStateWithLifecycle()?.value
         ?: RetainedMapWebState()
-    var showPlacesSheet by remember { mutableStateOf(false) }
-    var showTravelPlanSheet by remember { mutableStateOf(false) }
+    var showPlacesSheet by rememberSaveable { mutableStateOf(false) }
+    var showTravelPlanSheet by rememberSaveable { mutableStateOf(false) }
     var showEarthMenu by remember { mutableStateOf(false) }
     var gpsOverlayState by remember { mutableStateOf(MapGpsHudPolicy.GpsOverlayState()) }
 
@@ -168,6 +178,8 @@ fun MapStageScreen(
     }
     var pendingFilePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val islandHeight = if (useNavigationRail) 0.dp else FloatingNavIslandMetrics.bottomClearance(LocalDensity.current.fontScale)
+    val mapBottomInset = navBarBottom + islandHeight
     val nativeCardListState = rememberLazyListState()
     val effectiveUploadingLocation = state.isUploadingLocation || state.locationTelemetry.isUploading
     val isStealthActive = state.settings.isLocationStealthActive()
@@ -186,22 +198,20 @@ fun MapStageScreen(
         }
     }
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grantMap ->
-        val granted = grantMap[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grantMap[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        viewModel.onLocationPermissionResult(granted)
+    val requestLocation = rememberLocationRequest(state.settings.pairingId) { action, granted ->
+        if (action !is LocationAction.Select || action.mode != LocationShareMode.OFF) {
+            viewModel.onLocationPermissionResult(granted)
+        }
+        if (granted) {
+            when (action) {
+                LocationAction.Check -> Unit
+                LocationAction.UploadOnce -> viewModel.uploadLocationNow()
+                is LocationAction.Select -> viewModel.setLocationShareMode(action.mode)
+            }
+        }
     }
 
-    fun requestLocationPermission() {
-        locationPermissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-            ),
-        )
-    }
+    fun requestLocationPermission() = requestLocation(LocationAction.UploadOnce)
 
     fun forceRefreshLiveEarth() {
         val url = state.authenticatedMapUrl
@@ -212,18 +222,21 @@ fun MapStageScreen(
                 validateUrlOnIo = viewModel::validateRoomUrlOnIo,
                 primeCookiesOnIo = viewModel::primeMapSessionCookies,
             )
-            viewModel.showActionFeedback("正在重新加载 3D 地图…")
         } else {
             viewModel.retryLiveWebMap()
         }
     }
 
+    fun openEarth() {
+        if (retainedWebState.isRendererLost) forceRefreshLiveEarth()
+        else viewModel.openLiveEarthWebMap()
+    }
+
     val showLiveGlobeLayer = retainedWebHost != null &&
-        state.isMapWebAvailable &&
+        state.shouldRenderLiveWebMap &&
         retainedWebState.isMapReady &&
         !retainedWebState.isWebGlUnsupported &&
         !retainedWebState.isRendererLost &&
-        !state.preferNativeDualCityCard &&
         retainedWebState.inlineError == null
 
     val gpsOverlayExpanded = MapGpsHudPolicy.shouldShowExpandedOverlay(
@@ -257,6 +270,9 @@ fun MapStageScreen(
     //    or delegate cleanly to NavHost back when already at Map root.
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     var bypassWebBack by remember { mutableStateOf(false) }
+    val canApplyWebBack by rememberUpdatedState(
+        showLiveGlobeLayer && !gpsOverlayExpanded && !anyModalSheetOpen && !showEarthMenu,
+    )
     LaunchedEffect(bypassWebBack) {
         if (bypassWebBack) {
             backDispatcher?.onBackPressed()
@@ -279,7 +295,7 @@ fun MapStageScreen(
         }
         if (showLiveGlobeLayer) {
             retainedWebHost.tryHandleWebBack { consumed ->
-                if (!consumed) {
+                if (!consumed && canApplyWebBack) {
                     if (state.selectedSegment != MapTopSegment.MAP) {
                         viewModel.selectTopSegment(MapTopSegment.MAP, isLiveWebViewActive = true)
                         retainedWebHost.switchWebViewMode(MapTopSegment.MAP.webViewKey)
@@ -350,12 +366,13 @@ fun MapStageScreen(
     // navigateToCottage / closeMapView, co-build room updates, and native file chooser).
     // Uses rememberUpdatedState + live permission check so granting permission never invokes a
     // stale closure, and unbinds ALL Activity-scoped callbacks in onDispose to prevent ViewModel leaks.
+    val liveMapVisible by rememberUpdatedState(showLiveGlobeLayer)
     val latestHasLocationPermission by rememberUpdatedState(state.hasLocationPermission)
     val latestRequestLocationPermission by rememberUpdatedState(::requestLocationPermission)
     val latestWebFileChooserLauncher by rememberUpdatedState(webFileChooserLauncher)
     val latestOnNavigateToCottage by rememberUpdatedState(onNavigateToCottage)
     val latestOnCloseMapView by rememberUpdatedState(onCloseMapView)
-    DisposableEffect(retainedWebHost, viewModel) {
+    DisposableEffect(retainedWebHost, viewModel, retainedWebState.sessionEpoch) {
         retainedWebHost?.bindScreenCallbacks(
             onOpenNativeSubView = viewModel::handleBridgeSubViewRequest,
             onRequestLocationSync = {
@@ -369,7 +386,7 @@ fun MapStageScreen(
                 }
             },
             onFeedback = viewModel::showActionFeedback,
-            onViewChanged = viewModel::syncSegmentFromWebView,
+            onViewChanged = { if (liveMapVisible) viewModel.syncSegmentFromWebView(it) },
             onCoBuildEvent = viewModel::onWebViewCoBuildEvent,
             onOpenQuickChat = viewModel::openBridgeQuickChat,
             onShowFileChooser = { filePathCallback, fileChooserParams ->
@@ -411,8 +428,9 @@ fun MapStageScreen(
 
     // Track screen visibility so background LMKD WebGL2 renderer kills stay zero-RAM until return,
     // and ensure any expanded live-globe GPS overlay collapses cleanly when leaving the screen.
-    DisposableEffect(retainedWebHost) {
-        retainedWebHost?.setScreenVisible(true)
+    val wantsEarth = state.shouldRenderLiveWebMap && !retainedWebState.isWebGlUnsupported
+    DisposableEffect(retainedWebHost, retainedWebState.sessionEpoch, wantsEarth) {
+        retainedWebHost?.setScreenVisible(wantsEarth)
         onDispose {
             collapseGpsOverlay(GpsOverlayCollapseTrigger.LEAVE_SCREEN)
             retainedWebHost?.setScreenVisible(false)
@@ -430,26 +448,24 @@ fun MapStageScreen(
 
     // Warm the Activity-retained WebView in background while 0ms native Dual-City card renders immediately!
     val mapUrl = state.authenticatedMapUrl
-    LaunchedEffect(retainedWebHost, mapUrl, state.isMapWebAvailable, state.webMapRefreshKey) {
-        if (retainedWebHost != null && state.isMapWebAvailable && !mapUrl.isNullOrBlank()) {
+    LaunchedEffect(retainedWebHost, retainedWebState.sessionEpoch, mapUrl, wantsEarth, state.webMapRefreshKey) {
+        if (retainedWebHost != null && wantsEarth && !mapUrl.isNullOrBlank()) {
             retainedWebHost.ensureLoaded(
                 rawUrl = mapUrl,
                 validateUrlOnIo = viewModel::validateRoomUrlOnIo,
                 primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                forceReload = state.webMapRefreshKey > 0 && retainedWebState.inlineError != null,
+                forceReload = false,
             )
         }
     }
 
-    // When live WebView becomes ready while user already selected 场景 or 室内, sync WebView immediately!
-    // Also always reset the GPS overlay to collapsed whenever entering OR exiting live 3D Earth mode
-    // (e.g. toggling to native dual-city card) to reclaim ~40dp viewport with zero stale state.
-    LaunchedEffect(showLiveGlobeLayer) {
+    // The native card can change all three tabs while the retained document is hidden.
+    LaunchedEffect(showLiveGlobeLayer, retainedWebState.sessionEpoch) {
         gpsOverlayState = MapGpsHudPolicy.reduceLiveGlobeVisibilityChange(
             current = gpsOverlayState,
             showLiveGlobeLayer = showLiveGlobeLayer,
         )
-        if (showLiveGlobeLayer && state.selectedSegment != MapTopSegment.MAP) {
+        if (showLiveGlobeLayer) {
             retainedWebHost?.switchWebViewMode(state.selectedSegment.webViewKey)
         }
     }
@@ -512,11 +528,15 @@ fun MapStageScreen(
                     colors = listOf(colors.backgroundAccent, colors.background),
                 ),
             )
-            .statusBarsPadding()
-            .displayCutoutPadding(),
+            .windowInsetsPadding(
+                WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .union(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+            )
+            .padding(start = if (useNavigationRail) FloatingNavIslandMetrics.railWidth else 0.dp),
     ) {
-        // SINGLE Compact 48dp Native Header Bar — ZERO double topbars, ZERO floating pill collisions!
-        // In live 3D Earth mode, the GPS HUD folds into a sleek header status pill (~40dp reclaimed).
+        // Allow the native header to wrap before measuring the remaining viewport.
         UnifiedLocationHeaderBar(
             selectedSegment = state.selectedSegment,
             onSelectSegment = { segment ->
@@ -540,24 +560,7 @@ fun MapStageScreen(
                 if (showLiveGlobeLayer) {
                     viewModel.switchToNativeDualCityCard()
                 } else {
-                    viewModel.openLiveEarthWebMap()
-                    val url = state.authenticatedMapUrl
-                    if (retainedWebHost != null && !url.isNullOrBlank() && !retainedWebState.isMapReady) {
-                        if (retainedWebState.isRendererLost) {
-                            retainedWebHost.manualRecoverRenderer(
-                                rawUrl = url,
-                                validateUrlOnIo = viewModel::validateRoomUrlOnIo,
-                                primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                            )
-                        } else {
-                            retainedWebHost.ensureLoaded(
-                                rawUrl = url,
-                                validateUrlOnIo = viewModel::validateRoomUrlOnIo,
-                                primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                                forceReload = retainedWebState.inlineError != null,
-                            )
-                        }
-                    }
+                    openEarth()
                 }
             },
             showEarthMenu = showEarthMenu,
@@ -642,19 +645,17 @@ fun MapStageScreen(
 
         // Main Viewport: Layer A (Continuously Mounted Live WebGL2 Earth/Scene/Indoor) + Layer B (Native 0ms Fallback Cards)
         Box(modifier = Modifier.fillMaxSize()) {
-            if (retainedWebHost != null && state.isMapWebAvailable && !retainedWebState.isWebGlUnsupported) {
+            if (retainedWebHost != null && wantsEarth && retainedWebState.health != MapWebViewHealth.ERROR) {
                 var containerRef by remember { mutableStateOf<MapWebViewHostFrameLayout?>(null) }
-                DisposableEffect(retainedWebHost) {
+                DisposableEffect(retainedWebHost, retainedWebState.sessionEpoch) {
                     onDispose {
                         containerRef?.let { retainedWebHost.detachFrom(it) }
                     }
                 }
-                // Zero competing Compose pointerInput/scroll modifiers around the WebGL map surface;
-                // 82dp clears the 64dp FloatingNavIsland + 10dp bottom inset with a crisp 8dp air gap.
-                // Avoid holding an unnecessary permanent offscreen hardware FBO once crossfade settles.
+                // Reserve the island and its fade inset. The WebView owns its entire touch area.
                 val webViewContainerModifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 82.dp + navBarBottom)
+                    .padding(bottom = mapBottomInset)
                     .zIndex(if (showLiveGlobeLayer) 2f else 0f)
                     .let { base ->
                         if (needsGlobeAlphaLayer) {
@@ -701,7 +702,7 @@ fun MapStageScreen(
             }
 
             // Expandable GPS HUD overlay in live 3D Earth mode: animates with spring physics
-            // right beneath the 48dp header without ever resizing the live WebGL2 surface.
+            // right beneath the header without ever resizing the live WebGL2 surface.
             LiveGlobeExpandedGpsOverlay(
                 visible = gpsOverlayExpanded,
                 telemetry = state.locationTelemetry,
@@ -738,7 +739,7 @@ fun MapStageScreen(
                                 start = 16.dp,
                                 end = 16.dp,
                                 top = 10.dp,
-                                bottom = 116.dp + navBarBottom,
+                                bottom = if (useNavigationRail) mapBottomInset + 20.dp else 116.dp + navBarBottom,
                             ),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -939,38 +940,21 @@ fun MapStageScreen(
                                     isStealthActive = state.settings.isLocationStealthActive(),
                                     hasLocationPermission = state.hasLocationPermission,
                                     customAvatarPath = state.settings.customAvatarPath,
-                                    gatewayBaseUrl = state.gatewayBaseUrl,
+                                    gatewayBaseUrl = state.gatewayBaseUrl.takeIf { state.isPaired },
+                                    pairingId = state.settings.pairingId,
+                                    allowExternalTiles = state.settings.externalMapTiles && !state.settings.isLocationStealthActive(),
                                     tileLoader = viewModel.tileLoader,
                                     showOpenEarthPill = state.isMapWebAvailable && !retainedWebState.isWebGlUnsupported,
                                     showRefreshLiveMapChip = state.isMapWebAvailable && retainedWebState.inlineError != null,
                                     requestedSubView = state.nativeCardSubViewRequest,
                                     onConsumeRequestedSubView = viewModel::consumeNativeCardSubViewRequest,
-                                    onOpenLiveEarth = {
-                                        viewModel.openLiveEarthWebMap()
-                                        val url = state.authenticatedMapUrl
-                                        if (retainedWebHost != null && !url.isNullOrBlank() && !retainedWebState.isMapReady) {
-                                            if (retainedWebState.isRendererLost) {
-                                                retainedWebHost.manualRecoverRenderer(
-                                                    rawUrl = url,
-                                                    validateUrlOnIo = viewModel::validateRoomUrlOnIo,
-                                                    primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                                                )
-                                            } else {
-                                                retainedWebHost.ensureLoaded(
-                                                    rawUrl = url,
-                                                    validateUrlOnIo = viewModel::validateRoomUrlOnIo,
-                                                    primeCookiesOnIo = viewModel::primeMapSessionCookies,
-                                                    forceReload = retainedWebState.inlineError != null,
-                                                )
-                                            }
-                                        }
-                                    },
+                                    onOpenLiveEarth = ::openEarth,
                                     onOpenIndoorStage = {
                                         viewModel.selectTopSegment(MapTopSegment.INDOOR, isLiveWebViewActive = false)
                                     },
                                     onRefreshLiveMap = ::forceRefreshLiveEarth,
                                     onRefreshPresence = viewModel::refreshPresenceAndMap,
-                                    onRequestLocationPermission = ::requestLocationPermission,
+                                    onRequestLocationPermission = { requestLocation(LocationAction.Check) },
                                 )
                             }
                         }
@@ -979,7 +963,7 @@ fun MapStageScreen(
                     MapTopSegment.SCENE -> {
                         NativeSceneStageContent(
                             state = state,
-                            bottomClearance = 96.dp + navBarBottom,
+                            bottomClearance = if (useNavigationRail) mapBottomInset else 96.dp + navBarBottom,
                             onRefreshScene = viewModel::refreshIndoorScene,
                             onOpenIndoor = {
                                 viewModel.selectTopSegment(MapTopSegment.INDOOR, isLiveWebViewActive = false)
@@ -992,7 +976,7 @@ fun MapStageScreen(
                     MapTopSegment.INDOOR -> {
                         IndoorStageContent(
                             state = state,
-                            bottomClearance = 96.dp + navBarBottom,
+                            bottomClearance = if (useNavigationRail) mapBottomInset else 96.dp + navBarBottom,
                             onRefreshScene = viewModel::refreshIndoorScene,
                             onInviteToRoom = viewModel::inviteCompanionToRoom,
                             onTriggerAction = viewModel::triggerSceneAction,
@@ -1040,18 +1024,10 @@ fun MapStageScreen(
                     isSharingActive = state.isLocationSharingActive,
                     savedPlaces = state.savedPlaces,
                     isBusy = state.isBusy,
-                    onToggleSharing = { enable ->
-                        viewModel.toggleLocationSharing(enable)
-                        if (enable && !state.hasLocationPermission) {
-                            requestLocationPermission()
-                        }
+                    onToggleSharing = { enabled ->
+                        requestLocation(LocationAction.Select(if (enabled) LocationShareMode.FOREGROUND_ONLY else LocationShareMode.OFF))
                     },
-                    onSelectLocationMode = { mode ->
-                        viewModel.setLocationShareMode(mode)
-                        if (mode != LocationShareMode.OFF && !state.hasLocationPermission) {
-                            requestLocationPermission()
-                        }
-                    },
+                    onSelectLocationMode = { requestLocation(LocationAction.Select(it)) },
                     onUpdateActivityNote = viewModel::updateActivityNote,
                     onPauseStealthOneHour = viewModel::pauseStealthOneHour,
                     onResumeFromStealth = viewModel::resumeFromStealth,
@@ -1068,7 +1044,7 @@ fun MapStageScreen(
                     onOpenTravelPlanSheet = { showTravelPlanSheet = true },
                     latestTrailPoint = state.todayTrail.firstOrNull(),
                     hasLocationPermission = state.hasLocationPermission,
-                    onRequestLocationPermission = ::requestLocationPermission,
+                    onRequestLocationPermission = { requestLocation(LocationAction.Check) },
                     telemetry = state.locationTelemetry,
                     isUploadingLocation = state.isUploadingLocation || state.locationTelemetry.isUploading,
                 )
@@ -1102,7 +1078,7 @@ fun MapStageScreen(
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = "仅在地图内温柔回复并悄悄同步记忆上下文",
+                            text = "在当前地图场景里轻聊，记忆保存以小屋回执为准",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
@@ -1166,11 +1142,8 @@ fun MapStageScreen(
             roleName = state.roleName,
             travelState = state.travelState,
             defaultOriginCity = defaultOrigin,
-            onSavePlan = { plan ->
-                viewModel.saveTripPlan(plan)
-                showTravelPlanSheet = false
-            },
-            onClearPlan = viewModel::clearTripPlan,
+            onEditPlan = viewModel::editTripPlan,
+            onResolveConflict = viewModel::resolveTripPlan,
             onSelectReactionMode = viewModel::setTravelReactionMode,
             onReplayPendingQueue = viewModel::replayPendingTravelQueue,
             onDismiss = { showTravelPlanSheet = false },
@@ -1185,7 +1158,7 @@ private fun NativeSceneStageContent(
     bottomClearance: androidx.compose.ui.unit.Dp,
     onRefreshScene: () -> Unit,
     onOpenIndoor: () -> Unit,
-    onTriggerAction: (String) -> Unit,
+    onTriggerAction: (com.companion.space.core.model.SceneAction) -> Unit,
     onSendChat: (String) -> Unit,
 ) {
     val colors = BotanicalTheme.colors
@@ -1283,9 +1256,7 @@ private fun NativeSceneStageContent(
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
-                    val actions = scene?.actions.orEmpty().ifEmpty {
-                        listOf("泡杯热茶", "窗边看雨", "靠过来休息", "聊会儿天")
-                    }
+                    val actions = scene?.actions.orEmpty()
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1295,7 +1266,7 @@ private fun NativeSceneStageContent(
                             AssistChip(
                                 onClick = { onTriggerAction(action) },
                                 shape = MaterialTheme.shapes.small,
-                                label = { Text(action, maxLines = 1, softWrap = false) },
+                                label = { Text(action.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                     }
@@ -1346,7 +1317,7 @@ private fun IndoorStageContent(
     bottomClearance: androidx.compose.ui.unit.Dp,
     onRefreshScene: () -> Unit,
     onInviteToRoom: (IndoorRoomLayout, String) -> Unit,
-    onTriggerAction: (String) -> Unit,
+    onTriggerAction: (com.companion.space.core.model.SceneAction) -> Unit,
     onSendChat: (String) -> Unit,
 ) {
     val colors = BotanicalTheme.colors
@@ -1463,9 +1434,7 @@ private fun IndoorStageContent(
                         onInviteToRoom = onInviteToRoom,
                     )
 
-                    val actions = scene?.actions.orEmpty().ifEmpty {
-                        listOf("泡杯热茶", "窗边看雨", "靠过来休息", "聊会儿天")
-                    }
+                    val actions = scene?.actions.orEmpty()
                     Spacer(modifier = Modifier.height(12.dp))
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -1476,7 +1445,7 @@ private fun IndoorStageContent(
                             AssistChip(
                                 onClick = { onTriggerAction(action) },
                                 shape = MaterialTheme.shapes.small,
-                                label = { Text(action, maxLines = 1, softWrap = false) },
+                                label = { Text(action.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                     }

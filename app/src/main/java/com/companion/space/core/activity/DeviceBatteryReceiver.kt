@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 data class DeviceBatterySnapshot(
     val batteryPercent: Double? = null,
     val isCharging: Boolean = false,
+    val chargingKnown: Boolean = batteryPercent != null,
     val updatedAtMs: Long = 0L,
 )
 
@@ -62,6 +63,8 @@ class DeviceBatteryReceiver : BroadcastReceiver() {
             return DeviceBatterySnapshot(
                 batteryPercent = pct,
                 isCharging = charging,
+                chargingKnown = charging || status == BatteryManager.BATTERY_STATUS_DISCHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_NOT_CHARGING,
                 updatedAtMs = System.currentTimeMillis(),
             )
         }

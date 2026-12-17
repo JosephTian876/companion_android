@@ -46,6 +46,17 @@ class CompanionDatabaseTest {
     }
 
     @Test
+    fun resultIsCommittedOnceForTheSameBoardRound() = runBlocking {
+        val rounds = db.gameStatsDao()
+        assertEquals("win", rounds.recordRound("sample-1", "board:gomoku", "五子棋", "win"))
+        assertEquals("win", rounds.recordRound("sample-1", "board:gomoku", "五子棋", "draw"))
+        assertEquals("draw", rounds.recordRound("sample-2", "board:gomoku", "五子棋", "draw"))
+        val totals = requireNotNull(rounds.getByType("board:gomoku"))
+        assertEquals(1, totals.userWins)
+        assertEquals(1, totals.draws)
+    }
+
+    @Test
     fun persistsSavedPlacesTrailDiaryAnniversariesGamesWatchBooksAndMoments() = runBlocking {
         // 1. Saved Places (with parent_name)
         val placeId = db.savedPlaceDao().upsert(

@@ -1,16 +1,14 @@
 package com.companion.space.feature.settings
 
-import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Matrix
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -24,6 +22,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,6 +46,17 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,20 +68,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.companion.space.core.media.AppearanceImage
 import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.theme.BotanicalTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.max
-import kotlin.math.min
+import kotlin.math.roundToInt
 
 enum class LocalMediaCropTarget(
     val title: String,
@@ -108,12 +119,12 @@ enum class LocalMediaCropTarget(
  * Interactive local photo picker & crop sheet for Companion Avatar (512×512 circular)
  * and Day / Night Custom Background Wallpapers (saved strictly locally under `filesDir/custom_media/`).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ImageCropSheet(
+internal fun ImageCropSheet(
     target: LocalMediaCropTarget,
     currentPath: String,
-    onSaved: (String) -> Unit,
-    onCleared: () -> Unit,
+    onCommit: suspend (String, CropFrame?) -> String?,
     onDismiss: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
@@ -121,43 +132,68 @@ fun ImageCropSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var loadedBitmap by remember(currentPath) {
-        mutableStateOf(
-            currentPath.takeIf { it.isNotBlank() }?.let { path ->
-                runCatching {
-                    val f = File(path)
-                    if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
-                }.getOrNull()
-            },
-        )
-    }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val expected = rememberSaveable(target) { currentPath }
+    var choice by rememberSaveable(target) { mutableStateOf<Uri?>(null) }
+    var loadedBitmap by remember(target) { mutableStateOf<Bitmap?>(null) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    var zoom by rememberSaveable(target) { mutableFloatStateOf(1f) }
+    val offsetSaver = Saver<Offset, FloatArray>(save = { floatArrayOf(it.x, it.y) }, restore = { Offset(it[0], it[1]) })
+    var offset by rememberSaveable(target, stateSaver = offsetSaver) { mutableStateOf(Offset.Zero) }
     var isSaving by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(target, choice) {
+        val uri = choice
+        if (uri == null && expected.isBlank()) return@LaunchedEffect
+        loading = true
+        loadedBitmap = null
+        val loaded = withContext(Dispatchers.IO) {
+            if (uri == null) AppearanceImage.read(File(expected), 2048)
+            else runCatching {
+                context.contentResolver.openInputStream(uri)?.let { AppearanceImage.read(it, 2048) }
+            }.getOrNull()
+        }
+        loadedBitmap = loaded
+        loading = false
+        error = if (loaded == null) "图片无法读取，请重新选择" else null
+    }
 
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                val bmp = withContext(Dispatchers.IO) { decodeSampledBitmap(context, uri, 1600) }
-                if (bmp != null) {
-                    loadedBitmap = bmp
-                    zoom = 1f
-                    offset = Offset.Zero
-                }
+    ) { uri ->
+        if (uri != null && !isSaving) {
+            choice = uri
+            zoom = 1f
+            offset = Offset.Zero
+            error = null
+        }
+    }
+
+    fun commit(frame: CropFrame?) {
+        if (isSaving || loading) return
+        isSaving = true
+        error = null
+        scope.launch {
+            try {
+                error = onCommit(expected, frame)
+                if (error == null) onDismiss()
+            } finally {
+                isSaving = false
             }
         }
     }
 
+    val close = { if (!isSaving) onDismiss() }
     CompanionBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = close,
         sheetState = sheetState,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -171,60 +207,57 @@ fun ImageCropSheet(
                     Text(text = target.title, style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
                     Text(text = target.subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = close, enabled = !isSaving) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = colors.textSecondary)
                 }
             }
 
             // Interactive preview frame (circular for avatar, 9:14 portrait for wallpaper)
             val previewShape = if (target.isCircular) CircleShape else MaterialTheme.shapes.large
+            val previewSize = if (target.isCircular) Modifier.size(220.dp) else Modifier.height(260.dp).aspectRatio(9f / 16f)
+            val source = loadedBitmap
             Box(
-                modifier = if (target.isCircular) {
-                    Modifier.size(220.dp)
-                } else {
-                    Modifier
-                        .height(260.dp)
-                        .aspectRatio(9f / 16f)
-                }
+                modifier = previewSize
+                    .onSizeChanged { viewport = it }
                     .clip(previewShape)
                     .background(colors.surfaceElevated)
                     .border(2.dp, colors.accentPrimary, previewShape)
-                    .pointerInput(Unit) {
+                    .pointerInput(source, viewport, isSaving) {
+                        if (source == null || isSaving) return@pointerInput
                         detectTransformGestures { _, pan, gestureZoom, _ ->
                             zoom = (zoom * gestureZoom).coerceIn(1f, 3.5f)
-                            offset = Offset(
-                                x = (offset.x + pan.x).coerceIn(-360f, 360f),
-                                y = (offset.y + pan.y).coerceIn(-360f, 360f),
-                            )
+                            offset = CropFrame(source, zoom, offset + pan, viewport).boundedOffset()
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = loadedBitmap
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "裁剪预览",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = zoom,
-                                scaleY = zoom,
-                                translationX = offset.x,
-                                translationY = offset.y,
+                if (source != null) {
+                    val bitmap = remember(source) { source.asImageBitmap() }
+                    Canvas(Modifier.fillMaxSize().semantics { contentDescription = "裁剪预览" }) {
+                        val frame = CropFrame(source, zoom, offset, viewport)
+                        val pan = frame.boundedOffset()
+                        val scale = max(size.width / source.width, size.height / source.height) * zoom
+                        val w = (source.width * scale).roundToInt()
+                        val h = (source.height * scale).roundToInt()
+                        drawImage(
+                            image = bitmap,
+                            dstOffset = IntOffset(
+                                ((size.width - w) / 2 + pan.x).roundToInt(),
+                                ((size.height - h) / 2 + pan.y).roundToInt(),
                             ),
-                    )
+                            dstSize = IntSize(w, h),
+                        )
+                    }
                 } else {
                     Text(
-                        text = "点击下方从相册选图",
+                        text = if (loading) "正在读取图片…" else "从相册选择图片",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
                 }
             }
 
-            if (loadedBitmap != null) {
+            if (source != null) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = "缩放比例：${String.format(java.util.Locale.US, "%.1f×", zoom)}（可双指拖动微调位置）",
@@ -233,139 +266,79 @@ fun ImageCropSheet(
                     )
                     Slider(
                         value = zoom,
-                        onValueChange = { zoom = it },
+                        onValueChange = {
+                        zoom = it
+                        offset = CropFrame(source, zoom, offset, viewport).boundedOffset()
+                    },
+                    enabled = !isSaving,
                         valueRange = 1f..3.5f,
                     )
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        pickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, colors.accentBorder),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp),
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    maxItemsInEachRow = if (maxWidth < 238.dp * LocalDensity.current.fontScale) 1 else 2,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("选择照片", maxLines = 1, softWrap = false)
-                }
-
-                if (currentPath.isNotBlank()) {
                     OutlinedButton(
                         onClick = {
-                            runCatching { File(currentPath).delete() }
-                            onCleared()
+                            runCatching {
+                                pickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }.onFailure { error = "相册暂不可用，请稍后重试" }
                         },
+                        enabled = !isSaving,
                         shape = MaterialTheme.shapes.small,
-                        border = BorderStroke(1.dp, colors.coralAlertBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.coralAlert),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("恢复默认", maxLines = 1, softWrap = false)
+                        Text("从相册选择")
+                    }
+                    if (expected.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { commit(null) },
+                            enabled = !isSaving && !loading,
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, colors.coralAlertBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.coralAlert),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("恢复默认")
+                        }
                     }
                 }
             }
-
+            error?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.coralAlert,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             Button(
-                onClick = {
-                    val bmp = loadedBitmap ?: return@Button
-                    if (isSaving) return@Button
-                    isSaving = true
-                    scope.launch {
-                        val savedPath = withContext(Dispatchers.IO) {
-                            renderAndSaveCropped(
-                                context = context,
-                                source = bmp,
-                                target = target,
-                                zoom = zoom,
-                                panX = offset.x,
-                                panY = offset.y,
-                            )
-                        }
-                        isSaving = false
-                        if (!savedPath.isNullOrBlank()) {
-                            onSaved(savedPath)
-                        }
-                    }
-                },
-                enabled = loadedBitmap != null && !isSaving,
+                onClick = { source?.let { commit(CropFrame(it, zoom, offset, viewport)) } },
+                enabled = source != null && viewport.width > 0 && viewport.height > 0 && !isSaving && !loading,
                 shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,
                 ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
                 Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (isSaving) "正在保存…" else "保存裁剪效果", maxLines = 1, softWrap = false)
+                Text(if (isSaving) "正在保存…" else "保存裁剪效果")
             }
-
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
-
-private fun decodeSampledBitmap(context: Context, uri: Uri, maxEdge: Int): Bitmap? = runCatching {
-    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-    val longest = max(opts.outWidth, opts.outHeight).coerceAtLeast(1)
-    var sample = 1
-    while (longest / sample > maxEdge * 2) sample *= 2
-    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
-}.getOrNull()
-
-private fun renderAndSaveCropped(
-    context: Context,
-    source: Bitmap,
-    target: LocalMediaCropTarget,
-    zoom: Float,
-    panX: Float,
-    panY: Float,
-): String? = runCatching {
-    val outW = target.outputWidth
-    val outH = target.outputHeight
-    val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(outBmp)
-
-    val baseScale = max(outW.toFloat() / source.width.toFloat(), outH.toFloat() / source.height.toFloat())
-    val finalScale = baseScale * zoom.coerceIn(1f, 3.5f)
-    val matrix = Matrix().apply {
-        postTranslate(-source.width / 2f, -source.height / 2f)
-        postScale(finalScale, finalScale)
-        val previewRef = min(outW, outH) / 220f
-        postTranslate(outW / 2f + panX * previewRef, outH / 2f + panY * previewRef)
-    }
-    canvas.drawBitmap(source, matrix, null)
-
-    val dir = File(context.filesDir, "custom_media").apply { mkdirs() }
-    val outFile = File(dir, target.fileName)
-    FileOutputStream(outFile).use { fos ->
-        if (target.isCircular) {
-            outBmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
-        } else {
-            outBmp.compress(Bitmap.CompressFormat.JPEG, 88, fos)
-        }
-    }
-    outBmp.recycle()
-    outFile.absolutePath
-}.getOrNull()

@@ -13,7 +13,7 @@ import com.companion.space.ui.theme.BotanicalTheme
 @Composable
 fun CompanionSwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {

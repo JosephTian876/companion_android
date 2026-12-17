@@ -9,7 +9,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +54,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +75,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -82,6 +91,7 @@ import com.companion.space.ui.theme.BotanicalTheme
  * - Part A: 9 curated adaptive launcher icons (`<activity-alias>` switcher in a crisp 3x3 grid)
  * - Part B: 1-click live companion avatar shortcut + custom gallery photo desktop icon (`ShortcutManagerCompat.requestPinShortcut`)
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppIconCustomizerSheet(
     onDismiss: () -> Unit,
@@ -91,8 +101,34 @@ fun AppIconCustomizerSheet(
     val colors = BotanicalTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var iconLabel by remember { mutableStateOf(AppIconManager.DEFAULT_APP_LABEL) }
+    var iconLabel by rememberSaveable { mutableStateOf(AppIconManager.DEFAULT_APP_LABEL) }
 
+    @Composable
+    fun IconFeedback() {
+        state.feedbackMessage?.let { msg ->
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = if (state.isFeedbackError) colors.coralAlertSoft else colors.accentSoft,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (state.isFeedbackError) colors.coralAlertBorder else colors.accentBorder,
+                ),
+                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textPrimary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
+        }
+    }
+
+    val close = {
+        viewModel.clearPreview()
+        onDismiss()
+    }
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -102,7 +138,7 @@ fun AppIconCustomizerSheet(
     }
 
     CompanionBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = close,
         sheetState = sheetState,
     ) {
         Column(
@@ -132,31 +168,12 @@ fun AppIconCustomizerSheet(
                         color = colors.textSecondary,
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = close) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = colors.textSecondary)
                 }
             }
 
-            state.feedbackMessage?.let { msg ->
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = if (state.isFeedbackError) colors.coralAlertSoft else colors.accentSoft,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (state.isFeedbackError) colors.coralAlertBorder else colors.accentBorder,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                }
-            }
-
-            // Part A: 9 Official Adaptive Launcher Icons (3x3 Grid)
+            // Presets
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "精选系统图标（${AppIconPreset.entries.size} 款）",
@@ -164,29 +181,39 @@ fun AppIconCustomizerSheet(
                     color = colors.textPrimary,
                 )
 
-                val rows = AppIconPreset.entries.chunked(3)
-                rows.forEach { rowPresets ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val cellWidth = 86.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+                    val columns = ((maxWidth + 10.dp) / (cellWidth + 10.dp)).toInt().coerceIn(1, 3)
+                    Column(
+                        modifier = Modifier.selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        rowPresets.forEach { preset ->
-                            val selected = preset == state.activePreset
-                            IconPresetTile(
-                                preset = preset,
-                                selected = selected,
-                                onClick = { viewModel.selectPreset(preset) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        repeat(3 - rowPresets.size) {
-                            Spacer(modifier = Modifier.weight(1f))
+                        AppIconPreset.entries.chunked(columns).forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                row.forEach { preset ->
+                                    IconPresetTile(
+                                        preset = preset,
+                                        selected = preset == state.activePreset,
+                                        enabled = !state.isSaving,
+                                        onClick = { viewModel.selectPreset(preset) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
                         }
                     }
                 }
-
+                if (state.feedbackForPreset) IconFeedback()
                 Text(
-                    text = "切换后桌面图标与通知栏卡片头像会立即更新；受 Android 系统机制限制，部分机型通知左上角的系统应用小徽标仍固定跟随安装包默认图标。",
+                    text = if (state.customNotification) {
+                        "通知正在使用自选头像。选择任意系统图标可让通知重新跟随预设。"
+                    } else {
+                        "通知头像跟随桌面预设。部分设备的小徽标由系统决定。"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textTertiary,
                 )
@@ -205,7 +232,7 @@ fun AppIconCustomizerSheet(
                 // Prominent 1-Click Companion Avatar Pin Card
                 Surface(
                     onClick = { viewModel.pinCompanionAvatarDirectly() },
-                    enabled = !state.isPinningCompanionAvatar,
+                    enabled = state.isPinSupported && state.hasSyncedCompanionAvatar && !state.isPinningCompanionAvatar,
                     shape = MaterialTheme.shapes.medium,
                     color = colors.accentSoft,
                     border = BorderStroke(1.dp, colors.accentBorder),
@@ -236,19 +263,17 @@ fun AppIconCustomizerSheet(
                                 text = AppIconManager.formatCompanionAvatarShortcutButtonLabel(state.companionDisplayName),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = if (state.hasSyncedCompanionAvatar) {
+                                text = if (!state.isPinSupported) {
+                                    "当前桌面不支持添加快捷方式，仍可设置通知头像。"
+                                } else if (state.hasSyncedCompanionAvatar) {
                                     "自动裁切并添加植物微光边框，直接添加到手机桌面"
                                 } else {
                                     "完成配对并同步头像后即可一键创建专属桌面图标"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Box(
@@ -267,7 +292,7 @@ fun AppIconCustomizerSheet(
                             } else {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
-                                    contentDescription = "一键设为桌面图标",
+                                    contentDescription = null,
                                     tint = colors.accentOnPrimary,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -276,74 +301,81 @@ fun AppIconCustomizerSheet(
                     }
                 }
 
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(MaterialTheme.shapes.medium)
                         .background(colors.surfaceElevated)
                         .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                         .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // Live Squircle Preview
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(MaterialTheme.shapes.medium)
-                            .border(1.5.dp, colors.accentBorder, MaterialTheme.shapes.medium),
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        val customBmp: Bitmap? = state.customPreviewBitmap
-                        when {
-                            state.isLoadingImage -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(colors.surface),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = colors.accentPrimary,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(22.dp),
+                        // Live Squircle Preview
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .border(1.5.dp, colors.accentBorder, MaterialTheme.shapes.medium),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val customBmp: Bitmap? = state.customPreviewBitmap
+                            when {
+                                state.isLoadingImage -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(colors.surface),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = colors.accentPrimary,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
+
+                                customBmp != null -> {
+                                    Image(
+                                        bitmap = customBmp.asImageBitmap(),
+                                        contentDescription = "自定义图标预览",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+
+                                else -> {
+                                    AppIconPresetArtwork(
+                                        preset = state.activePreset,
+                                        size = 72.dp,
+                                        cornerRadius = BotanicalRadius.Panel,
                                     )
                                 }
                             }
+                        }
 
-                            customBmp != null -> {
-                                Image(
-                                    bitmap = customBmp.asImageBitmap(),
-                                    contentDescription = "自定义图标预览",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-
-                            else -> {
-                                AppIconPresetArtwork(
-                                    preset = state.activePreset,
-                                    size = 72.dp,
-                                    cornerRadius = BotanicalRadius.Panel,
-                                )
-                            }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = AppIconManager.shortcutLabel(iconLabel),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                            )
                         }
                     }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = iconLabel.trim().ifBlank { AppIconManager.DEFAULT_APP_LABEL },
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
+                            maxItemsInEachRow = if (maxWidth < 220.dp * LocalDensity.current.fontScale) 1 else 2,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedButton(
                                 onClick = {
@@ -356,67 +388,77 @@ fun AppIconCustomizerSheet(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(40.dp),
+                                    .heightIn(min = 48.dp),
                             ) {
                                 Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("选相册", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                Text("选相册", style = MaterialTheme.typography.labelMedium)
                             }
                             OutlinedButton(
                                 onClick = viewModel::loadFromCompanionAvatar,
-                                enabled = !state.isLoadingImage,
+                                enabled = state.hasSyncedCompanionAvatar,
                                 shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(40.dp),
+                                    .heightIn(min = 48.dp),
                             ) {
                                 Icon(Icons.Rounded.Face, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("伙伴头像", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                Text("伙伴头像", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
                 }
 
-                OutlinedTextField(
-                    value = iconLabel,
-                    onValueChange = { iconLabel = it },
-                    label = { Text("自定义图标名称") },
-                    placeholder = { Text("例如：陪伴空间，或伙伴的名字") },
-                    singleLine = true,
+                if (!state.feedbackForPreset) IconFeedback()
+                OutlinedButton(
+                    onClick = { viewModel.usePreviewForNotifications() },
+                    enabled = state.customPreviewBitmap != null && !state.isLoadingImage && !state.isSaving,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Button(
-                    onClick = { viewModel.pinCustomIcon(iconLabel) },
-                    enabled = !state.isLoadingImage,
-                    shape = MaterialTheme.shapes.small,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accentPrimary,
-                        contentColor = colors.accentOnPrimary,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
+                    border = BorderStroke(1.dp, colors.accentBorder),
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("用作通知头像")
+                }
+                if (state.isPinSupported) {
+                    OutlinedTextField(
+                        value = iconLabel,
+                        onValueChange = { iconLabel = AppIconManager.limitLabel(it) },
+                        label = { Text("自定义图标名称") },
+                        placeholder = { Text("例如：陪伴空间，或伙伴的名字") },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Button(
+                        onClick = { viewModel.pinCustomIcon(iconLabel) },
+                        enabled = state.customPreviewBitmap != null && !state.isLoadingImage && !state.isPinningCompanionAvatar,
+                        shape = MaterialTheme.shapes.small,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accentPrimary,
+                            contentColor = colors.accentOnPrimary,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "添加到手机桌面",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+
                     Text(
-                        text = "添加到手机桌面",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        softWrap = false,
+                        text = "桌面快捷方式仅用于打开应用，添加后通知头像保持不变。",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textTertiary,
                     )
                 }
-
-                Text(
-                    text = "因安卓系统安全机制，自选照片与伙伴头像会以专属图标添加到桌面，点开与原应用完全一致。",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.textTertiary,
-                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -428,6 +470,7 @@ fun AppIconCustomizerSheet(
 private fun IconPresetTile(
     preset: AppIconPreset,
     selected: Boolean,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -441,7 +484,7 @@ private fun IconPresetTile(
                 color = if (selected) colors.accentPrimary else colors.hairlineRim,
                 shape = MaterialTheme.shapes.medium,
             )
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -463,7 +506,7 @@ private fun IconPresetTile(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
-                        contentDescription = "当前图标",
+                        contentDescription = null,
                         tint = colors.accentOnPrimary,
                         modifier = Modifier.size(12.dp),
                     )
@@ -477,17 +520,11 @@ private fun IconPresetTile(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 ),
                 color = if (selected) colors.accentPrimary else colors.textPrimary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = preset.subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textTertiary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -520,7 +557,7 @@ fun AppIconPresetArtwork(
         ) {
             Image(
                 painter = painterResource(id = drawableRes),
-                contentDescription = preset.title,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )

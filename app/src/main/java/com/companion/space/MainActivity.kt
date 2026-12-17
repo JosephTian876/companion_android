@@ -17,7 +17,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,7 +26,6 @@ import com.companion.space.core.activity.NowPlayingListenerService
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.PrivacySettings
-import com.companion.space.core.network.CompanionAvatarSyncer
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.HealthTelemetryRepository
@@ -39,6 +37,7 @@ import com.companion.space.feature.map.RetainedMapWebViewHost
 import com.companion.space.feature.settings.LocationTileComponentController
 import com.companion.space.ui.navigation.CompanionNavHost
 import com.companion.space.ui.navigation.IncomingAppAction
+import com.companion.space.ui.LocalDay
 import com.companion.space.ui.navigation.parseIntentToAppAction
 import com.companion.space.ui.theme.AvatarDynamicThemeEngine
 import com.companion.space.ui.theme.CompanionSpaceTheme
@@ -52,7 +51,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import java.io.File
 import javax.inject.Inject
 
 /**
@@ -80,19 +78,31 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        LocalDay.observe(this)
         retainedMapWebViewHost = RetainedMapWebViewHost(
             activityContext = this,
             hapticEngine = hapticEngine,
             okHttpClient = okHttpClient,
             sessionTokenProvider = { authRepository.getActiveSessionToken() },
+            sessionOwner = {
+                val auth = authRepository.authState.value
+                auth.pairingId.takeIf { auth.hasSession } to auth.baseUrl
+            },
         )
-        pendingAction = parseIntentToAppAction(intent)
+        lifecycleScope.launch {
+            authRepository.authState.collect { auth ->
+                retainedMapWebViewHost.bindPairing(auth.pairingId.takeIf { auth.hasSession })
+            }
+        }
+        pendingAction = parseIntentToAppAction(intent).takeIf { savedInstanceState == null }
+        if (pendingAction is IncomingAppAction.OpenPairingQr) intent.data = null
 
         setContent {
             val settings by privacySettingsRepository.settings.collectAsStateWithLifecycle(
                 initialValue = PrivacySettings(),
             )
             val presence by companionRepository.presence.collectAsStateWithLifecycle()
+            val auth by authRepository.authState.collectAsStateWithLifecycle()
             val gatewayStatus by companionRepository.gatewayStatus.collectAsStateWithLifecycle()
             val effectiveMapEnabled by companionRepository.effectiveMapEnabled.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
@@ -144,19 +154,7 @@ class MainActivity : ComponentActivity() {
 
             // OKLCH avatar dynamic seed extraction & live synchronization to desktop Glance widgets
             // Disk probe strictly off main thread (StrictMode-clean!)
-            val syncedAvatarFallback by produceState(
-                initialValue = "",
-                key1 = presence.avatarUrl,
-                key2 = settings.customAvatarPath,
-            ) {
-                value = withContext(Dispatchers.IO) {
-                    val synced = File(filesDir, CompanionAvatarSyncer.SYNCED_AVATAR_FILENAME)
-                    if (synced.exists() && synced.length() > 100L) synced.absolutePath else ""
-                }
-            }
-            val effectiveAvatarSource = settings.customAvatarPath.trim()
-                .ifBlank { presence.avatarUrl.trim() }
-                .ifBlank { syncedAvatarFallback }
+            val effectiveAvatarSource = settings.customAvatarPath.trim().ifBlank { presence.avatarUrl.trim() }
             val dynamicAvatarSeedColor = rememberAvatarSeedColor(
                 avatarSource = effectiveAvatarSource,
                 enabled = settings.dynamicAvatarThemeEnabled,
@@ -164,6 +162,8 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(
                 settings.dynamicAvatarThemeEnabled,
+                settings.pairingId,
+                effectiveAvatarSource,
                 dynamicAvatarSeedColor,
                 settings.accentPalette,
                 settings.themeMode,
@@ -175,7 +175,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val needsSync = withContext(Dispatchers.IO) {
                     val current = WidgetStateStore.readSnapshot(this@MainActivity)
-                    current.accentPaletteName != settings.accentPalette.name ||
+                    current.customAvatar != settings.customAvatarPath.isNotBlank() ||
+                        current.accentPaletteName != settings.accentPalette.name ||
                         current.themeModeName != settings.themeMode.name ||
                         current.dynamicSeedArgb != nextSeedArgb
                 }
@@ -186,7 +187,8 @@ class MainActivity : ComponentActivity() {
                             accentPalette = settings.accentPalette,
                             themeMode = settings.themeMode,
                             dynamicSeedArgb = nextSeedArgb,
-                            clearDynamicSeed = !settings.dynamicAvatarThemeEnabled,
+                            clearDynamicSeed = nextSeedArgb == null,
+                            customAvatarPath = settings.customAvatarPath,
                         )
                     }
                 }
@@ -210,12 +212,14 @@ class MainActivity : ComponentActivity() {
                 ) {
                     CompanionNavHost(
                         incomingAction = guardedIncomingAction,
+                        pairingId = auth.pairingId.takeIf { auth.hasSession }.orEmpty(),
                         onConsumeIncomingAction = { pendingAction = null },
                         onEnterPip = ::enterCompanionPipMode,
                         hapticEngine = hapticEngine,
                         companionRepository = companionRepository,
                         togetherRepository = togetherRepository,
                         companionDisplayName = resolvedDisplayName,
+                        customRoleAliasSet = settings.customRoleAlias.isNotBlank(),
                         effectiveMapEnabledOverride = effectiveMapEnabled,
                     )
                 }
@@ -225,6 +229,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        locationRepository.setAppVisible(true)
         if (::retainedMapWebViewHost.isInitialized) {
             retainedMapWebViewHost.resumeFromBackground()
         }
@@ -232,6 +237,7 @@ class MainActivity : ComponentActivity() {
         deviceContextSyncManager.onAppForegrounded()
         lifecycleScope.launch {
             val settings = privacySettingsRepository.currentSettings()
+            locationRepository.recoverSharing(settings.locationGrantId)
             if (shouldTriggerForegroundLocationSync(
                     mode = settings.effectiveLocationShareMode,
                     isStealthActive = settings.isLocationStealthActive(),
@@ -251,6 +257,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        locationRepository.setAppVisible(false)
         if (!isInPictureInPictureMode) {
             if (::retainedMapWebViewHost.isInitialized) {
                 retainedMapWebViewHost.pauseForBackground()
@@ -279,6 +286,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         parseIntentToAppAction(intent)?.let { action ->
             pendingAction = action
+            if (action is IncomingAppAction.OpenPairingQr) intent.data = null
         }
     }
 

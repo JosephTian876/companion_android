@@ -293,6 +293,7 @@ object DualCityTileMapMath {
         y: Int,
         gatewayBaseUrl: String?,
         isDarkTheme: Boolean,
+        allowExternal: Boolean = false,
     ): List<String> {
         val esriLightUrl = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x"
         val esriDarkUrl = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/$z/$y/$x"
@@ -300,18 +301,12 @@ object DualCityTileMapMath {
 
         val cleanGateway = gatewayBaseUrl?.trim()?.trimEnd('/').orEmpty()
         return buildList {
-            if (isDarkTheme) {
-                add(esriDarkUrl)
-                if (cleanGateway.isNotEmpty()) {
-                    add("$cleanGateway/map/api/tiles/esri_satellite/$z/$x/$y")
-                    add("$cleanGateway/map/api/tiles/osm/$z/$x/$y")
-                }
-                add(osmUrl)
-            } else {
-                if (cleanGateway.isNotEmpty()) {
-                    add("$cleanGateway/map/api/tiles/osm/$z/$x/$y")
-                }
-                add(esriLightUrl)
+            if (cleanGateway.isNotEmpty()) {
+                if (isDarkTheme) add("$cleanGateway/map/api/tiles/esri_satellite/$z/$x/$y")
+                add("$cleanGateway/map/api/tiles/osm/$z/$x/$y")
+            }
+            if (allowExternal) {
+                add(if (isDarkTheme) esriDarkUrl else esriLightUrl)
                 add(osmUrl)
             }
         }

@@ -18,6 +18,8 @@ import com.companion.space.core.model.HapticIntensity
 import com.companion.space.core.model.LifeSignalDetailLevel
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.withDefaultAppearance
+import com.companion.space.core.model.normalizedPackageName
 import com.companion.space.core.model.ProactiveTravelMode
 import com.companion.space.core.model.ReaderFontChoice
 import com.companion.space.core.model.ReaderLineSpacing
@@ -67,10 +69,12 @@ class PrivacySettingsStore(
     constructor(@ApplicationContext context: Context) : this(context.privacyPreferencesDataStore)
 
     val settings: Flow<PrivacySettings> = dataStore.data
-        .catch { cause ->
-            if (cause is IOException) emit(emptyPreferences()) else throw cause
-        }
         .map { prefs -> mapPreferences(prefs) }
+        .catch { cause ->
+            if (cause !is IOException) throw cause
+            // No consent to vibrate can be inferred from a failed read.
+            emit(mapPreferences(emptyPreferences()).copy(hapticIntensity = HapticIntensity.OFF))
+        }
 
     suspend fun currentSettings(): PrivacySettings = settings.first()
 
@@ -78,7 +82,23 @@ class PrivacySettingsStore(
         dataStore.edit { prefs ->
             val current = mapPreferences(prefs)
             val rawUpdated = transform(current)
-            val updated = synchronizeUnifiedTravelMode(current, rawUpdated)
+            val normalized = synchronizeUnifiedTravelMode(current, rawUpdated)
+            val grantChanged = current.effectiveLocationShareMode != normalized.effectiveLocationShareMode ||
+                current.locationPausedUntilEpochMs != normalized.locationPausedUntilEpochMs ||
+                current.pairingId != normalized.pairingId
+            val stepsChanged = current.allowsHardwareStepTracking != normalized.allowsHardwareStepTracking ||
+                current.pairingId != normalized.pairingId
+            val updated = normalized.copy(
+                locationGrantId = if (grantChanged) java.util.UUID.randomUUID().toString() else normalized.locationGrantId,
+                stepGrantId = if (stepsChanged) java.util.UUID.randomUUID().toString() else normalized.stepGrantId,
+            )
+            if (updated.pairingId != current.pairingId && current.activeTripPlanJson.isNotBlank() &&
+                updated.activeTripPlanJson.isBlank()
+            ) {
+                // Keep hand-entered plans in local storage without making them active for a new pairing.
+                val oldId = current.pairingId.ifBlank { "legacy" }
+                prefs[stringPreferencesKey("inactive_trip_plan_$oldId")] = current.activeTripPlanJson
+            }
             writeSettings(prefs, updated)
         }
     }
@@ -131,30 +151,7 @@ class PrivacySettingsStore(
      * gateway connection metadata and NEVER touching encrypted credentials in ResilientTokenVault.
      */
     suspend fun resetUiPreferencesPreservingConnection() {
-        dataStore.edit { prefs ->
-            val current = mapPreferences(prefs)
-            val reset = PrivacySettings(
-                // Preserve connection endpoints & identity
-                gatewayBaseUrl = current.gatewayBaseUrl,
-                gatewayFallbackUrls = current.gatewayFallbackUrls,
-                trustedCleartextHosts = current.trustedCleartextHosts,
-                deviceName = current.deviceName,
-                customRoleAlias = current.customRoleAlias,
-                // Preserve user's explicit privacy consent state (do not silently enable anything)
-                locationSharingEnabled = current.locationSharingEnabled,
-                locationShareMode = current.locationShareMode,
-                coordSystemMode = current.coordSystemMode,
-                travelReactionMode = current.travelReactionMode,
-                proactiveTravelMode = current.proactiveTravelMode,
-                activeTripPlanJson = current.activeTripPlanJson,
-                homeWifiAnchorHash = current.homeWifiAnchorHash,
-                homeWifiAnchorLabel = current.homeWifiAnchorLabel,
-                workWifiAnchorHash = current.workWifiAnchorHash,
-                workWifiAnchorLabel = current.workWifiAnchorLabel,
-                wifiAnchorSalt = current.wifiAnchorSalt,
-            )
-            writeSettings(prefs, reset)
-        }
+        update { it.withDefaultAppearance() }
     }
 
     private fun writeSettings(
@@ -163,9 +160,13 @@ class PrivacySettingsStore(
     ) {
         prefs[KEY_HEALTH_CONNECT_ENABLED] = updated.healthConnectEnabled
         prefs[KEY_HEALTH_STEPS_ENABLED] = updated.healthStepsEnabled
+        prefs[KEY_STEP_GRANT] = updated.stepGrantId
         prefs[KEY_HEALTH_SLEEP_ENABLED] = updated.healthSleepEnabled
         prefs[KEY_HEALTH_HEART_RATE_ENABLED] = updated.healthHeartRateEnabled
         prefs[KEY_HEALTH_BLOOD_PRESSURE_ENABLED] = updated.healthBloodPressureEnabled
+        prefs[KEY_HEALTH_AVERAGE_RATE] = updated.healthAverageRateEnabled
+        prefs[KEY_HEALTH_WORKOUT_DETAILS] = updated.healthWorkoutDetailsEnabled
+        prefs[KEY_HEALTH_BACKGROUND] = updated.healthBackgroundEnabled
         prefs[KEY_HEALTH_EXERCISE_ENABLED] = updated.healthExerciseEnabled
         prefs[KEY_NOW_PLAYING_ENABLED] = updated.nowPlayingEnabled
         prefs[KEY_GENTLE_ROUTINE_ENABLED] = updated.gentleRoutineEnabled
@@ -180,28 +181,23 @@ class PrivacySettingsStore(
             .sorted()
             .joinToString("\n")
         prefs[KEY_LIFE_SIGNAL_CUSTOM_PACKAGES] = updated.lifeSignalCustomPackages
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .joinToString("\n")
+            .mapNotNull(::normalizedPackageName).distinct().joinToString("\n")
         prefs[KEY_LIFE_SIGNAL_DETAIL_LEVEL] = updated.lifeSignalDetailLevel.name
         prefs[KEY_LIFE_SIGNAL_TRANSIENT_TTL_HOURS] = updated.lifeSignalTransientTtlHours.coerceIn(2, 6)
         prefs[KEY_LIFE_SIGNAL_PERSIST_TRANSIENT] = updated.lifeSignalPersistTransient
         prefs[KEY_SYSTEM_CONTEXT_SIGNALS_ENABLED] = updated.systemContextSignalsEnabled
         prefs[KEY_PROACTIVE_TRAVEL_MODE] = updated.proactiveTravelMode.name
         prefs[KEY_HOME_WIFI_ANCHOR_HASH] = updated.homeWifiAnchorHash
-        prefs[KEY_HOME_WIFI_ANCHOR_LABEL] = updated.homeWifiAnchorLabel
+        prefs[KEY_HOME_WIFI_ANCHOR_LABEL] = if (updated.homeWifiAnchorHash.isBlank()) updated.homeWifiAnchorLabel else "家"
         prefs[KEY_WORK_WIFI_ANCHOR_HASH] = updated.workWifiAnchorHash
-        prefs[KEY_WORK_WIFI_ANCHOR_LABEL] = updated.workWifiAnchorLabel
+        prefs[KEY_WORK_WIFI_ANCHOR_LABEL] = if (updated.workWifiAnchorHash.isBlank()) updated.workWifiAnchorLabel else "公司"
         prefs[KEY_WIFI_ANCHOR_SALT] = updated.wifiAnchorSalt
 
-        prefs[KEY_LOCATION_SHARING_ENABLED] = updated.locationSharingEnabled
-        val resolvedMode = when {
-            !updated.locationSharingEnabled -> LocationShareMode.OFF
-            updated.locationShareMode == LocationShareMode.OFF -> LocationShareMode.CONTINUOUS_BACKGROUND
-            else -> updated.locationShareMode
-        }
-        prefs[KEY_LOCATION_SHARE_MODE] = resolvedMode.name
+        prefs[KEY_LOCATION_GRANT_ID] = updated.locationGrantId
+        prefs[KEY_EXTERNAL_ADDRESS] = updated.externalAddressLookup
+        prefs[KEY_EXTERNAL_TILES] = updated.externalMapTiles
+        prefs[KEY_LOCATION_SHARING_ENABLED] = updated.effectiveLocationShareMode != LocationShareMode.OFF
+        prefs[KEY_LOCATION_SHARE_MODE] = updated.effectiveLocationShareMode.name
         prefs[KEY_LOCATION_PAUSED_UNTIL] = updated.locationPausedUntilEpochMs
         prefs[KEY_LOCATION_ACTIVITY_NOTE] = updated.locationActivityNote
         prefs[KEY_FOREGROUND_ACTIVITY_ENABLED] = updated.foregroundActivityEnabled
@@ -235,6 +231,7 @@ class PrivacySettingsStore(
         prefs[KEY_READER_AUTO_SCROLL] = updated.readerAutoScroll
         prefs[KEY_READER_VOLUME_KEY_PAGE_TURN] = updated.readerVolumeKeyPageTurn
 
+        prefs[KEY_PAIRING_ID] = updated.pairingId
         prefs[KEY_GATEWAY_BASE_URL] = updated.gatewayBaseUrl
         prefs[KEY_GATEWAY_FALLBACK_URLS] = updated.gatewayFallbackUrls
             .map { it.trim() }
@@ -251,18 +248,10 @@ class PrivacySettingsStore(
     }
 
     private fun mapPreferences(prefs: Preferences): PrivacySettings {
-        val locEnabled = prefs[KEY_LOCATION_SHARING_ENABLED] ?: false
-        val storedMode = parseEnum(
-            prefs[KEY_LOCATION_SHARE_MODE],
-            if (locEnabled) LocationShareMode.CONTINUOUS_BACKGROUND else LocationShareMode.OFF,
-        )
-        val effectiveMode = if (!locEnabled) {
-            LocationShareMode.OFF
-        } else if (storedMode == LocationShareMode.OFF) {
-            LocationShareMode.CONTINUOUS_BACKGROUND
-        } else {
-            storedMode
-        }
+        val effectiveMode = if (prefs[KEY_LOCATION_SHARING_ENABLED] == true) {
+            parseEnum(prefs[KEY_LOCATION_SHARE_MODE], LocationShareMode.OFF)
+        } else LocationShareMode.OFF
+        val locEnabled = effectiveMode != LocationShareMode.OFF
 
         val fallbackUrls = prefs[KEY_GATEWAY_FALLBACK_URLS]
             .orEmpty()
@@ -285,12 +274,8 @@ class PrivacySettingsStore(
             .filter { it.isNotBlank() }
             .toSet()
 
-        val customSignalPackages = prefs[KEY_LIFE_SIGNAL_CUSTOM_PACKAGES]
-            .orEmpty()
-            .split('\n', ',')
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
+        val customSignalPackages = prefs[KEY_LIFE_SIGNAL_CUSTOM_PACKAGES].orEmpty()
+            .lineSequence().mapNotNull(::normalizedPackageName).distinct().toList()
 
         // Backward-compatible resolution for the unified travel companion mode:
         // 1. Prefer canonical `unified_travel_mode` when present.
@@ -321,9 +306,13 @@ class PrivacySettingsStore(
             // Mandatory opt-in switches — ALL strictly default to false!
             healthConnectEnabled = prefs[KEY_HEALTH_CONNECT_ENABLED] ?: false,
             healthStepsEnabled = prefs[KEY_HEALTH_STEPS_ENABLED] ?: false,
+            stepGrantId = prefs[KEY_STEP_GRANT].orEmpty(),
             healthSleepEnabled = prefs[KEY_HEALTH_SLEEP_ENABLED] ?: false,
             healthHeartRateEnabled = prefs[KEY_HEALTH_HEART_RATE_ENABLED] ?: false,
             healthBloodPressureEnabled = prefs[KEY_HEALTH_BLOOD_PRESSURE_ENABLED] ?: false,
+            healthAverageRateEnabled = prefs[KEY_HEALTH_AVERAGE_RATE] ?: false,
+            healthWorkoutDetailsEnabled = prefs[KEY_HEALTH_WORKOUT_DETAILS] ?: false,
+            healthBackgroundEnabled = prefs[KEY_HEALTH_BACKGROUND] ?: false,
             healthExerciseEnabled = prefs[KEY_HEALTH_EXERCISE_ENABLED] ?: false,
             nowPlayingEnabled = prefs[KEY_NOW_PLAYING_ENABLED] ?: false,
             gentleRoutineEnabled = prefs[KEY_GENTLE_ROUTINE_ENABLED] ?: false,
@@ -350,6 +339,9 @@ class PrivacySettingsStore(
 
             // Explicit consent location & foreground activity — default false!
             locationSharingEnabled = locEnabled,
+            locationGrantId = prefs[KEY_LOCATION_GRANT_ID].orEmpty(),
+            externalAddressLookup = prefs[KEY_EXTERNAL_ADDRESS] ?: false,
+            externalMapTiles = prefs[KEY_EXTERNAL_TILES] ?: false,
             locationShareMode = effectiveMode,
             locationPausedUntilEpochMs = prefs[KEY_LOCATION_PAUSED_UNTIL] ?: 0L,
             locationActivityNote = prefs[KEY_LOCATION_ACTIVITY_NOTE] ?: "",
@@ -386,6 +378,7 @@ class PrivacySettingsStore(
             readerVolumeKeyPageTurn = prefs[KEY_READER_VOLUME_KEY_PAGE_TURN] ?: false,
 
             // Connection metadata (secrets stay strictly in ResilientTokenVault)
+            pairingId = prefs[KEY_PAIRING_ID].orEmpty(),
             gatewayBaseUrl = prefs[KEY_GATEWAY_BASE_URL] ?: "",
             gatewayFallbackUrls = fallbackUrls,
             trustedCleartextHosts = trustedCleartextHosts,
@@ -401,10 +394,14 @@ class PrivacySettingsStore(
 
     companion object {
         private val KEY_HEALTH_CONNECT_ENABLED = booleanPreferencesKey("health_connect_enabled")
+        private val KEY_STEP_GRANT = stringPreferencesKey("step_grant")
         private val KEY_HEALTH_STEPS_ENABLED = booleanPreferencesKey("health_steps_enabled")
         private val KEY_HEALTH_SLEEP_ENABLED = booleanPreferencesKey("health_sleep_enabled")
         private val KEY_HEALTH_HEART_RATE_ENABLED = booleanPreferencesKey("health_heart_rate_enabled")
         private val KEY_HEALTH_BLOOD_PRESSURE_ENABLED = booleanPreferencesKey("health_blood_pressure_enabled")
+        private val KEY_HEALTH_AVERAGE_RATE = booleanPreferencesKey("health_average_rate_enabled")
+        private val KEY_HEALTH_WORKOUT_DETAILS = booleanPreferencesKey("health_workout_details_enabled")
+        private val KEY_HEALTH_BACKGROUND = booleanPreferencesKey("health_background_enabled")
         private val KEY_HEALTH_EXERCISE_ENABLED = booleanPreferencesKey("health_exercise_enabled")
         private val KEY_NOW_PLAYING_ENABLED = booleanPreferencesKey("now_playing_enabled")
         private val KEY_GENTLE_ROUTINE_ENABLED = booleanPreferencesKey("gentle_routine_enabled")
@@ -425,6 +422,9 @@ class PrivacySettingsStore(
         private val KEY_WORK_WIFI_ANCHOR_LABEL = stringPreferencesKey("work_wifi_anchor_label")
         private val KEY_WIFI_ANCHOR_SALT = stringPreferencesKey("wifi_anchor_salt")
 
+        private val KEY_EXTERNAL_ADDRESS = booleanPreferencesKey("external_address_lookup")
+        private val KEY_EXTERNAL_TILES = booleanPreferencesKey("external_map_tiles")
+        private val KEY_LOCATION_GRANT_ID = stringPreferencesKey("location_grant_id")
         private val KEY_LOCATION_SHARING_ENABLED = booleanPreferencesKey("location_sharing_enabled")
         private val KEY_LOCATION_SHARE_MODE = stringPreferencesKey("location_share_mode")
         private val KEY_LOCATION_PAUSED_UNTIL = longPreferencesKey("location_paused_until_epoch_ms")
@@ -463,6 +463,7 @@ class PrivacySettingsStore(
         private val KEY_READER_AUTO_SCROLL = booleanPreferencesKey("reader_auto_scroll")
         private val KEY_READER_VOLUME_KEY_PAGE_TURN = booleanPreferencesKey("reader_volume_key_page_turn")
 
+        private val KEY_PAIRING_ID = stringPreferencesKey("pairing_id")
         private val KEY_GATEWAY_BASE_URL = stringPreferencesKey("gateway_base_url")
         private val KEY_GATEWAY_FALLBACK_URLS = stringPreferencesKey("gateway_fallback_urls")
         private val KEY_TRUSTED_CLEARTEXT_HOSTS = stringPreferencesKey("trusted_cleartext_hosts")

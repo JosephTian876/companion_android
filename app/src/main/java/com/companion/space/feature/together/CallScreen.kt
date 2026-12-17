@@ -27,9 +27,8 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import com.companion.space.ui.theme.rememberDecorativeFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -123,6 +122,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.space.core.model.CallTalkMode
@@ -181,8 +201,6 @@ fun CallScreen(
             viewModel.onMicPermissionGranted(roomUrl)
         } else {
             micDeniedOnce = true
-            // Graceful listen-only / text-whisper degradation: NEVER deadlock when mic is denied!
-            viewModel.startListenOnlyCallIfNeeded(roomUrl)
         }
     }
 
@@ -203,7 +221,6 @@ fun CallScreen(
                 ) == PackageManager.PERMISSION_GRANTED,
         )
     }
-    var bluetoothPromptAttempted by remember { mutableStateOf(false) }
     val bluetoothConnectLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -225,28 +242,32 @@ fun CallScreen(
         }.getOrDefault(false)
     }
 
-    LaunchedEffect(roomUrl) {
-        val hasAudio = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        hasMicPermission = hasAudio
-        if (hasAudio) {
-            viewModel.startCallIfNeeded(roomUrl)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                !hasBluetoothConnectPermission &&
-                !bluetoothPromptAttempted &&
-                hasConnectedBluetoothAudioDevice()
-            ) {
-                bluetoothPromptAttempted = true
-                bluetoothConnectLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    hasMicPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    viewModel.onVisibilityChanged(true, hasMicPermission)
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) !=
+                        PackageManager.PERMISSION_GRANTED && state.isCameraEnabled
+                    ) viewModel.setCameraEnabled(false)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    val pip = (context as? android.app.Activity)?.isInPictureInPictureMode == true
+                    if (!pip) viewModel.onVisibilityChanged(false, hasMicPermission)
+                }
+                else -> Unit
             }
-        } else {
-            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.cancelPtt()
         }
     }
 
-    // Predictive back closes sheets first, otherwise hangs up and exits with smooth gesture feedback
     val backVisualState = rememberPredictiveBackState()
     val backTransform = rememberPredictiveBackTransform(backVisualState)
     CompanionPredictiveBackHandler(state = backVisualState) {
@@ -264,9 +285,48 @@ fun CallScreen(
         }
     }
 
-    val transition = rememberInfiniteTransition(label = "call_halo")
+    if (!state.entered && !state.isConnecting) {
+        Column(
+            modifier = Modifier.fillMaxSize()
+                .background(Brush.verticalGradient(listOf(colors.backgroundAccent, colors.background)))
+                .statusBarsPadding().displayCutoutPadding().navigationBarsPadding()
+                .verticalScroll(rememberScrollState()).padding(28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        ) {
+            Text("与${state.roleName}通话", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+            Text(
+                when {
+                    micDeniedOnce -> "未开启麦克风。你仍可选择仅收听和发文字。"
+                    else -> state.statusNote ?: "选择如何加入。你可以随时静音、发文字，或在通话中打开摄像头。"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+            )
+            Button(
+                onClick = {
+                    if (hasMicPermission) viewModel.startCallIfNeeded(roomUrl)
+                    else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("开始语音通话") }
+            OutlinedButton(
+                onClick = {
+                    micDeniedOnce = false
+                    viewModel.startListenOnlyCallIfNeeded(roomUrl)
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("仅收听和发文字") }
+            TextButton(
+                onClick = { viewModel.hangUp(onNavigateBack) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("返回") }
+        }
+        return
+    }
+
+    val compact = LocalConfiguration.current.screenHeightDp / LocalDensity.current.fontScale < 680
     // Keep as State<Float> and read ONLY inside Canvas draw phase -> zero 60/120fps recomposition!
-    val breathState = transition.animateFloat(
+    val breathState = rememberDecorativeFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -303,6 +363,7 @@ fun CallScreen(
                 .displayCutoutPadding()
                 .navigationBarsPadding()
                 .imePadding()
+                .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
@@ -528,7 +589,7 @@ fun CallScreen(
                             )
                         }
                     }
-                    Surface(
+                    if (state.audioState.isRoomOwner) Surface(
                         onClick = { showLanguageSheet = true },
                         shape = CircleShape,
                         color = colors.accentSoft,
@@ -591,8 +652,10 @@ fun CallScreen(
                 }
 
                 // Live captions card (tap to open full transcript drawer)
+                val lastLine = state.audioState.transcriptHistory.lastOrNull()
                 val captionText = when {
                     !state.statusNote.isNullOrBlank() -> state.statusNote!!
+                    lastLine != null && !lastLine.fromCompanion -> "${lastLine.speakerLabel.ifBlank { "房间成员" }}：${lastLine.text}"
                     state.audioState.lastCompanionReply.isNotBlank() -> "${state.roleName}：${state.audioState.lastCompanionReply}"
                     state.audioState.lastTranscript.isNotBlank() -> "你：${state.audioState.lastTranscript}"
                     state.audioState.statusText.isNotBlank() -> state.audioState.statusText
@@ -670,7 +733,9 @@ fun CallScreen(
                     onSelect = viewModel::setTalkMode,
                 )
 
-                if (state.audioState.talkMode == CallTalkMode.PUSH_TO_TALK) {
+                if (state.audioState.talkMode == CallTalkMode.PUSH_TO_TALK && hasMicPermission &&
+                    state.audioState.isConnected && !state.audioState.isMuted
+                ) {
                     val pressed = state.audioState.isPttPressed
                     Surface(
                         shape = MaterialTheme.shapes.medium,
@@ -678,37 +743,68 @@ fun CallScreen(
                         border = BorderStroke(1.5.dp, colors.accentPrimary),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
-                            .pointerInput(Unit) {
+                            .heightIn(min = 56.dp)
+                            .semantics {
+                                role = Role.Button
+                                onClick(if (pressed) "发送语音" else "开始录音") {
+                                    viewModel.setPttPressed(!pressed)
+                                    true
+                                }
+                                if (pressed) {
+                                    customActions = listOf(CustomAccessibilityAction("取消语音") {
+                                        viewModel.cancelPtt()
+                                        true
+                                    })
+                                }
+                            }
+                            .onPreviewKeyEvent { event ->
+                                when (event.key) {
+                                    Key.Spacebar, Key.Enter -> {
+                                        viewModel.setPttPressed(event.type == KeyEventType.KeyDown)
+                                        true
+                                    }
+                                    Key.Escape -> {
+                                        viewModel.cancelPtt()
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                            .focusable()
+                            .pointerInput(viewModel) {
                                 awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed = false)
                                     viewModel.setPttPressed(true)
+                                    var released = false
                                     try {
-                                        waitForUpOrCancellation()
+                                        released = waitForUpOrCancellation() != null
                                     } finally {
-                                        viewModel.setPttPressed(false)
+                                        if (released) viewModel.setPttPressed(false) else viewModel.cancelPtt()
                                     }
                                 }
                             },
                     ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 16.dp),
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
-                                text = if (pressed) "正在说话 · 松开发送" else "按住说话（松开即发给${state.roleName}）",
+                                text = when {
+                                    state.audioState.isPttFull -> "已到上限 · 松开发送或滑出取消"
+                                    pressed -> "松开发送 · 滑出取消"
+                                    else -> "按住说话"
+                                },
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (pressed) colors.accentOnPrimary else colors.accentPrimary,
-                                maxLines = 1,
-                                softWrap = false,
                             )
                             if (pressed) {
                                 Spacer(modifier = Modifier.height(4.dp))
+                                val levels = viewModel.audioLevels.collectAsStateWithLifecycle()
                                 LinearProgressIndicator(
-                                    progress = { state.audioState.inputLevel.coerceIn(0.08f, 1f) },
+                                    progress = { levels.value.inputLevel.coerceIn(0.08f, 1f) },
                                     modifier = Modifier
                                         .fillMaxWidth(0.6f)
                                         .height(4.dp)
@@ -719,37 +815,38 @@ fun CallScreen(
                             }
                         }
                     }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = whisperInput,
-                            onValueChange = { whisperInput = it },
-                            placeholder = { Text("轻声文字提示（给${state.roleName}）…") },
-                            singleLine = true,
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(
-                            onClick = {
-                                val text = whisperInput.trim()
-                                if (text.isNotBlank()) {
-                                    viewModel.sendWhisper(text)
-                                    whisperInput = ""
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = whisperInput,
+                        onValueChange = { whisperInput = it },
+                        placeholder = { Text("轻声文字提示（给${state.roleName}）…") },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = {
+                            val text = whisperInput.trim()
+                            if (text.isNotBlank()) {
+                                viewModel.sendWhisper(text) {
+                                    if (whisperInput.trim() == text) whisperInput = ""
                                 }
-                            },
-                            enabled = whisperInput.isNotBlank(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Send,
-                                contentDescription = "发送轻声提示",
-                                tint = colors.accentPrimary,
-                            )
-                        }
+                            }
+                        },
+                        enabled = whisperInput.isNotBlank() && state.audioState.isConnected,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Send,
+                            contentDescription = "发送轻声提示",
+                            tint = colors.accentPrimary,
+                        )
                     }
+
                 }
 
                 Row(
@@ -828,8 +925,8 @@ fun CallScreen(
                 onZoomRatioChanged = viewModel::updateZoomRatio,
                 onToggleTorch = viewModel::toggleRearTorch,
                 onToggleScreenFlash = viewModel::toggleFrontScreenFlash,
-                onLatestFrameCaptured = viewModel::updateLatestCameraFrame,
-                onPeriodicFrameJpeg = viewModel::sendVideoFrame,
+                onFrame = viewModel::onCameraFrame,
+                onFailure = viewModel::onCameraFailed,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
@@ -843,7 +940,7 @@ fun CallScreen(
         CallTranscriptHistorySheet(
             roleName = state.roleName,
             entries = state.audioState.transcriptHistory,
-            onSendWhisper = { text -> viewModel.sendWhisper(text) },
+            onSendWhisper = viewModel::sendWhisper,
             onDismiss = { showTranscriptDrawer = false },
         )
     }
@@ -992,7 +1089,7 @@ private fun CallTtsLanguageSheet(
 private fun CallTranscriptHistorySheet(
     roleName: String,
     entries: List<CallTranscriptEntry>,
-    onSendWhisper: (String) -> Unit,
+    onSendWhisper: (String, () -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
@@ -1081,7 +1178,7 @@ private fun CallTranscriptHistorySheet(
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                 ) {
                                     Text(
-                                        text = if (entry.fromCompanion) "$roleName：${entry.text}" else entry.text,
+                                        text = if (entry.fromCompanion) "$roleName：${entry.text}" else "${entry.speakerLabel.ifBlank { "房间成员" }}：${entry.text}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textPrimary,
                                     )
@@ -1115,8 +1212,7 @@ private fun CallTranscriptHistorySheet(
                     onClick = {
                         val clean = input.trim()
                         if (clean.isNotBlank()) {
-                            onSendWhisper(clean)
-                            input = ""
+                            onSendWhisper(clean) { if (input.trim() == clean) input = "" }
                         }
                     },
                     enabled = input.isNotBlank(),
@@ -1256,8 +1352,8 @@ private fun CallCameraSelfPreviewCard(
     onZoomRatioChanged: (Float) -> Unit,
     onToggleTorch: () -> Unit,
     onToggleScreenFlash: () -> Unit,
-    onLatestFrameCaptured: (ByteArray) -> Unit,
-    onPeriodicFrameJpeg: (ByteArray) -> Unit,
+    onFrame: (ByteArray, Boolean) -> Unit,
+    onFailure: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = BotanicalTheme.colors
@@ -1296,6 +1392,8 @@ private fun CallCameraSelfPreviewCard(
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         val mainExecutor = ContextCompat.getMainExecutor(context)
         var cameraProviderRef: ProcessCameraProvider? = null
+        var ownedPreview: Preview? = null
+        var ownedAnalysis: ImageAnalysis? = null
         var isDisposed = false
         var lastPeriodicSentMs = 0L
         var lastCachedAtMs = 0L
@@ -1303,10 +1401,7 @@ private fun CallCameraSelfPreviewCard(
         val runnable = Runnable {
             runCatching {
                 val provider = cameraProviderFuture.get()
-                if (isDisposed) {
-                    provider.unbindAll()
-                    return@runCatching
-                }
+                if (isDisposed) return@runCatching
                 cameraProviderRef = provider
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
@@ -1314,22 +1409,23 @@ private fun CallCameraSelfPreviewCard(
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
-                analysis.setAnalyzer(executor) { imageProxy ->
-                    val now = System.currentTimeMillis()
-                    val shouldSendPeriodic = (now - lastPeriodicSentMs) >= CALL_FRAME_INTERVAL_MS
-                    val shouldRefreshCache = (now - lastCachedAtMs) >= FRAME_CACHE_INTERVAL_MS
-                    if (shouldSendPeriodic || shouldRefreshCache) {
-                        val jpeg = encodeRotatedJpegMax720(imageProxy)
-                        if (jpeg != null) {
+                ownedPreview = preview
+                ownedAnalysis = analysis
+                analysis.setAnalyzer(executor) { image ->
+                    try {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        val periodic = now - lastPeriodicSentMs >= CALL_FRAME_INTERVAL_MS
+                        if (periodic || now - lastCachedAtMs >= FRAME_CACHE_INTERVAL_MS) {
+                            val jpeg = encodeRotatedJpegMax720(image) ?: return@setAnalyzer
                             lastCachedAtMs = now
-                            onLatestFrameCaptured(jpeg)
-                            if (shouldSendPeriodic) {
-                                lastPeriodicSentMs = now
-                                onPeriodicFrameJpeg(jpeg)
+                            if (periodic) lastPeriodicSentMs = now
+                            mainExecutor.execute {
+                                if (!isDisposed && boundCamera != null) onFrame(jpeg, periodic)
                             }
                         }
+                    } finally {
+                        image.close()
                     }
-                    imageProxy.close()
                 }
 
                 val selector = if (useFrontCamera) {
@@ -1337,7 +1433,6 @@ private fun CallCameraSelfPreviewCard(
                 } else {
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
-                provider.unbindAll()
                 val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
                 boundCamera = camera
                 hasFlashUnit = camera.cameraInfo.hasFlashUnit()
@@ -1351,6 +1446,8 @@ private fun CallCameraSelfPreviewCard(
                     exposureRangeMax = 0
                     exposureValue = 0f
                 }
+            }.onFailure {
+                if (!isDisposed) onFailure()
             }
         }
         cameraProviderFuture.addListener(runnable, mainExecutor)
@@ -1359,7 +1456,10 @@ private fun CallCameraSelfPreviewCard(
             isDisposed = true
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
             boundCamera = null
-            runCatching { cameraProviderRef?.unbindAll() }
+            ownedAnalysis?.clearAnalyzer()
+            runCatching {
+                cameraProviderRef?.unbind(*listOfNotNull(ownedPreview, ownedAnalysis).toTypedArray())
+            }
             cameraProviderRef = null
         }
     }

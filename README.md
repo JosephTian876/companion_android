@@ -105,4 +105,4 @@ Windows PowerShell 示例：
 - [发版说明 (RELEASE_NOTES.md)](RELEASE_NOTES.md)
 - [隐私承诺与权限说明 (PRIVACY.md)](PRIVACY.md)
 - [第三方开源组件声明 (THIRD_PARTY_NOTICES.md)](THIRD_PARTY_NOTICES.md)
-- **开源协议**：本项目源代码采用 [MIT License](LICENSE) 开源发布，全部打包运行时依赖均为 Apache-2.0 许可，欢迎 Star、Issue 与 Pull Request。
+- 本项目源代码采用 [MIT License](LICENSE)，第三方库及随附数据的许可见[第三方声明](THIRD_PARTY_NOTICES.md)。欢迎 Star、Issue 与 Pull Request。

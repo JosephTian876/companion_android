@@ -154,7 +154,7 @@ fun resolveDualCityHeaderState(
             kotlin.math.abs(companionCoords.longitude),
             if (companionCoords.longitude >= 0.0) "E" else "W",
         )
-        cleanCompCity.isNotBlank() -> "已在线同步"
+        cleanCompCity.isNotBlank() -> "小屋最近一次近况"
         hasCompletedInitialSync -> "伙伴暂未上报位置"
         else -> "正在同步状态…"
     }
@@ -195,6 +195,16 @@ fun resolveDualCityHeaderState(
         )
     }
 
+    if (cleanUserCity.isBlank() && distanceKm == null) {
+        return DualCityHeaderState(
+            title = "伙伴位置",
+            subtitle = cleanCompCity.ifBlank { companionPlaceName.ifBlank { roleName } },
+            badgeText = "距离未知",
+            companionStatusText = companionStatus,
+            showRefreshAction = true,
+            modeKind = CompanionLocationModeKind.DUAL_CITY,
+        )
+    }
     val normUser = normalizeCityForComparison(cleanUserCity)
     val normComp = normalizeCityForComparison(cleanCompCity)
     val sameCityByName = normUser.isNotEmpty() && normComp.isNotEmpty() &&
@@ -202,7 +212,7 @@ fun resolveDualCityHeaderState(
     val sameCityByDistance = distanceKm != null && distanceKm >= 0.0 && distanceKm < 50.0
     val isSameCity = sameCityByName || sameCityByDistance
 
-    val formattedDistance = distanceKm?.let { km ->
+    val formattedDistance = distanceKm?.takeIf { it.isFinite() && it >= 0.0 }?.let { km ->
         if (km >= 100.0 || kotlin.math.abs(km - kotlin.math.round(km)) < 0.05) {
             "${NumberFormat.getIntegerInstance(Locale.US).format(kotlin.math.round(km).toLong())} km"
         } else {
@@ -224,7 +234,7 @@ fun resolveDualCityHeaderState(
 
     val leftCity = cleanUserCity.ifBlank { "你的城市" }
     val rightCity = cleanCompCity.ifBlank { "${roleName}所在城市" }
-    val distanceBadge = formattedDistance ?: "跨城相连"
+    val distanceBadge = formattedDistance ?: "距离未知"
 
     return DualCityHeaderState(
         title = "双城相伴",
@@ -262,14 +272,14 @@ fun resolveUserLocationDisplayState(
             !ThreeTierReverseGeocoder.isUnresolvedPlaceholder(it.resolvedPreview)
     }
 
-    if (!locationSharingEnabled && validSnap == null && latestTrailPoint == null) {
+    if (!locationSharingEnabled) {
         return UserLocationDisplayState(
             text = "未开启位置共享",
             needsPermissionAction = false,
         )
     }
 
-    if (locationSharingEnabled && !hasLocationPermission && validSnap == null && latestTrailPoint == null) {
+    if (!hasLocationPermission) {
         return UserLocationDisplayState(
             text = "需要定位权限（点此授权）",
             needsPermissionAction = true,
@@ -277,8 +287,8 @@ fun resolveUserLocationDisplayState(
     }
 
     if (validSnap != null) {
-        val lat = validSnap.exactLatitude ?: validSnap.latitude
-        val lon = validSnap.exactLongitude ?: validSnap.longitude
+        val lat = validSnap.latitude
+        val lon = validSnap.longitude
         val sanitized = ThreeTierReverseGeocoder.sanitizeDisplayLabel(
             rawLabel = validSnap.resolvedPreview,
             latitude = lat,
@@ -302,7 +312,7 @@ fun resolveUserLocationDisplayState(
         )
         val isCoordFallback = sanitized.startsWith("已共享当前位置")
         return UserLocationDisplayState(
-            text = sanitized,
+            text = "上次记录 · $sanitized",
             subtitle = if (isCoordFallback) ThreeTierReverseGeocoder.UNRESOLVED_FALLBACK_SUBTITLE else "",
             needsPermissionAction = false,
         )
@@ -334,6 +344,8 @@ fun DualCityFallbackCanvas(
     hasLocationPermission: Boolean = true,
     customAvatarPath: String = "",
     gatewayBaseUrl: String? = null,
+    pairingId: String = "",
+    allowExternalTiles: Boolean = false,
     tileLoader: DualCityTileLoader? = null,
     showOpenEarthPill: Boolean = false,
     showRefreshLiveMapChip: Boolean = false,
@@ -364,23 +376,19 @@ fun DualCityFallbackCanvas(
     }
 
     val latestTrailPoint = todayTrail.firstOrNull()
-    val userPoint = remember(locationSnapshot, latestTrailPoint) {
-        val snap = locationSnapshot
-        val snapLat = snap?.exactLatitude ?: snap?.latitude
-        val snapLon = snap?.exactLongitude ?: snap?.longitude
-        when {
-            snapLat != null && snapLon != null && (snapLat != 0.0 || snapLon != 0.0) ->
-                LatLngPoint(snapLat, snapLon)
-            latestTrailPoint != null && (latestTrailPoint.latitude != 0.0 || latestTrailPoint.longitude != 0.0) ->
-                LatLngPoint(latestTrailPoint.latitude, latestTrailPoint.longitude)
-            else -> null
+    val userPoint = remember(locationSnapshot, locationSharingEnabled, isStealthActive, hasLocationPermission) {
+        val snap = locationSnapshot?.takeIf {
+            locationSharingEnabled && !isStealthActive && hasLocationPermission && it.available
         }
+        if (snap != null && (snap.latitude != 0.0 || snap.longitude != 0.0)) {
+            LatLngPoint(snap.latitude, snap.longitude)
+        } else null
     }
     val companionPoint = remember(presence.companionCoords, sceneState?.companionCoords) {
         (presence.companionCoords ?: sceneState?.companionCoords)?.let { LatLngPoint(it.latitude, it.longitude) }
     }
 
-    val userCity = presence.userCity.ifBlank {
+    val userCity = if (userPoint == null) "" else presence.userCity.ifBlank {
         locationSnapshot?.resolvedAmap?.city?.ifBlank { null } ?: ""
     }
     val companionCity = presence.localCity.trim().ifBlank { sceneState?.city?.trim().orEmpty() }
@@ -390,7 +398,8 @@ fun DualCityFallbackCanvas(
     val resolvedPlaceName = sceneState?.placeName?.ifBlank { presence.placeName } ?: presence.placeName
     val resolvedWeatherLabel = presence.weather.label.ifBlank { sceneState?.weatherLabel.orEmpty() }
     val resolvedWeatherTemp = presence.weather.temperatureC ?: sceneState?.weatherTempC
-    val resolvedDistanceKm = presence.distanceKm ?: sceneState?.distanceKm
+    val resolvedDistanceKm = (presence.distanceKm ?: sceneState?.distanceKm)
+        ?.takeIf { userPoint != null && it.isFinite() && it >= 0.0 }
 
     val headerState = remember(
         isPaired,
@@ -657,6 +666,8 @@ fun DualCityFallbackCanvas(
                         userPoint = userPoint,
                         companionPoint = companionPoint,
                         gatewayBaseUrl = gatewayBaseUrl,
+                        pairingId = pairingId,
+                        allowExternalTiles = allowExternalTiles,
                         tileLoader = tileLoader,
                         showOpenEarthPill = showOpenEarthPill,
                         onOpenLiveEarth = onOpenLiveEarth,
@@ -832,11 +843,11 @@ fun DualCityFallbackCanvas(
                 Text(
                     text = when {
                         locationSharingEnabled && !hasLocationPermission ->
-                            "请先授予定位权限，授权后将自动开始记录今日足迹（仅保存在本机空间）。"
+                            "还没有今日足迹。开启位置共享需先授权定位。"
                         locationSharingEnabled ->
-                            "已开启位置共享，正在获取今日首条足迹（轨迹仅保存在本机空间）。"
+                            "正在等待第一次定位。今日足迹保存在本机，小屋可从连续共享的位置了解移动路线。"
                         else ->
-                            "今日暂无足迹记录。开启位置共享后，轨迹仅保存在本机空间。"
+                            "今日暂无足迹。开启位置共享后，小屋会收到新位置。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,

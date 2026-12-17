@@ -149,20 +149,11 @@ object LifeCardRuleRegistry {
         val pkgLower = packageName.trim().lowercase(Locale.ROOT)
         if (pkgLower.isBlank()) return false
 
-        // 1. User custom allowlist ALWAYS wins (full user autonomy!)
-        if (settings.lifeSignalCustomPackages.any { it.trim().equals(pkgLower, ignoreCase = true) }) {
-            return true
-        }
-
-        // 2. Check multi-category packages (高德地图/打车, 美团外卖/单车)
-        val multi = MULTI_CATEGORY_PACKAGES[pkgLower]
-        if (multi != null && multi.any { it.wireKey in settings.lifeSignalEnabledCategories }) {
-            return true
-        }
-
-        // 3. Check primary known package / heuristic category
-        val category = classifyPackageCategory(pkgLower) ?: return false
-        return category.wireKey in settings.lifeSignalEnabledCategories
+        val chosen = settings.lifeSignalCustomPackages.any { it.trim().equals(pkgLower, ignoreCase = true) }
+        val possible = MULTI_CATEGORY_PACKAGES[pkgLower]
+        if (possible != null) return possible.any { it.wireKey in settings.lifeSignalEnabledCategories }
+        val category = classifyPackageCategory(pkgLower) ?: return chosen
+        return category.wireKey in settings.lifeSignalEnabledCategories && (!category.isSensitiveOptIn || chosen)
     }
 
     fun classifyPackageCategory(packageName: String): LifeSignalCategory? {
@@ -209,7 +200,6 @@ object LifeCardRuleRegistry {
         }
         val appLabel = resolveAppLabel(pkgLower, input.appLabel)
         val text = extracted.combinedText
-        if (text.isBlank() && !extracted.hasCustomRemoteViewsFallback) return null
 
         // Resolve effective category prioritizing Android Notification standard metadata first
         // (EXTRA_TEMPLATE / MessagingStyle / Notification.category / NotificationChannel) before heuristics
@@ -221,12 +211,14 @@ object LifeCardRuleRegistry {
             settings = settings,
         )
 
-        // When not custom-allowed, verify the disambiguated category is actually enabled
-        if (!isCustomAllowed && effectiveCategory != null &&
-            effectiveCategory.wireKey !in settings.lifeSignalEnabledCategories
-        ) {
-            return null
-        }
+        if (effectiveCategory != null &&
+            (effectiveCategory.wireKey !in settings.lifeSignalEnabledCategories ||
+                (effectiveCategory.isSensitiveOptIn && !isCustomAllowed))
+        ) return null
+
+        if (text.isBlank() && !extracted.hasCustomRemoteViewsFallback &&
+            effectiveCategory != null && !effectiveCategory.isSensitiveOptIn
+        ) return null
 
         return when (effectiveCategory) {
             LifeSignalCategory.NAVIGATION -> extractNavigation(extracted, appLabel)
@@ -282,11 +274,14 @@ object LifeCardRuleRegistry {
             if (dest.isNotBlank()) append(" 前往$dest")
             if (detailSuffix.isNotBlank()) append(" ($detailSuffix)")
         }
-        val etaEpochSec = signal.etaMinutes?.takeIf { it > 0 }?.let {
+        val etaEpochSec = signal.etaMinutes?.takeIf {
+            it > 0 && signal.stage in setOf("departed", "in_transit") && signal.delayMinutes == null
+        }?.let {
             (signal.capturedAtMs / 1000.0) + (it * 60.0)
         }
+        val day = java.time.Instant.ofEpochMilli(signal.capturedAtMs).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
         return TripPlan(
-            planId = "auto_${mode}_${number.lowercase(Locale.ROOT)}",
+            planId = "auto_$day-${mode}_${number.lowercase(Locale.ROOT)}",
             title = title,
             mode = mode,
             flightNo = number,
@@ -352,6 +347,7 @@ object LifeCardRuleRegistry {
     ): LifeSignalCategory? {
         // 1. OS standard notification metadata first for multi-purpose & custom/unknown apps
         val osCategory = classifyFromAndroidNotificationMetadata(input)
+        if (osCategory?.isSensitiveOptIn == true) return osCategory
 
         if (pkgLower == "com.autonavi.minimap") {
             if (osCategory == LifeSignalCategory.RIDE_HAILING || osCategory == LifeSignalCategory.NAVIGATION) {
@@ -414,8 +410,11 @@ object LifeCardRuleRegistry {
         appLabel: String,
     ): ExtractedLifeSignal? {
         val text = ext.combinedText
-        val trainNo = TRAIN_NO_REGEX.find(text)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT)
-        val flightNo = FLIGHT_NO_REGEX.find(text)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT)
+        // A gate or seat may have the same shape as a service number (for example C12).
+        val serviceText = text.replace(GATE_BEFORE_REGEX, " ").replace(GATE_AFTER_REGEX, " ")
+            .replace(CARRIAGE_SEAT_REGEX, " ").replace(CARRIAGE_BERTH_REGEX, " ")
+        val trainNo = TRAIN_NO_REGEX.find(serviceText)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT)
+        val flightNo = FLIGHT_NO_REGEX.find(serviceText)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT)
         val isFlight = flightNo != null ||
             ext.input.packageName.contains("umetrip", ignoreCase = true) ||
             ext.input.packageName.contains("veryzhun", ignoreCase = true) ||
@@ -439,10 +438,10 @@ object LifeCardRuleRegistry {
 
         val stage = when {
             text.contains("取消") || text.contains("cancelled", ignoreCase = true) -> "cancelled"
-            text.contains("延误") || text.contains("晚点") || delayMin != null -> "delayed"
             text.contains("已落地") || text.contains("已到达") || text.contains("到达终点") -> "landed"
             text.contains("正在检票") || text.contains("开始检票") || text.contains("开始登机") || text.contains("正在登机") || text.contains("登机口") && text.contains("催促") -> "boarding"
             text.contains("已发车") || text.contains("已起飞") || text.contains("飞行中") || text.contains("运行中") -> "departed"
+            text.contains("延误") || text.contains("晚点") || delayMin != null -> "delayed"
             text.contains("值机") || text.contains("候车") || text.contains("检票口") || text.contains("登机口") -> "checkin"
             else -> "scheduled"
         }
@@ -868,21 +867,8 @@ object LifeCardRuleRegistry {
     ): ExtractedLifeSignal {
         val kind = category?.wireKey ?: "custom_app"
         val stage = if (ext.input.isOngoing) "ongoing" else "notified"
-        val eta = extractEtaMinutes(ext.combinedText) ?: ext.chronometerRemainingMinutes
-        val summary = listOf(ext.primaryTitle, ext.primaryText)
-            .filter { it.isNotBlank() }
-            .distinct()
-            .joinToString(" · ")
-            .take(80)
-            .ifBlank { "$appLabel 通知" }
-
         return baseSignal(ext, appLabel, category, kind = kind, stage = stage)
-            .copy(
-                etaMinutes = eta,
-                storeOrBrand = appLabel,
-                summary = summary,
-                isTransientCodeCard = true,
-            )
+            .copy(rawTitle = "", rawText = "", summary = null, isTransientCodeCard = true)
     }
 
     // endregion

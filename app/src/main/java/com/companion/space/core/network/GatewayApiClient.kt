@@ -27,6 +27,8 @@ import com.companion.space.core.model.LifeSignalPushResponse
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.LocationUploadRequest
 import com.companion.space.core.model.MapSceneState
+import com.companion.space.core.model.SceneAction
+import com.companion.space.core.model.SceneReply
 import com.companion.space.core.model.VirtualWorldNode
 import com.companion.space.core.model.VirtualWorldRoute
 import com.companion.space.core.model.MomentUploadRequest
@@ -46,6 +48,7 @@ import com.companion.space.core.model.TelemetryUploadRequest
 import com.companion.space.core.model.TravelEventResponse
 import com.companion.space.core.model.TravelEventUploadRequest
 import com.companion.space.core.model.TripPlan
+import com.companion.space.core.model.TripPlanRecord
 import com.companion.space.core.preferences.ServerCapabilityCache
 import com.companion.space.core.security.CrossOriginAuthHeaderStripInterceptor
 import com.companion.space.core.security.PrivateNetworkPolicy
@@ -156,11 +159,14 @@ class GatewayApiClient(
         val hasBootstrap: Boolean,
     )
 
+    private val mapGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val loadingScenes = ConcurrentHashMap<Triple<Long, String, Boolean>, kotlinx.coroutines.CompletableDeferred<GatewayResult<MapSceneState>>>()
     private val mobileBundleCache = ConcurrentHashMap<String, CachedMobileBundle>()
     private val legacyBootstrapCache = ConcurrentHashMap<String, Pair<Long, MapSceneState>>()
     private val mobileBundleUnsupportedHosts = ConcurrentHashMap.newKeySet<String>()
 
     fun clearMapBundleCache(baseUrl: String? = null) {
+        mapGeneration.incrementAndGet()
         if (baseUrl.isNullOrBlank()) {
             mobileBundleCache.clear()
             legacyBootstrapCache.clear()
@@ -179,6 +185,7 @@ class GatewayApiClient(
      * forcing the next `/map/api/mobile-bundle` request to fetch `?include_bootstrap=1`.
      */
     fun invalidateMapTopologyCache(baseUrl: String? = null) {
+        mapGeneration.incrementAndGet()
         if (baseUrl.isNullOrBlank()) {
             mobileBundleCache.keys.toList().forEach { key ->
                 mobileBundleCache.computeIfPresent(key) { _, cur ->
@@ -202,6 +209,7 @@ class GatewayApiClient(
     suspend fun fetchHealth(
         baseUrl: String,
         fastProbe: Boolean = false,
+        updateCache: Boolean = true,
     ): GatewayResult<GatewayHealthData> {
         val raw = executeJson(
             baseUrl = baseUrl,
@@ -212,7 +220,7 @@ class GatewayApiClient(
             clientOverride = if (fastProbe) fastProbeClient else safeHttpClient,
         )
         val decoded = raw.decodeEnvelopeData(GatewayHealthData.serializer())
-        if (decoded is GatewayResult.Success) {
+        if (updateCache && decoded is GatewayResult.Success) {
             capabilityCache?.updateFromHealth(baseUrl, decoded.data)
         }
         return decoded
@@ -234,7 +242,7 @@ class GatewayApiClient(
                 bodyJson = body,
             )
             if (v2Attempt is RawResponse.Http && v2Attempt.code !in setOf(404, 405)) {
-                return v2Attempt.decodeEnvelopeData(AuthSessionData.serializer())
+                return v2Attempt.decodeSession()
             }
             if (v2Attempt is RawResponse.Failure) {
                 return v2Attempt.toError()
@@ -247,7 +255,7 @@ class GatewayApiClient(
             authToken = pairingToken,
             bodyJson = body,
         )
-        return primary.decodeEnvelopeData(AuthSessionData.serializer())
+        return primary.decodeSession()
     }
 
     suspend fun redeemQr(
@@ -264,23 +272,16 @@ class GatewayApiClient(
         if (raw is RawResponse.Http && raw.code in setOf(404, 405)) {
             capabilityCache?.markQrPairingUnsupported(baseUrl)
         }
-        val decoded = raw.decodeEnvelopeData(AuthSessionData.serializer())
+        val decoded = raw.decodeSession()
         if (decoded is GatewayResult.Success) {
             capabilityCache?.markQrPairingSupported(baseUrl)
         }
         return decoded
     }
 
-    /**
-     * Calls v2 `POST /auth/refresh`.
-     * When connected to a v1 gateway returning 404/405 and [fallbackPairingToken] is available,
-     * automatically falls back to `POST /pair`.
-     */
     suspend fun refreshSession(
         baseUrl: String,
         request: RefreshTokenRequest,
-        fallbackPairingToken: String? = null,
-        fallbackUserId: String = "",
     ): GatewayResult<AuthSessionData> {
         val raw = executeJson(
             baseUrl = baseUrl,
@@ -289,19 +290,15 @@ class GatewayApiClient(
             authToken = null,
             bodyJson = json.encodeToString(request),
         )
-        if (raw is RawResponse.Http && raw.code in setOf(401, 404, 405) && !fallbackPairingToken.isNullOrBlank()) {
-            return pair(
-                baseUrl = baseUrl,
-                pairingToken = fallbackPairingToken,
-                request = PairRequest(
-                    deviceName = request.deviceName.ifBlank { "Android" },
-                    deviceId = request.deviceId,
-                    userId = fallbackUserId,
-                ),
-                preferAuthAlias = false,
-            )
+        return raw.decodeSession()
+    }
+
+    private fun RawResponse.decodeSession(): GatewayResult<AuthSessionData> {
+        val decoded = decodeEnvelopeData(AuthSessionData.serializer())
+        if (decoded is GatewayResult.Success && decoded.data.sessionToken.isBlank()) {
+            return GatewayResult.Error("小屋未返回有效会话，请重新确认连接", errorCode = "missing_session")
         }
-        return raw.decodeEnvelopeData(AuthSessionData.serializer())
+        return decoded
     }
 
     suspend fun listPairedDevices(
@@ -319,7 +316,7 @@ class GatewayApiClient(
             is RawResponse.Failure -> raw.toError()
             is RawResponse.Http -> {
                 if (raw.code in setOf(404, 405)) {
-                    return GatewayResult.Success(emptyList())
+                    return GatewayResult.Error("当前小屋不支持查看配对设备", httpCode = raw.code, errorCode = "unsupported")
                 }
                 val root = raw.parseJsonObjectOrError()
                     ?: return raw.toHttpError("设备列表响应格式异常")
@@ -332,9 +329,12 @@ class GatewayApiClient(
                     is JsonObject -> dataElem["devices"] as? JsonArray
                     else -> root["devices"] as? JsonArray
                 }
-                val devices = listElem?.mapNotNull { elem ->
-                    runCatching { json.decodeFromJsonElement(PairedDeviceInfo.serializer(), elem) }.getOrNull()
-                }.orEmpty()
+                if (listElem == null) return raw.toHttpError("小屋未返回设备列表")
+                val devices = listElem.map { elem ->
+                    runCatching { json.decodeFromJsonElement(PairedDeviceInfo.serializer(), elem) }
+                        .getOrNull()?.takeIf { it.deviceId.isNotBlank() }
+                        ?: return raw.toHttpError("设备列表不完整，请重新查询")
+                }
                 GatewayResult.Success(devices)
             }
         }
@@ -353,7 +353,7 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = payload,
         )
-        return raw.decodeOkBoolean()
+        return raw.decodeConfirmation { it.booleanField("revoked") == true }
     }
 
     suspend fun closeSession(
@@ -369,7 +369,18 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = payload,
         )
-        return raw.decodeOkBoolean()
+        return raw.decodeConfirmation {
+            it.booleanField("closed") == true && (!revokeRefresh || it.booleanField("refresh_revoked") == true)
+        }
+    }
+
+    private fun RawResponse.decodeConfirmation(confirmed: (JsonObject) -> Boolean): GatewayResult<Boolean> {
+        if (this is RawResponse.Failure) return toError()
+        this as RawResponse.Http
+        val root = parseJsonObjectOrError() ?: return toHttpError("小屋未确认，请核对设备状态")
+        if (!isEnvelopeOk(root)) return toEnvelopeError(root)
+        return if (confirmed(root["data"] as? JsonObject ?: root)) GatewayResult.Success(true)
+        else GatewayResult.Error("小屋未确认，请核对设备状态", errorCode = "unconfirmed", uncertain = true)
     }
 
     // endregion
@@ -387,11 +398,7 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = null,
         )
-        val decoded = raw.decodeEnvelopeData(GatewayStatusData.serializer())
-        if (decoded is GatewayResult.Success) {
-            capabilityCache?.updateFromStatus(baseUrl, decoded.data)
-        }
-        return decoded
+        return raw.decodeEnvelopeData(GatewayStatusData.serializer())
     }
 
     suspend fun fetchPersona(
@@ -435,7 +442,10 @@ class GatewayApiClient(
         alias: String,
     ): GatewayResult<String> {
         val cleanAlias = alias.trim()
-        val payload = buildJsonObject { put("bot_name", cleanAlias) }.toString()
+        val payload = buildJsonObject {
+            put("bot_name", cleanAlias)
+            if (cleanAlias.isEmpty()) put("reset_alias", true)
+        }.toString()
         val raw = executeJson(
             baseUrl = baseUrl,
             path = "/persona",
@@ -557,7 +567,20 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = json.encodeToString(normalizedRequest),
         )
-        return raw.decodeEnvelopeData(LocationSnapshot.serializer())
+        val result = raw.decodeEnvelopeData(LocationSnapshot.serializer())
+        if (result !is GatewayResult.Success) return result
+        val receipt = result.data
+        if (receipt.accepted == false || !receipt.available) {
+            return GatewayResult.Error("小屋未采纳本次定位", httpCode = 409, errorCode = "location_not_accepted")
+        }
+        if (request.requestId.isNotEmpty() && (
+                receipt.requestId != request.requestId || receipt.accepted != true ||
+                    kotlin.math.abs(receipt.capturedAt - request.capturedAt) >= 0.0005 || receipt.receivedAt <= 0
+            )
+        ) {
+            return GatewayResult.Error("本次定位尚未确认", errorCode = "location_uncertain", uncertain = true)
+        }
+        return result
     }
 
     suspend fun sendLocationHeartbeat(
@@ -579,9 +602,8 @@ class GatewayApiClient(
                 val dataObj = root?.get("data") as? JsonObject
                 val reacquireFlag = root?.booleanField("reacquire_location") == true ||
                     dataObj?.booleanField("reacquire_location") == true ||
-                    raw.code == 409 ||
                     codeField == "mobile_location_reacquire_required"
-                if (reacquireFlag && (raw.code == 409 || root == null || !raw.isEnvelopeOk(root))) {
+                if (reacquireFlag && raw.code !in setOf(401, 403)) {
                     return GatewayResult.Error(
                         message = root?.stringField("message").orEmpty().ifBlank { "位置心跳已过期，需要重新定位" },
                         httpCode = raw.code,
@@ -650,7 +672,13 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = json.encodeToString(request),
         )
-        return raw.decodeOkBoolean()
+        return raw.decodeConfirmation { data ->
+            val received = data["measurements"] as? JsonObject
+            data.booleanField("accepted") ?: (request.measurements.isNotEmpty() && request.measurements.all { sample ->
+                val item = received?.get(sample.type) as? JsonObject
+                item?.doubleField("value") == sample.value && item.doubleField("captured_at") == sample.capturedAt
+            })
+        }
     }
 
     /**
@@ -724,7 +752,7 @@ class GatewayApiClient(
         return when (raw) {
             is RawResponse.Failure -> raw.toError()
             is RawResponse.Http -> {
-                if (raw.code in setOf(404, 405, 501, 503)) {
+                if (raw.code in setOf(404, 405, 501)) {
                     capabilityCache?.markMemorySummaryUnsupported(baseUrl)
                     return GatewayResult.Success(null)
                 }
@@ -747,6 +775,30 @@ class GatewayApiClient(
         baseUrl: String,
         sessionToken: String,
         request: LifeSignalBatchRequest,
+    ): GatewayResult<LifeSignalPushResponse> =
+        postLifeSignals(baseUrl, sessionToken, json.encodeToString(request))
+
+    suspend fun clearDrivingQuiet(
+        baseUrl: String,
+        sessionToken: String,
+        capturedAt: Double,
+    ): GatewayResult<LifeSignalPushResponse> {
+        val body = buildJsonObject {
+            put("captured_at", capturedAt)
+            put("system_context", buildJsonObject {
+                put("captured_at", capturedAt)
+                put("ttl_seconds", 7_200)
+                put("car_bluetooth_connected", false)
+                put("driving_quiet_shield", false)
+            })
+        }
+        return postLifeSignals(baseUrl, sessionToken, body.toString())
+    }
+
+    private suspend fun postLifeSignals(
+        baseUrl: String,
+        sessionToken: String,
+        body: String,
     ): GatewayResult<LifeSignalPushResponse> {
         if (capabilityCache != null && !capabilityCache.get(baseUrl).lifeSignalsSupported) {
             return GatewayResult.Success(
@@ -762,7 +814,7 @@ class GatewayApiClient(
             path = "/device/life-signals",
             method = "POST",
             authToken = sessionToken,
-            bodyJson = json.encodeToString(request),
+            bodyJson = body,
         )
         return when (raw) {
             is RawResponse.Failure -> raw.toError()
@@ -778,18 +830,7 @@ class GatewayApiClient(
                     )
                 }
                 val root = raw.parseJsonObjectOrError()
-                    ?: return if (raw.code in 200..299) {
-                        capabilityCache?.markLifeSignalsSupported(baseUrl)
-                        GatewayResult.Success(
-                            LifeSignalPushResponse(
-                                accepted = true,
-                                count = request.cards.size,
-                                serverUnsupported = false,
-                            ),
-                        )
-                    } else {
-                        raw.toHttpError("生活感知信号同步失败 (HTTP ${raw.code})")
-                    }
+                    ?: return raw.toHttpError("小屋未确认生活动态")
                 if (!raw.isEnvelopeOk(root)) {
                     return raw.toEnvelopeError(root)
                 }
@@ -797,8 +838,9 @@ class GatewayApiClient(
                 val dataObj = root["data"] as? JsonObject
                 GatewayResult.Success(
                     LifeSignalPushResponse(
-                        accepted = dataObj?.booleanField("accepted") ?: true,
-                        count = dataObj?.intField("count") ?: request.cards.size,
+                        accepted = dataObj?.booleanField("accepted") == true,
+                        drivingQuietShield = dataObj?.booleanField("driving_quiet_shield"),
+                        count = dataObj?.intField("count") ?: 0,
                         serverUnsupported = false,
                     ),
                 )
@@ -827,7 +869,6 @@ class GatewayApiClient(
         val normalized = request.copy(
             lat = request.lat?.let { roundToSixDecimals(it) },
             lng = request.lng?.let { roundToSixDecimals(it) },
-            trailPoints = request.trailPoints.takeLast(64),
         )
         val raw = executeJson(
             baseUrl = baseUrl,
@@ -850,12 +891,7 @@ class GatewayApiClient(
                     )
                 }
                 val root = raw.parseJsonObjectOrError()
-                    ?: return if (raw.code in 200..299) {
-                        capabilityCache?.markTravelEventsSupported(baseUrl)
-                        GatewayResult.Success(TravelEventResponse(accepted = true, eventId = normalized.eventId))
-                    } else {
-                        raw.toHttpError("旅途事件上报失败 (HTTP ${raw.code})")
-                    }
+                    ?: return raw.toHttpError("小屋未返回行程回执")
                 if (!raw.isEnvelopeOk(root)) {
                     return raw.toEnvelopeError(root)
                 }
@@ -863,7 +899,7 @@ class GatewayApiClient(
                 val dataObj = root["data"] as? JsonObject
                 GatewayResult.Success(
                     TravelEventResponse(
-                        accepted = dataObj?.booleanField("accepted") ?: true,
+                        accepted = dataObj?.booleanField("accepted") == true,
                         deduplicated = dataObj?.booleanField("deduplicated") == true,
                         eventId = firstNonBlank(
                             dataObj?.stringField("event_id"),
@@ -886,46 +922,76 @@ class GatewayApiClient(
      * Fetches the active user trip plan (`GET /travel/plan`).
      * Gracefully returns `null` when no active plan exists or server returns 404/405.
      */
-    suspend fun fetchTravelPlan(
+    suspend fun fetchTravelPlan(baseUrl: String, sessionToken: String): GatewayResult<TripPlan?> =
+        when (val result = readTravelPlan(baseUrl, sessionToken)) {
+            is GatewayResult.Success -> GatewayResult.Success(result.data.plan)
+            is GatewayResult.Error -> if (result.errorCode == "unsupported") GatewayResult.Success(null) else result
+        }
+
+    suspend fun readTravelPlan(baseUrl: String, sessionToken: String): GatewayResult<TripPlanRecord> {
+        val raw = executeJson(baseUrl, "/travel/plan", "GET", authToken = sessionToken, bodyJson = null)
+        return decodeTravelPlan(baseUrl, raw)
+    }
+
+    suspend fun changeTravelPlan(
         baseUrl: String,
         sessionToken: String,
-    ): GatewayResult<TripPlan?> {
-        if (capabilityCache != null && !capabilityCache.get(baseUrl).travelPlanSupported) {
-            return GatewayResult.Success(null)
-        }
-        val raw = executeJson(
-            baseUrl = baseUrl,
-            path = "/travel/plan",
-            method = "GET",
-            authToken = sessionToken,
-            bodyJson = null,
-        )
-        return when (raw) {
-            is RawResponse.Failure -> raw.toError()
-            is RawResponse.Http -> {
-                if (raw.code in setOf(404, 405)) {
-                    capabilityCache?.markTravelPlanUnsupported(baseUrl)
-                    return GatewayResult.Success(null)
-                }
-                val root = raw.parseJsonObjectOrError()
-                    ?: return raw.toHttpError("出行计划响应格式异常")
-                if (!raw.isEnvelopeOk(root)) {
-                    return raw.toEnvelopeError(root)
-                }
-                capabilityCache?.markTravelPlanSupported(baseUrl)
-                val dataElem = root["data"]
-                val planObj: JsonObject? = when {
-                    dataElem is JsonObject -> (dataElem["plan"] as? JsonObject)
-                        ?: (dataElem["trip_plan"] as? JsonObject)
-                        ?: dataElem.takeIf { it.containsKey("dest_city") || it.containsKey("plan_id") || it.containsKey("mode") }
-                    else -> (root["plan"] as? JsonObject) ?: (root["trip_plan"] as? JsonObject)
-                }
-                val decoded = planObj?.let { obj ->
-                    runCatching { json.decodeFromJsonElement(TripPlan.serializer(), obj) }.getOrNull()
-                }?.takeIf { it.destCity.isNotBlank() || it.title.isNotBlank() || it.flightNo.isNotBlank() }
-                GatewayResult.Success(decoded)
+        plan: TripPlan?,
+        planId: String,
+        revision: Long,
+        requestId: String,
+    ): GatewayResult<TripPlanRecord> {
+        require(planId.isNotBlank() && revision >= 0 && requestId.isNotBlank())
+        val raw = if (plan != null) {
+            require(plan.planId == planId)
+            val body = buildJsonObject {
+                json.encodeToJsonElement(TripPlan.serializer(), plan).jsonObject.forEach { (key, value) -> put(key, value) }
+                put("expected_revision", revision)
+                put("request_id", requestId)
             }
+            executeJson(baseUrl, "/travel/plan", "POST", authToken = sessionToken, bodyJson = body.toString())
+        } else {
+            val id = java.net.URLEncoder.encode(planId, "UTF-8")
+            val request = java.net.URLEncoder.encode(requestId, "UTF-8")
+            val path = "/travel/plan?plan_id=$id&expected_revision=$revision&request_id=$request"
+            executeJson(baseUrl, path, "DELETE", authToken = sessionToken, bodyJson = null)
         }
+        return decodeTravelPlan(baseUrl, raw, requestId, revision, plan?.planId)
+    }
+
+    private fun decodeTravelPlan(
+        baseUrl: String,
+        raw: RawResponse,
+        requestId: String? = null,
+        expectedRevision: Long? = null,
+        expectedPlanId: String? = null,
+    ): GatewayResult<TripPlanRecord> {
+        if (raw is RawResponse.Failure) return raw.toError()
+        raw as RawResponse.Http
+        if (raw.code in setOf(404, 405)) {
+            capabilityCache?.markTravelPlanUnsupported(baseUrl)
+            return GatewayResult.Error("小屋暂不支持行程计划", raw.code, "unsupported")
+        }
+        val root = raw.parseJsonObjectOrError() ?: return raw.toHttpError("行程回执不完整")
+        if (!raw.isEnvelopeOk(root)) return raw.toEnvelopeError(root)
+        val data = root["data"] as? JsonObject ?: root
+        val revision = data.stringField("revision")?.toLongOrNull()?.takeIf { it >= 0L }
+        val element = data["plan"] ?: data["trip_plan"] ?: data.takeIf { it.containsKey("plan_id") }
+        val plan = when (element) {
+            kotlinx.serialization.json.JsonNull -> null
+            is JsonObject -> runCatching { json.decodeFromJsonElement(TripPlan.serializer(), element) }.getOrNull()
+                ?.takeIf { it.planId.isNotBlank() || it.destCity.isNotBlank() || it.title.isNotBlank() || it.flightNo.isNotBlank() }
+                ?: return GatewayResult.Error("未能读取小屋行程")
+            else -> return GatewayResult.Error("小屋未返回行程状态")
+        }
+        if (requestId != null && (
+                revision == null || expectedRevision == null || revision <= expectedRevision ||
+                    data.booleanField("accepted") != true || data.stringField("request_id") != requestId ||
+                    plan?.planId != expectedPlanId || (expectedPlanId == null && data.booleanField("deleted") != true)
+            )
+        ) return GatewayResult.Error("小屋尚未确认本次修改", uncertain = true)
+        capabilityCache?.markTravelPlanSupported(baseUrl)
+        return GatewayResult.Success(TripPlanRecord(plan, revision))
     }
 
     /**
@@ -1056,6 +1122,21 @@ class GatewayApiClient(
             capabilityCache?.markMomentSupported(baseUrl)
         }
         return decoded
+    }
+
+    suspend fun fetchMomentReceipt(
+        baseUrl: String,
+        sessionToken: String,
+        key: String,
+    ): GatewayResult<MomentUploadResult> {
+        val encoded = java.net.URLEncoder.encode(key, Charsets.UTF_8.name())
+        return executeJson(
+            baseUrl = baseUrl,
+            path = "/moment/receipt?idempotency_key=$encoded",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        ).decodeEnvelopeData(MomentUploadResult.serializer())
     }
 
     suspend fun sendScreenHeartbeat(
@@ -1266,6 +1347,26 @@ class GatewayApiClient(
             return GatewayResult.Error("请先配置电脑端连接地址")
         }
 
+        val generation = mapGeneration.get()
+        val key = Triple(generation, cleanBase, lite)
+        val job = kotlinx.coroutines.CompletableDeferred<GatewayResult<MapSceneState>>()
+        val existing = loadingScenes.putIfAbsent(key, job)
+        if (existing != null) return existing.await()
+        return try {
+            val result = loadMapScene(cleanBase, sessionToken, lite, generation)
+            job.complete(result)
+            result
+        } catch (failure: Throwable) {
+            job.completeExceptionally(failure)
+            throw failure
+        } finally {
+            loadingScenes.remove(key, job)
+        }
+    }
+
+    private suspend fun loadMapScene(
+        cleanBase: String, sessionToken: String, lite: Boolean, generation: Long,
+    ): GatewayResult<MapSceneState> {
         // 1. Single-RTT ETag mobile-bundle fast path
         if (!mobileBundleUnsupportedHosts.contains(cleanBase)) {
             val cacheKey = if (lite) "$cleanBase#lite" else cleanBase
@@ -1277,7 +1378,7 @@ class GatewayApiClient(
                 else -> "/map/api/mobile-bundle?include_bootstrap=0"
             }
             val headers = buildMap {
-                cached?.etag?.takeIf { it.isNotBlank() }?.let { put("If-None-Match", it) }
+                cached?.etag?.takeIf { !needBootstrap && it.isNotBlank() }?.let { put("If-None-Match", it) }
             }
             val bundleRaw = executeJson(
                 baseUrl = cleanBase,
@@ -1287,6 +1388,7 @@ class GatewayApiClient(
                 bodyJson = null,
                 extraHeaders = headers,
             )
+            if (generation != mapGeneration.get()) return GatewayResult.Error("地图归属已更改")
             when (bundleRaw) {
                 is RawResponse.Http -> when {
                     bundleRaw.code == 304 && cached != null -> {
@@ -1295,7 +1397,7 @@ class GatewayApiClient(
                     bundleRaw.code in 200..299 -> {
                         val decoded = bundleRaw.decodeMobileBundle(
                             baseUrl = cleanBase,
-                            previousCached = cached?.scene,
+                            previousCached = cached?.scene?.takeUnless { needBootstrap || hasInlineBootstrapGeometry(bundleRaw.body) },
                         )
                         if (decoded is GatewayResult.Success) {
                             val resolvedEtag = bundleRaw.etag?.takeIf { it.isNotBlank() }
@@ -1327,7 +1429,10 @@ class GatewayApiClient(
                                     authToken = sessionToken,
                                     bodyJson = null,
                                 )
-                                if (bootRaw is RawResponse.Http && bootRaw.code in 200..299) {
+                                if (generation != mapGeneration.get()) return GatewayResult.Error("地图归属已更改")
+                                if (bootRaw is RawResponse.Http && bootRaw.code in 200..299 &&
+                                    hasInlineBootstrapGeometry(bootRaw.body)
+                                ) {
                                     val bootDecoded = bootRaw.decodeMobileBundle(
                                         baseUrl = cleanBase,
                                         previousCached = null,
@@ -1350,6 +1455,12 @@ class GatewayApiClient(
                                         return bootDecoded
                                     }
                                 }
+                                // Never promote old geometry to a newer revision after a failed bootstrap.
+                                invalidateMapTopologyCache(cleanBase)
+                                return when (bootRaw) {
+                                    is RawResponse.Failure -> bootRaw.toError()
+                                    is RawResponse.Http -> bootRaw.toHttpError("地图布局未更新，请稍后重试")
+                                }
                             }
 
                             val entry = CachedMobileBundle(
@@ -1358,7 +1469,6 @@ class GatewayApiClient(
                                 scene = decoded.data,
                                 cachedAtMs = System.currentTimeMillis(),
                                 hasBootstrap = cached?.hasBootstrap == true ||
-                                    needBootstrap ||
                                     hasInlineBootstrap ||
                                     decoded.data.indoorSpaces.isNotEmpty() ||
                                     decoded.data.virtualNodes.isNotEmpty(),
@@ -1380,22 +1490,20 @@ class GatewayApiClient(
                     }
                 }
                 is RawResponse.Failure -> {
-                    if (cached != null && lite) {
-                        return GatewayResult.Success(cached.scene)
-                    }
                     return bundleRaw.toError()
                 }
             }
         }
 
         // 2. Backwards-compatible concurrent fallback for legacy map_companion backends
-        return fetchMapSceneLegacyConcurrent(cleanBase, sessionToken, lite)
+        return fetchMapSceneLegacyConcurrent(cleanBase, sessionToken, lite, generation)
     }
 
     private suspend fun fetchMapSceneLegacyConcurrent(
         cleanBase: String,
         sessionToken: String,
         lite: Boolean,
+        generation: Long,
     ): GatewayResult<MapSceneState> = coroutineScope {
         val nowMs = System.currentTimeMillis()
         val cachedBootstrap = legacyBootstrapCache[cleanBase]
@@ -1442,6 +1550,10 @@ class GatewayApiClient(
         val sceneRes = raw.decodeMapScene(cleanBase)
         val stateRaw = stateDeferred.await()
         val bootstrapRaw = bootstrapDeferred?.await()
+        if (generation != mapGeneration.get()) return@coroutineScope GatewayResult.Error("地图归属已更改")
+        val refused = listOfNotNull(raw, stateRaw, bootstrapRaw).filterIsInstance<RawResponse.Http>()
+            .firstOrNull { it.code == 401 || it.code == 403 }
+        if (refused != null) return@coroutineScope refused.toHttpError("地图会话不可用")
 
         val freshBootstrap = (bootstrapRaw as? RawResponse.Http)
             ?.takeIf { it.code in 200..299 }
@@ -1455,6 +1567,9 @@ class GatewayApiClient(
             ?.takeIf { it.code in 200..299 }
             ?.decodeMapScene(cleanBase) as? GatewayResult.Success
 
+        if (sceneRes !is GatewayResult.Success && liveState == null && freshBootstrap == null) {
+            return@coroutineScope sceneRes
+        }
         val merged = mergeMapSceneStates(
             scene = (sceneRes as? GatewayResult.Success)?.data,
             state = liveState?.data,
@@ -1471,11 +1586,16 @@ class GatewayApiClient(
         baseUrl: String,
         sessionToken: String,
         message: String,
-    ): GatewayResult<String> {
-        // map_companion /api/scene/chat reads `text`; send both `text` and `message` for compatibility.
+        scene: MapSceneState? = null,
+        requestId: String = java.util.UUID.randomUUID().toString(),
+    ): GatewayResult<SceneReply> {
         val payload = buildJsonObject {
+            put("request_id", requestId)
             put("text", message)
             put("message", message)
+            put("sync_to_qq", false)
+            scene?.roleId?.takeIf { it.isNotBlank() }?.let { put("role_id", it) }
+            scene?.worldId?.takeIf { it.isNotBlank() }?.let { put("world_id", it) }
         }.toString()
         val raw = executeJson(
             baseUrl = baseUrl,
@@ -1485,30 +1605,35 @@ class GatewayApiClient(
             bodyJson = payload,
             clientOverride = longRequestClient,
         )
-        return when (raw) {
-            is RawResponse.Failure -> raw.toError()
-            is RawResponse.Http -> {
-                val root = raw.parseJsonObjectOrError()
-                    ?: return raw.toHttpError("场景对话响应异常")
-                if (raw.code !in 200..299 || root.booleanField("ok") == false || root.stringField("status") == "error") {
-                    return raw.toEnvelopeError(root)
-                }
-                val dataObj = root["data"] as? JsonObject ?: root
-                val replyMsgObj = dataObj["reply_message"] as? JsonObject
-                val snapObj = dataObj["scene_snapshot"] as? JsonObject
-                val reply = firstNonBlank(
-                    replyMsgObj?.stringField("text"),
-                    dataObj.stringField("reply"),
-                    dataObj.stringField("text"),
-                    dataObj.stringField("message"),
-                    dataObj.stringField("narrative"),
-                    snapObj?.stringField("status_line"),
-                    root.stringField("reply"),
-                    root.stringField("message"),
-                ) ?: "已收到你的话语。"
-                GatewayResult.Success(reply)
-            }
+        if (raw is RawResponse.Failure) return raw.toError()
+        raw as RawResponse.Http
+        val root = raw.parseJsonObjectOrError() ?: return raw.toHttpError("场景对话响应异常")
+        if (!raw.isEnvelopeOk(root)) return raw.toEnvelopeError(root)
+        val data = root["data"] as? JsonObject ?: root
+        val receiptId = data.stringField("request_id")
+        if ((!receiptId.isNullOrBlank() && receiptId != requestId) ||
+            data.stringField("status") == "unknown"
+        ) {
+            return GatewayResult.Error("小屋尚未确认，请先核对本次对话", errorCode = "chat_uncertain", uncertain = true)
         }
+        if (data.booleanField("ok") == false || data.stringField("status") in setOf("error", "unavailable")) {
+            return GatewayResult.Error("地图轻聊暂不可用，请检查小屋的角色连接", errorCode = "chat_unavailable")
+        }
+        if (data.booleanField("active_scene") == false) {
+            return GatewayResult.Error("地图场景已切换，已保留原场景的对话")
+        }
+        val messageObject = data["reply_message"] as? JsonObject
+        val reply = firstNonBlank(messageObject?.stringField("text"), data.stringField("reply"))
+            ?: return GatewayResult.Error("小屋尚未返回对话内容", errorCode = "missing_reply", uncertain = true)
+        return GatewayResult.Success(
+            SceneReply(
+                reply, data.booleanField("history_recorded"), data.booleanField("memory_synced"),
+                data.booleanField("delivered") ?: data.booleanField("synced_to_qq"),
+                memoryStatus = data.stringField("memory_status"),
+                deliveryStatus = data.stringField("delivery_status"),
+                deduplicated = data.booleanField("deduplicated"),
+            ),
+        )
     }
 
     suspend fun triggerMapPresenceAction(
@@ -1517,11 +1642,19 @@ class GatewayApiClient(
         action: String,
         roomId: String? = null,
         placeId: String? = null,
+        mood: String? = null,
+        scene: MapSceneState? = null,
     ): GatewayResult<MapSceneState> {
+        val allowed = if (action == "enter_room") !roomId.isNullOrBlank() && !placeId.isNullOrBlank()
+            else SceneAction(action, action, mood).supported
+        if (!allowed) return GatewayResult.Error("当前场景没有这个操作", errorCode = "unsupported_action")
         val payload = buildJsonObject {
             put("action", action)
-            if (!roomId.isNullOrBlank()) put("room_id", roomId)
+            if (action == "set_mood") put("mood", mood)
+            if (action == "enter_room") put("room_id", roomId)
             if (!placeId.isNullOrBlank()) put("place_id", placeId)
+            scene?.roleId?.takeIf { it.isNotBlank() }?.let { put("role_id", it) }
+            scene?.worldId?.takeIf { it.isNotBlank() }?.let { put("world_id", it) }
         }.toString()
         val raw = executeJson(
             baseUrl = baseUrl,
@@ -1530,7 +1663,16 @@ class GatewayApiClient(
             authToken = sessionToken,
             bodyJson = payload,
         )
-        return raw.decodeMapScene(baseUrl)
+        val result = raw.decodeMapScene(baseUrl)
+        if (result is GatewayResult.Success) {
+            val data = result.data
+            val wrongTarget = action == "enter_room" && (data.roomId != roomId ||
+                (data.placeId.isNotBlank() && data.placeId != placeId))
+            if (wrongTarget || (scene?.worldId?.isNotBlank() == true &&
+                    data.worldId.isNotBlank() && data.worldId != scene.worldId)
+            ) return GatewayResult.Error("小屋未确认目标房间，请刷新场景", uncertain = true)
+        }
+        return result
     }
 
     suspend fun importNovelToTogether(
@@ -1540,7 +1682,7 @@ class GatewayApiClient(
         resumeToken: String,
         fileName: String,
         bytes: ByteArray,
-    ): GatewayResult<Boolean> = withContext(ioDispatcher) {
+    ): GatewayResult<String> = withContext(ioDispatcher) {
         try {
             val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
             val url = "$cleanBase/api/novels/import"
@@ -1571,7 +1713,7 @@ class GatewayApiClient(
             }
 
             val raw = suspendCancellableCoroutine<RawResponse> { cont ->
-                val call = longRequestClient.newCall(requestBuilder.build())
+                val call = longRequestClient.newBuilder().followRedirects(false).build().newCall(requestBuilder.build())
                 cont.invokeOnCancellation {
                     runCatching { call.cancel() }
                 }
@@ -1598,8 +1740,18 @@ class GatewayApiClient(
                     },
                 )
             }
-            raw.decodeOkBoolean()
-        } catch (t: Throwable) {
+            if (raw is RawResponse.Failure) return@withContext raw.toError()
+            raw as RawResponse.Http
+            val root = raw.parseJsonObjectOrError() ?: return@withContext raw.toHttpError("书架未返回有效回执")
+            if (!raw.isEnvelopeOk(root)) return@withContext raw.toEnvelopeError(root)
+            val data = root["data"] as? JsonObject ?: root
+            val book = data["book"] as? JsonObject ?: data
+            val id = book.stringField("id") ?: book.stringField("book_id")
+            if (id == null) GatewayResult.Error("小屋未确认书号，请先核对书架", uncertain = true)
+            else GatewayResult.Success(id)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             GatewayResult.Error(message = NetworkErrorFormatter.toUserMessage(t, baseUrl))
         }
     }
@@ -1779,7 +1931,7 @@ class GatewayApiClient(
             message = formattedMsg,
             httpCode = code,
             errorCode = errCode,
-            reacquireLocation = code == 409 && !uncertainFlag || errCode == "mobile_location_reacquire_required",
+            reacquireLocation = errCode == "mobile_location_reacquire_required",
             uncertain = uncertainFlag,
         )
     }
@@ -1811,9 +1963,9 @@ class GatewayApiClient(
                     json.decodeFromJsonElement(deserializer, payloadElement)
                 }.fold(
                     onSuccess = { GatewayResult.Success(it) },
-                    onFailure = { err ->
+                    onFailure = {
                         GatewayResult.Error(
-                            message = "数据解析失败：${err.message.orEmpty()}",
+                            message = "小屋回复格式有误，请检查版本后重试",
                             httpCode = code,
                             errorCode = "json_decode_error",
                         )
@@ -1935,8 +2087,7 @@ class GatewayApiClient(
         val dataObj = (root["data"] as? JsonObject) ?: root
         val boot = dataObj["bootstrap"] as? JsonObject
         if (boot != null && boot.isNotEmpty()) return true
-        val spaces = dataObj["indoor_spaces"] as? JsonArray
-        return spaces != null && spaces.isNotEmpty()
+        return dataObj["indoor_spaces"] is JsonArray
     }
 
     internal fun extractBundleTopologyVersion(
@@ -2029,15 +2180,17 @@ class GatewayApiClient(
         state: MapSceneState?,
         bootstrap: MapSceneState?,
     ): MapSceneState? {
-        val sources = listOfNotNull(scene, state, bootstrap)
+        val primary = scene ?: state ?: bootstrap
+        val sources = listOfNotNull(scene, state, bootstrap).filter { source ->
+            (source.worldId.isBlank() || primary?.worldId.isNullOrBlank() || source.worldId == primary?.worldId) &&
+                (source.roleId.isBlank() || primary?.roleId.isNullOrBlank() || source.roleId == primary?.roleId)
+        }
         if (sources.isEmpty()) return null
 
         fun pickStr(selector: (MapSceneState) -> String): String =
             sources.firstNotNullOfOrNull { selector(it).trim().takeIf { s -> s.isNotEmpty() } }.orEmpty()
 
-        val spaces = bootstrap?.indoorSpaces?.takeIf { it.isNotEmpty() }
-            ?: state?.indoorSpaces?.takeIf { it.isNotEmpty() }
-            ?: scene?.indoorSpaces.orEmpty()
+        val spaces = sources.firstOrNull { it.indoorSpaces.isNotEmpty() }?.indoorSpaces.orEmpty()
 
         val nodes = state?.virtualNodes?.takeIf { it.isNotEmpty() }
             ?: bootstrap?.virtualNodes?.takeIf { it.isNotEmpty() }
@@ -2051,12 +2204,14 @@ class GatewayApiClient(
             .firstOrNull { it.isNotEmpty() && !it.equals("real_earth", ignoreCase = true) && !it.equals("real", ignoreCase = true) }
             ?: pickStr { it.worldMode }.ifBlank { "real_earth" }
 
-        val activeSpaceId = pickStr { it.activeSpaceId }.ifBlank { spaces.firstOrNull()?.id.orEmpty() }
-        val activeSpace = spaces.firstOrNull { it.id == activeSpaceId } ?: spaces.firstOrNull()
+        val activeSpaceId = pickStr { it.activeSpaceId }
+        val activeSpace = spaces.firstOrNull { it.id == activeSpaceId }
         val backdrop = activeSpace?.backdropImageUrl?.takeIf { it.isNotBlank() }
             ?: pickStr { it.backdropImageUrl }
 
         return MapSceneState(
+            worldId = pickStr { it.worldId },
+            roleId = pickStr { it.roleId },
             worldName = pickStr { it.worldName },
             placeName = pickStr { it.placeName },
             roomName = pickStr { it.roomName },
@@ -2125,10 +2280,9 @@ class GatewayApiClient(
                     sceneObj.stringField("space_id"),
                     dataObj.stringField("active_space_id"),
                     (dataObj["indoor_floors"] as? JsonObject)?.stringField("space_id"),
-                    spaces.firstOrNull()?.id,
                 ).orEmpty()
 
-                val activeSpace = spaces.firstOrNull { it.id == activeSpaceId } ?: spaces.firstOrNull()
+                val activeSpace = spaces.firstOrNull { it.id == activeSpaceId }
                 val backdropRaw = firstNonBlank(
                     activeSpace?.backdropImageUrl,
                     sceneObj.stringField("backdrop_image_url"),
@@ -2231,6 +2385,8 @@ class GatewayApiClient(
                             sceneObj.stringField("summary"),
                             dataObj.stringField("narrative"),
                         ).orEmpty(),
+                        roleId = sceneObj.stringField("role_id") ?: dataObj.stringField("role_id").orEmpty(),
+                        worldId = sceneObj.stringField("world_id") ?: dataObj.stringField("world_id").orEmpty(),
                         actions = actionsList,
                         activeSpaceId = activeSpaceId,
                         backdropImageUrl = resolveRelativeAssetUrl(baseUrl, backdropRaw),
@@ -2787,20 +2943,22 @@ class GatewayApiClient(
         }
     }
 
-    private fun extractActions(elem: JsonElement?): List<String> {
+    private fun extractActions(elem: JsonElement?): List<SceneAction> {
         val array = elem as? JsonArray ?: return emptyList()
         return array.mapNotNull { item ->
-            when (item) {
-                is JsonPrimitive -> item.contentOrNull?.takeIf { it.isNotBlank() }
-                is JsonObject -> firstNonBlank(
-                    item.stringField("label"),
-                    item.stringField("title"),
-                    item.stringField("name"),
-                    item.stringField("action"),
-                )
-                else -> null
-            }
-        }
+            val obj = item as? JsonObject
+            val command = obj?.stringField("action") ?: (item as? JsonPrimitive)?.contentOrNull
+                ?: return@mapNotNull null
+            val label = firstNonBlank(obj?.stringField("label"), obj?.stringField("title"), obj?.stringField("name"))
+                ?: when (command) {
+                    "join" -> "加入陪伴"
+                    "observe" -> "切换旁观"
+                    "leave" -> "离开陪伴"
+                    "set_mood" -> "设置心情"
+                    else -> return@mapNotNull null
+                }
+            SceneAction(command, label, obj?.stringField("mood")).takeIf { it.supported }
+        }.distinct()
     }
 
     private fun JsonObject.stringField(key: String): String? =

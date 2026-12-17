@@ -21,6 +21,7 @@ import com.companion.space.core.travel.TravelMode
 import com.companion.space.core.travel.TravelObservation
 import com.companion.space.core.travel.TravelPhase
 import com.companion.space.core.travel.TravelStateMachine
+import com.companion.space.core.travel.TravelStepResult
 import com.companion.space.feature.home.TravelCardCopy
 import com.companion.space.ui.components.CardHeaderRhythmSpec
 import kotlinx.coroutines.test.runTest
@@ -127,7 +128,10 @@ class V130TravelEngineAndApiTest {
         assertEquals(TravelPhase.COMMUTING, commuteStep.phase)
         assertEquals(1, commuteStep.emittedEvents.size)
         assertEquals(TravelEventType.COMMUTING.wireValue, commuteStep.emittedEvents[0].eventType)
-        assertTrue(commuteStep.emittedEvents[0].trailPoints.size <= TravelStateMachine.MAX_TRAIL_POINTS)
+        val queued = Json { encodeDefaults = true }.encodeToString(
+            TravelEventUploadRequest.serializer(), commuteStep.emittedEvents[0],
+        )
+        assertFalse(queued.contains("trail_points"))
 
         // 4. Arrive at airport -> arrived_airport (and duplicate dwell tick does NOT double-emit!)
         val airportStep = sm.evaluate(
@@ -260,6 +264,37 @@ class V130TravelEngineAndApiTest {
         assertEquals(1, jumpStep.emittedEvents.size)
         assertEquals(TravelEventType.LANDED_FLIGHT.wireValue, jumpStep.emittedEvents[0].eventType)
         assertEquals("silent", jumpStep.emittedEvents[0].reactionMode)
+
+        val cityA = TravelObservation(latitude = 31.2304, longitude = 121.4737, timestampMs = t0)
+        val cityB = cityA.copy(latitude = 23.1291, longitude = 113.2644, timestampMs = t0 + 106L * 60_000)
+        fun TravelStepResult.landed() = emittedEvents.any { it.eventType == TravelEventType.LANDED_FLIGHT.wireValue }
+        val rail = TravelStateMachine()
+        rail.evaluate(cityA)
+        assertFalse("GPS-only gaps are not outages", rail.evaluate(cityB.copy(speedMps = 78.0)).landed())
+        assertFalse("A delayed fix cannot rewrite the route", rail.evaluate(cityA).landed())
+        val terminal = listOf(
+            TripPlan(mode = "rail"),
+            TripPlan(status = "completed"),
+            TripPlan(status = "cancelled"),
+            TripPlan(status = "landed"),
+            TripPlan(status = "landed_flight"),
+            TripPlan(departureAt = t0 / 1000.0 + 86_400),
+        )
+        terminal.forEach { plan ->
+            val detector = TravelStateMachine()
+            detector.evaluate(cityA.copy(activeTripPlan = plan))
+            detector.onNetworkConnectivityChanged(false, t0 + 1_000)
+            assertFalse(detector.evaluate(cityB.copy(activeTripPlan = plan)).landed())
+        }
+        val stationary = TravelStateMachine()
+        val waiting = cityA.copy(
+            matchedPlace = PlaceMatchPayload(id = "2", matched = true, name = airportPlace.name, kind = "airport"),
+            activeTripPlan = TripPlan(planId = "still-waiting", status = "boarding"),
+        )
+        stationary.evaluate(waiting)
+        stationary.onAirplaneModeChanged(true, t0 + 60_000, waiting.activeTripPlan, TravelReactionMode.MILESTONES)
+        assertFalse(stationary.evaluate(waiting.copy(timestampMs = t0 + 13 * 60_000)).landed())
+        assertFalse(sm.evaluate(cityB).landed())
     }
 
     @Test
@@ -275,6 +310,12 @@ class V130TravelEngineAndApiTest {
             nowMs = t0 + 20L * 60_000L,
         )
         assertFalse(weatherDrift.cabinClimbDetected)
+        assertFalse(BarometerCabinAnalyzer.analyze(
+            listOf(BarometerSample(1012.0, t0), BarometerSample(810.0, t0 + 500L)),
+        ).cabinClimbDetected)
+        assertFalse(BarometerCabinAnalyzer.analyze(
+            listOf(BarometerSample(1012.0, t0), BarometerSample(920.0, t0 + 500L), BarometerSample(810.0, t0 + 900L)),
+        ).cabinClimbDetected)
         assertEquals(7.1, weatherDrift.pressureDropHpa, 0.2)
 
         // Real takeoff climb cabin depressurization (1012 -> 812 hPa = 200 hPa drop)
@@ -489,6 +530,7 @@ class V130TravelEngineAndApiTest {
             assertEquals("POST", recordedEventReq.method)
             assertEquals("/travel/event", recordedEventReq.path)
             val eventBody = recordedEventReq.body.readUtf8()
+            assertFalse(eventBody.contains("trail_points"))
             assertTrue(eventBody.contains("\"event_type\":\"flight_offline\""))
             assertTrue(eventBody.contains("\"type\":\"flight_offline\""))
             assertTrue(eventBody.contains("\"reaction_mode\":\"milestones\""))

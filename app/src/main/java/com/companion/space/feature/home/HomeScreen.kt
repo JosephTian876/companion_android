@@ -1,6 +1,12 @@
 package com.companion.space.feature.home
 
-import android.Manifest
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.ui.platform.LocalDensity
+import com.companion.space.ui.components.LocationAction
+import com.companion.space.ui.components.rememberLocationRequest
+import com.companion.space.core.model.LocationShareMode
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
@@ -59,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +73,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,6 +116,11 @@ import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.components.LiveGpsStatusChip
 import com.companion.space.ui.components.PrivacyBadge
 import com.companion.space.ui.components.QuickLocationUploadButton
+import com.companion.space.ui.theme.BotanicalGlassPolicy
+import com.companion.space.ui.theme.BotanicalPalette.wallpaperScrim
+import com.companion.space.ui.theme.LocalWallpaperBackdrop
+import com.companion.space.ui.theme.botanicalGlassSource
+import com.companion.space.ui.theme.rememberBotanicalGlassBackdropState
 import com.companion.space.ui.theme.BotanicalAtmosphereCanvas
 import com.companion.space.ui.theme.BotanicalMotion
 import com.companion.space.ui.theme.BotanicalRadius
@@ -120,7 +133,7 @@ import java.util.Locale
 
 internal const val HERO_AVATAR_SHARED_KEY = "companion_hero_avatar"
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     onOpenMomentSnap: () -> Unit,
@@ -128,6 +141,7 @@ fun HomeScreen(
     onOpenSettingsTab: () -> Unit,
     onOpenPairing: () -> Unit,
     onAcceptHandoff: (HandoffOffer) -> Unit,
+    showGameHandoffs: Boolean = false,
     onOpenNotebook: () -> Unit = {},
     onOpenNoteEditor: (Long) -> Unit = {},
     onOpenGlobalSearch: () -> Unit = {},
@@ -149,19 +163,20 @@ fun HomeScreen(
     var localAvatarZoom by remember { mutableStateOf(false) }
     val avatarZoomActive = if (onOpenAvatarZoom != null) isAvatarZoomOpen else localAvatarZoom
     var showHealthQuickSheet by remember { mutableStateOf(false) }
-    var showTravelPlanSheet by remember { mutableStateOf(false) }
-    var showAnniversarySheet by remember { mutableStateOf(false) }
+    var showTravelPlanSheet by rememberSaveable { mutableStateOf(false) }
     var showPrivacyPreviewSheet by remember { mutableStateOf(false) }
-    var showPlacesSheet by remember { mutableStateOf(false) }
+    var showPlacesSheet by rememberSaveable { mutableStateOf(false) }
 
     val effectiveMapEnabled = effectiveMapEnabledOverride ?: state.effectiveMapEnabled
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grantMap ->
-        val granted = grantMap[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grantMap[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        viewModel.onLocationPermissionForUploadResult(granted)
+    val requestLocation = rememberLocationRequest(state.settings.pairingId) { action, granted ->
+        viewModel.refreshSystemPermissions()
+        when {
+            !granted -> viewModel.onLocationPermissionForUploadResult(false)
+            action is LocationAction.Select -> viewModel.setLocationShareMode(action.mode)
+            action == LocationAction.UploadOnce -> viewModel.uploadLocationNow()
+            else -> Unit
+        }
     }
 
     LaunchedEffect(openPrivacySheetSignal) {
@@ -178,7 +193,7 @@ fun HomeScreen(
             HomeQuickSignal.SAVED_PLACES -> showPlacesSheet = true
             HomeQuickSignal.TRAVEL_PLAN -> showTravelPlanSheet = true
             HomeQuickSignal.HEALTH_QUICK -> showHealthQuickSheet = true
-            HomeQuickSignal.ANNIVERSARIES -> showAnniversarySheet = true
+            HomeQuickSignal.ANNIVERSARIES -> viewModel.anniversaryEditor.open()
         }
         onConsumeHomeQuickSignal()
     }
@@ -219,41 +234,7 @@ fun HomeScreen(
 
     val primaryRhythmHighlight = state.todayRhythmItems.firstOrNull()?.let { "${it.emoji} ${it.title}" }
 
-    // Reuse CompanionNavHost's single top-level SharedTransitionLayout (no redundant nesting!)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(colors.backgroundAccent, colors.background),
-                ),
-            ),
-    ) {
-
-        // Asynchronous Coil wallpaper loading (zero main-thread file decoding)
-        val activeWallpaperFile = wallpaperFile
-        if (activeWallpaperFile != null) {
-            val wallpaperRequest = remember(activeWallpaperFile.absolutePath) {
-                ImageRequest.Builder(context)
-                    .data(activeWallpaperFile)
-                    .crossfade(true)
-                    .build()
-            }
-            AsyncImage(
-                model = wallpaperRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            // Soft readability scrim ensuring WCAG text/card contrast over any user wallpaper
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        colors.background.copy(alpha = if (colors.isDark) 0.56f else 0.44f),
-                    ),
-            )
-        }
+    HomeBackdrop(wallpaperFile?.takeIf { it.path == wallpaperPath }) {
 
         PullToRefreshBox(
             isRefreshing = state.isRefreshing,
@@ -327,13 +308,13 @@ fun HomeScreen(
                         },
                         onDistanceClick = if (isPaired) onOpenMapTab else onOpenPairing,
                         onPresencePillClick = {
-                            if (isPaired) showAnniversarySheet = true else onOpenPairing()
+                            if (isPaired || state.nearestAnniversary != null) viewModel.anniversaryEditor.open() else onOpenPairing()
                         },
                         onOpenGlobalSearch = onOpenGlobalSearch,
                     )
                 }
 
-                state.handoffOffer?.let { offer ->
+                state.handoffOffer?.takeIf { showGameHandoffs || !it.kind.equals("game", ignoreCase = true) }?.let { offer ->
                     item(key = "handoff_banner") {
                         HandoffBannerCard(
                             offer = offer,
@@ -377,18 +358,7 @@ fun HomeScreen(
                             isUploadingLocation = state.isUploadingLocation,
                             hasLocationPermission = state.permissions.hasLocationPermission,
                             travelState = state.travelState,
-                            onUploadLocationNow = {
-                                if (!state.permissions.hasLocationPermission) {
-                                    locationPermissionLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.ACCESS_FINE_LOCATION,
-                                            Manifest.permission.ACCESS_COARSE_LOCATION,
-                                        ),
-                                    )
-                                } else {
-                                    viewModel.uploadLocationNow()
-                                }
-                            },
+                            onUploadLocationNow = { requestLocation(LocationAction.UploadOnce) },
                             onOpenTravelSheet = { showTravelPlanSheet = true },
                             onClick = onOpenMapTab,
                         )
@@ -396,31 +366,37 @@ fun HomeScreen(
                 }
 
                 item(key = "live_status_row") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        NowPlayingStatusCard(
-                            enabled = state.settings.nowPlayingEnabled,
-                            hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
-                            nowPlaying = state.nowPlaying,
-                            onClick = {
-                                if (state.settings.nowPlayingEnabled && !state.permissions.hasNotificationListenerPermission) {
-                                    runCatching {
-                                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                    }.onFailure { onOpenSettingsTab() }
-                                } else {
-                                    onOpenSettingsTab()
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        HealthSummaryStatusCard(
-                            enabled = state.settings.healthConnectEnabled,
-                            summary = state.healthSummary,
-                            onClick = { showHealthQuickSheet = true },
-                            modifier = Modifier.weight(1f),
-                        )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stack = maxWidth.value / LocalDensity.current.fontScale < 320f
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            maxItemsInEachRow = if (stack) 1 else 2,
+                        ) {
+                            val cell = if (stack) Modifier.fillMaxWidth() else Modifier.weight(1f)
+                            NowPlayingStatusCard(
+                                enabled = state.settings.nowPlayingEnabled,
+                                hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
+                                nowPlaying = state.nowPlaying,
+                                onClick = {
+                                    if (state.settings.nowPlayingEnabled && !state.permissions.hasNotificationListenerPermission) {
+                                        runCatching {
+                                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                        }.onFailure { onOpenSettingsTab() }
+                                    } else {
+                                        onOpenSettingsTab()
+                                    }
+                                },
+                                modifier = cell,
+                            )
+                            HealthSummaryStatusCard(
+                                enabled = state.settings.healthConnectEnabled,
+                                summary = state.healthSummary,
+                                onClick = { showHealthQuickSheet = true },
+                                modifier = cell,
+                            )
+                        }
                     }
                 }
 
@@ -490,16 +466,11 @@ fun HomeScreen(
         }
     }
 
-    if (showAnniversarySheet) {
-        AnniversaryManagerSheet(
-            roleName = if (isPaired) state.displayRoleName else "伙伴",
-            anniversaries = state.anniversaries,
-            onSaveAnniversary = { item ->
-                viewModel.saveAnniversary(item)
-            },
-            onDismiss = { showAnniversarySheet = false },
-        )
-    }
+    AnniversaryManagerSheet(
+        roleName = if (isPaired) state.displayRoleName else "伙伴",
+        anniversaries = state.anniversaries,
+        editor = viewModel.anniversaryEditor,
+    )
 
     if (showPrivacyPreviewSheet) {
         PrivacyPreviewBottomSheet(
@@ -509,37 +480,21 @@ fun HomeScreen(
             isSharingActive = state.isLocationSharingActive,
             savedPlaces = state.savedPlaces,
             isBusy = state.isPrivacyBusy,
-            onToggleSharing = viewModel::toggleLocationSharing,
-            onSelectLocationMode = viewModel::setLocationShareMode,
+            onToggleSharing = { enabled ->
+                requestLocation(LocationAction.Select(if (enabled) LocationShareMode.FOREGROUND_ONLY else LocationShareMode.OFF))
+            },
+            onSelectLocationMode = { requestLocation(LocationAction.Select(it)) },
             onUpdateActivityNote = viewModel::updateLocationActivityNote,
             onPauseStealthOneHour = viewModel::pauseLocationStealthOneHour,
             onResumeFromStealth = viewModel::resumeLocationFromStealth,
             onRevokeServerLocation = viewModel::revokeServerLocation,
-            onUploadNow = {
-                if (!state.permissions.hasLocationPermission) {
-                    locationPermissionLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION,
-                        ),
-                    )
-                } else {
-                    viewModel.uploadLocationNow()
-                }
-            },
+            onUploadNow = { requestLocation(LocationAction.UploadOnce) },
             onOpenPlacesSheet = { showPlacesSheet = true },
             travelState = state.travelState,
             onOpenTravelPlanSheet = { showTravelPlanSheet = true },
             latestTrailPoint = state.latestTrailPoint,
             hasLocationPermission = state.permissions.hasLocationPermission,
-            onRequestLocationPermission = {
-                locationPermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                    ),
-                )
-            },
+            onRequestLocationPermission = { requestLocation(LocationAction.Check) },
             telemetry = state.locationTelemetry,
             isUploadingLocation = state.isUploadingLocation,
             showMapCalibration = effectiveMapEnabled,
@@ -582,15 +537,44 @@ fun HomeScreen(
             roleName = if (isPaired) state.displayRoleName else "伙伴",
             travelState = state.travelState,
             defaultOriginCity = defaultOrigin,
-            onSavePlan = { plan ->
-                viewModel.saveTripPlan(plan)
-                showTravelPlanSheet = false
-            },
-            onClearPlan = viewModel::clearTripPlan,
+            onEditPlan = viewModel::editTripPlan,
+            onResolveConflict = viewModel::resolveTripPlan,
             onSelectReactionMode = viewModel::setTravelReactionMode,
             onReplayPendingQueue = viewModel::replayPendingTravelQueue,
             onDismiss = { showTravelPlanSheet = false },
         )
+    }
+}
+
+/** Cards read only the wallpaper. The floating island separately reads the finished page. */
+@Composable
+private fun HomeBackdrop(wallpaper: File?, content: @Composable () -> Unit) {
+    val colors = BotanicalTheme.colors
+    val backdrop = if (wallpaper != null && BotanicalTheme.frostedDepth > 0.01f &&
+        BotanicalGlassPolicy.supportsHardwareBackdropBlur()
+    ) rememberBotanicalGlassBackdropState() else null
+    Box(
+        modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(colors.backgroundAccent, colors.background)),
+        ),
+    ) {
+        if (wallpaper != null) {
+            val context = LocalContext.current
+            val request = remember(context, wallpaper) {
+                ImageRequest.Builder(context).data(wallpaper).crossfade(true).build()
+            }
+            val source = if (backdrop == null) Modifier else Modifier.botanicalGlassSource(backdrop)
+            Box(source.fillMaxSize()) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(Modifier.fillMaxSize().background(colors.wallpaperScrim()))
+            }
+        }
+        CompositionLocalProvider(LocalWallpaperBackdrop provides backdrop, content = content)
     }
 }
 
@@ -775,7 +759,7 @@ private fun LivingCharacterHeroCard(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Icon(
-                                        imageVector = if (presence.weather.isNight) {
+                                        imageVector = if (presence.weather.isNight ?: colors.isDark) {
                                             Icons.Rounded.NightsStay
                                         } else {
                                             Icons.Rounded.WbSunny
@@ -878,6 +862,7 @@ private fun LivingCharacterHeroCard(
                         companionCity = presence.localCity,
                         distanceKm = presence.distanceKm,
                         isPaired = isPaired,
+                        isOnline = isOnline,
                         onClick = onDistanceClick,
                     )
                 }
@@ -1116,7 +1101,7 @@ private fun OfflineJournalCard(
                         }
                         if (entry.syncStatus != NoteSyncStatus.LOCAL_ONLY) {
                             Text(
-                                text = entry.syncStatus.label,
+                                text = entry.deliveryLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (entry.syncStatus == NoteSyncStatus.SYNCED) colors.accentPrimary else colors.warmLamp,
                             )
