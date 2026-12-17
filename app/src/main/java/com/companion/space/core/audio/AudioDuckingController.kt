@@ -95,13 +95,23 @@ class AudioDuckingController @Inject constructor(
     private var settingsJob: Job? = null
     private val playbackEpoch = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var visible = true
-    private val localSpeechSession = LocalTtsFallbackPlayer.Session { visible && activeWatchSession }
+    @Volatile private var backgroundKeepAlive = false
+    private val localSpeechSession = LocalTtsFallbackPlayer.Session { audioPlaybackAllowed() }
+
+    private fun audioPlaybackAllowed(): Boolean = activeWatchSession && (visible || backgroundKeepAlive)
 
     override val canControlRoom: Boolean get() = togetherSocketClient.isOwner
 
+    override fun setBackgroundKeepAlive(enabled: Boolean) {
+        backgroundKeepAlive = enabled
+        if (!enabled && !visible) {
+            stopCommentaryAudioOnIo()
+        }
+    }
+
     override fun setWatchVisible(visible: Boolean) {
         this.visible = visible
-        if (!visible) {
+        if (!visible && !backgroundKeepAlive) {
             stopCommentaryAudioOnIo()
         }
     }
@@ -246,7 +256,7 @@ class AudioDuckingController @Inject constructor(
                     }
                     is TogetherSocketFrame.TtsFallback -> {
                         val spoken = TogetherTextSanitizer.cleanForDisplay(frame.text.ifBlank { frame.displayText })
-                        if (spoken.isNotBlank() && visible && activeWatchSession) {
+                        if (spoken.isNotBlank() && audioPlaybackAllowed()) {
                             stopCommentaryAudioOnIo(replacingSpeech = true)
                             val epoch = playbackEpoch.get()
                             localTtsPlayer.speak(
@@ -264,7 +274,7 @@ class AudioDuckingController @Inject constructor(
                     }
                     is TogetherSocketFrame.SpeakingState -> Unit
                     is TogetherSocketFrame.AudioChunk -> {
-                        if (visible && activeWatchSession && !frame.isRawPcm && frame.bytes.isNotEmpty()) {
+                        if (audioPlaybackAllowed() && !frame.isRawPcm && frame.bytes.isNotEmpty()) {
                             playCommentaryAudioOnIo(frame.bytes, frame.mimeType)
                         }
                     }
@@ -285,6 +295,7 @@ class AudioDuckingController @Inject constructor(
 
     override suspend fun disconnect() {
         activeWatchSession = false
+        backgroundKeepAlive = false
         settingsJob?.cancel()
         settingsJob = null
         reconnectJob?.cancel()
@@ -448,7 +459,7 @@ class AudioDuckingController @Inject constructor(
                     true
                 }
                 prepare()
-                check(activeWatchSession && visible && playbackEpoch.get() == epoch)
+                check(audioPlaybackAllowed() && playbackEpoch.get() == epoch)
                 start()
                 applyDucking(true)
                 watchForPlaybackEnd(player, epoch)

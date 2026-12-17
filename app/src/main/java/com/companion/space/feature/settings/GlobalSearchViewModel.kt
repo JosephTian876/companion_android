@@ -323,6 +323,7 @@ class GlobalSearchViewModel private constructor(
         InlineToggleBinding.ACTIVITY_PRIVACY -> settings.activityPrivacyMode
         InlineToggleBinding.SCREEN_HEARTBEAT -> settings.screenHeartbeatEnabled
         InlineToggleBinding.DEVICE_STATUS -> settings.deviceStatusSharingEnabled
+        InlineToggleBinding.BACKGROUND_VOICE_FGS -> settings.backgroundVoiceFgsEnabled
         InlineToggleBinding.WATCH_AUTO_DUCK -> settings.watchTogetherAutoDuckAudio
         InlineToggleBinding.READ_EYE_CARE -> settings.readerEyeCareFilter
         InlineToggleBinding.READ_AUTO_SCROLL -> settings.readerAutoScroll
@@ -387,6 +388,17 @@ class GlobalSearchViewModel private constructor(
                 InlineToggleBinding.SCREEN_HEARTBEAT -> {
                     privacySettingsRepository.update { it.copy(screenHeartbeatEnabled = enabled) }
                     showInlineFeedback(if (enabled) "已开启在线状态同步" else "已关闭在线状态同步")
+                }
+
+                InlineToggleBinding.BACKGROUND_VOICE_FGS -> {
+                    privacySettingsRepository.update { it.copy(backgroundVoiceFgsEnabled = enabled) }
+                    showInlineFeedback(
+                        if (enabled) {
+                            "已开启息屏语音通话保活服务，锁屏切应用不断线"
+                        } else {
+                            "已关闭息屏语音通话保活，切后台将自动暂停语音"
+                        },
+                    )
                 }
 
                 InlineToggleBinding.WATCH_AUTO_DUCK -> {

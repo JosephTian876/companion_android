@@ -65,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,6 +90,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.companion.space.core.audio.TogetherMediaSessionBridge
 import com.companion.space.core.audio.WatchMediaSourceHelper
 import com.companion.space.ui.components.CompanionSwitch
 import com.companion.space.core.model.WatchMediaOffer
@@ -123,7 +125,9 @@ fun WatchTogetherScreen(
     var hasExited by remember { mutableStateOf(false) }
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build()
+        ExoPlayer.Builder(context)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
     }
     var boundMedia by remember(exoPlayer) { mutableStateOf("") }
     var visible by remember(lifecycleOwner) {
@@ -239,7 +243,8 @@ fun WatchTogetherScreen(
 
     LaunchedEffect(state.latestSyncEvent) {
         val ev = state.latestSyncEvent ?: return@LaunchedEffect
-        if (!visible || boundMedia.isBlank() || state.isResolvingMedia ||
+        val allowSync = visible || state.isBackgroundListeningActive
+        if (!allowSync || boundMedia.isBlank() || state.isResolvingMedia ||
             (ev.mediaUrl != null && ev.mediaUrl != boundMedia)
         ) return@LaunchedEffect
         ev.positionMs?.let { remotePos ->
@@ -272,19 +277,99 @@ fun WatchTogetherScreen(
         }
     }
 
+    val latestBackgroundKeepAliveEnabled by rememberUpdatedState(state.backgroundKeepAliveEnabled)
+    val latestBackgroundListeningActive by rememberUpdatedState(state.isBackgroundListeningActive)
+    val latestMediaTitle by rememberUpdatedState(state.mediaTitle)
+    val latestBoundMedia by rememberUpdatedState(boundMedia)
+
+    LaunchedEffect(state.backgroundKeepAliveEnabled, state.mediaTitle, boundMedia, visible) {
+        if (!visible) return@LaunchedEffect
+        viewModel.syncBackgroundAudioService(
+            isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady,
+            mediaTitle = state.mediaTitle,
+            hasMedia = boundMedia.isNotBlank(),
+            isAppInForeground = true,
+        )
+    }
+
+    DisposableEffect(exoPlayer, viewModel) {
+        var pausedByFocusLoss = false
+        val callbacks = TogetherMediaSessionBridge.WatchAudioCallbacks(
+            onTogglePause = {
+                pausedByFocusLoss = false
+                if (exoPlayer.isPlaying) {
+                    exoPlayer.pause()
+                } else if (latestBoundMedia.isNotBlank()) {
+                    exoPlayer.play()
+                }
+            },
+            onStopListening = {
+                pausedByFocusLoss = false
+                exoPlayer.pause()
+                viewModel.stopBackgroundAudioService()
+            },
+            onAudioFocusChanged = { paused ->
+                if (paused) {
+                    if (exoPlayer.isPlaying) {
+                        pausedByFocusLoss = true
+                        exoPlayer.pause()
+                    }
+                } else if (pausedByFocusLoss) {
+                    pausedByFocusLoss = false
+                    if (latestBoundMedia.isNotBlank()) {
+                        exoPlayer.play()
+                    }
+                }
+            },
+            onPauseForNoisy = {
+                pausedByFocusLoss = false
+                if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
+                    exoPlayer.pause()
+                }
+            },
+        )
+        TogetherMediaSessionBridge.registerWatchAudio(callbacks)
+        onDispose {
+            TogetherMediaSessionBridge.unregisterWatchAudio(callbacks)
+        }
+    }
+
     DisposableEffect(lifecycleOwner, exoPlayer, activity) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     visible = true
                     viewModel.setVisible(true)
+                    if (latestBoundMedia.isNotBlank() && (exoPlayer.isPlaying || exoPlayer.playWhenReady)) {
+                        viewModel.syncBackgroundAudioService(
+                            isPlaying = true,
+                            mediaTitle = latestMediaTitle,
+                            hasMedia = true,
+                            isAppInForeground = true,
+                        )
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> if (activity?.isInPictureInPictureMode != true) {
+                    val hasMedia = latestBoundMedia.isNotBlank()
+                    val wantsBackgroundPlay = latestBackgroundKeepAliveEnabled &&
+                        hasMedia &&
+                        exoPlayer.playWhenReady &&
+                        (latestBackgroundListeningActive || viewModel.syncBackgroundAudioService(
+                            isPlaying = true,
+                            mediaTitle = latestMediaTitle,
+                            hasMedia = true,
+                            isAppInForeground = false,
+                        ))
                     visible = false
                     viewModel.setVisible(false)
                     if (activity?.isChangingConfigurations != true) {
-                        savePlayerPosition(playing = false)
-                        exoPlayer.pause()
+                        if (wantsBackgroundPlay) {
+                            savePlayerPosition(playing = true)
+                        } else {
+                            savePlayerPosition(playing = false)
+                            exoPlayer.pause()
+                            viewModel.stopBackgroundAudioService()
+                        }
                     }
                 }
                 else -> Unit
@@ -298,7 +383,24 @@ fun WatchTogetherScreen(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (visible && playWhenReady && latestBoundMedia.isNotBlank()) {
+                    viewModel.syncBackgroundAudioService(
+                        isPlaying = true,
+                        mediaTitle = latestMediaTitle,
+                        hasMedia = true,
+                        isAppInForeground = true,
+                    )
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                viewModel.syncBackgroundAudioService(
+                    isPlaying = isPlaying,
+                    mediaTitle = latestMediaTitle,
+                    hasMedia = latestBoundMedia.isNotBlank(),
+                    isAppInForeground = visible,
+                )
                 viewModel.reportPlaybackState(
                     isPlaying = isPlaying,
                     positionMs = exoPlayer.currentPosition,

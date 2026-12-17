@@ -2,6 +2,7 @@ package com.companion.space.feature.together
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.companion.space.core.audio.TogetherMediaSessionBridge
 import com.companion.space.core.model.CallAudioState
 import com.companion.space.core.model.CallSessionController
 import com.companion.space.core.model.CallTalkMode
@@ -11,6 +12,9 @@ import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LiveUpdatesController
+import com.companion.space.core.model.NoOpTogetherMediaServiceController
+import com.companion.space.core.model.TogetherMediaServiceController
+import com.companion.space.core.model.TogetherMediaSessionKind
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.data.repository.TogetherRepository
@@ -54,6 +58,9 @@ data class CallUiState(
     val entered: Boolean = false,
     val elapsedSeconds: Long = 0L,
     val statusNote: String? = null,
+    val backgroundVoiceFgsEnabled: Boolean = true,
+    val isBackgroundKeepAliveActive: Boolean = false,
+    val serviceHangupRequested: Boolean = false,
 )
 
 private data class CallLocalMeta(
@@ -66,6 +73,8 @@ private data class CallLocalMeta(
     val entered: Boolean = false,
     val elapsedSeconds: Long = 0L,
     val statusNote: String? = null,
+    val isBackgroundKeepAliveActive: Boolean = false,
+    val serviceHangupRequested: Boolean = false,
 )
 
 @HiltViewModel
@@ -76,10 +85,14 @@ class CallViewModel @Inject constructor(
     private val privacySettingsRepository: PrivacySettingsRepository,
     private val hapticEngine: HapticFeedbackEngine,
     private val liveUpdatesController: LiveUpdatesController,
+    private val mediaServiceController: TogetherMediaServiceController = NoOpTogetherMediaServiceController,
 ) : ViewModel() {
 
     private val meta = MutableStateFlow(CallLocalMeta())
     private var started = false
+    private var listenOnlySession = false
+    private var isForegroundVisible = true
+    private var registeredVoiceCallbacks: TogetherMediaSessionBridge.VoiceCallCallbacks? = null
     private var connectJob: Job? = null
     private var pendingWhisper: Job? = null
     private var cameraEpoch = 0L
@@ -129,6 +142,9 @@ class CallViewModel @Inject constructor(
             entered = local.entered,
             elapsedSeconds = local.elapsedSeconds,
             statusNote = local.statusNote,
+            backgroundVoiceFgsEnabled = settings.backgroundVoiceFgsEnabled,
+            isBackgroundKeepAliveActive = local.isBackgroundKeepAliveActive,
+            serviceHangupRequested = local.serviceHangupRequested,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -144,6 +160,62 @@ class CallViewModel @Inject constructor(
                     meta.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1L) }
                 }
             }
+        }
+
+        // Non-UI lifecycle observer: handle server hangup, unrecoverable disconnect, and reconnect
+        // notification subtitle updates even while the screen is locked or app is backgrounded.
+        viewModelScope.launch {
+            var lastReconnectingSubtitleShown = false
+            callSessionController.state
+                .map {
+                    Triple(
+                        it.remoteHangupRequested,
+                        it.unrecoverableDisconnect,
+                        it.reconnectingInSeconds != null,
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { (remoteHangup, unrecoverable, isReconnecting) ->
+                    if (remoteHangup && !hasHungUp.get()) {
+                        requestHangUpFromService()
+                        return@collect
+                    }
+                    if (unrecoverable && !hasHungUp.get()) {
+                        elapsedTimerJob?.cancel()
+                        elapsedTimerJob = null
+                        registeredVoiceCallbacks?.let { TogetherMediaSessionBridge.unregisterVoiceCall(it) }
+                        registeredVoiceCallbacks = null
+                        callSessionController.setBackgroundKeepAlive(enabled = false, externalFocusManaged = false)
+                        mediaServiceController.stopSession(TogetherMediaSessionKind.VOICE_CALL)
+                        liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_CALL_ID)
+                        val note = callSessionController.state.value.lastErrorMessage
+                            ?: "通话连接已中断，已自动结束后台保活"
+                        meta.update {
+                            it.copy(
+                                isBackgroundKeepAliveActive = false,
+                                statusNote = note,
+                            )
+                        }
+                        return@collect
+                    }
+                    if (meta.value.isBackgroundKeepAliveActive && !hasHungUp.get()) {
+                        if (isReconnecting) {
+                            lastReconnectingSubtitleShown = true
+                            mediaServiceController.updateVoiceCall(
+                                roleName = uiState.value.roleName,
+                                isMuted = callSessionController.state.value.isMuted,
+                                statusSubtitle = "正在重连…",
+                            )
+                        } else if (lastReconnectingSubtitleShown && callSessionController.state.value.isConnected) {
+                            lastReconnectingSubtitleShown = false
+                            mediaServiceController.updateVoiceCall(
+                                roleName = uiState.value.roleName,
+                                isMuted = callSessionController.state.value.isMuted,
+                                statusSubtitle = null,
+                            )
+                        }
+                    }
+                }
         }
     }
 
@@ -178,7 +250,14 @@ class CallViewModel @Inject constructor(
                 if (hasHungUp.get()) return@launch
                 hapticEngine.perform(HapticEmotion.CALL_CONNECT)
                 meta.update { it.copy(isConnecting = false, entered = true, statusNote = null) }
-                if (privacySettingsRepository.currentSettings().liveUpdatesEnabled && !hasHungUp.get()) {
+                val currentSettings = privacySettingsRepository.currentSettings()
+                registerVoiceServiceCallbacks()
+                val fgsActive = syncVoiceForegroundService(
+                    roleName = roleName,
+                    enabled = currentSettings.backgroundVoiceFgsEnabled,
+                    isAppInForeground = isForegroundVisible,
+                )
+                if (!fgsActive && currentSettings.liveUpdatesEnabled && !hasHungUp.get()) {
                     liveUpdatesController.showActiveLiveUpdate(
                         id = LIVE_UPDATE_CALL_ID,
                         title = "正在与${roleName}通话",
@@ -203,20 +282,62 @@ class CallViewModel @Inject constructor(
     fun toggleMute() {
         val next = !callSessionController.state.value.isMuted
         callSessionController.setMuted(next)
+        if (meta.value.isBackgroundKeepAliveActive) {
+            mediaServiceController.updateVoiceCall(
+                roleName = uiState.value.roleName,
+                isMuted = next,
+            )
+        }
         hapticEngine.perform(HapticEmotion.TAB_TICK)
+    }
+
+    fun toggleBackgroundVoiceKeepAlive() {
+        if (hasHungUp.get()) return
+        val next = !uiState.value.backgroundVoiceFgsEnabled
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        viewModelScope.launch {
+            privacySettingsRepository.update { it.copy(backgroundVoiceFgsEnabled = next) }
+            if (meta.value.entered && !hasHungUp.get()) {
+                val fgsActive = syncVoiceForegroundService(
+                    roleName = uiState.value.roleName,
+                    enabled = next,
+                    isAppInForeground = isForegroundVisible,
+                )
+                if (fgsActive) {
+                    liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_CALL_ID)
+                } else if (privacySettingsRepository.currentSettings().liveUpdatesEnabled && !hasHungUp.get()) {
+                    liveUpdatesController.showActiveLiveUpdate(
+                        id = LIVE_UPDATE_CALL_ID,
+                        title = "正在与${uiState.value.roleName}通话",
+                        subtitle = "全双工语音连线中 · 支持返回画中画",
+                        progressPercent = null,
+                        categoryTag = "call",
+                    )
+                }
+            }
+        }
     }
 
     fun onMicPermissionGranted(roomUrl: String?) {
         if (hasHungUp.get()) return
+        listenOnlySession = false
         if (!started) {
             startCallIfNeeded(roomUrl)
         } else {
             callSessionController.setMuted(false)
             callSessionController.retryMicrophoneCapture()
+            if (meta.value.entered && uiState.value.backgroundVoiceFgsEnabled && isForegroundVisible) {
+                syncVoiceForegroundService(
+                    roleName = uiState.value.roleName,
+                    enabled = true,
+                    isAppInForeground = true,
+                )
+            }
         }
     }
 
     fun startListenOnlyCallIfNeeded(roomUrl: String?) {
+        listenOnlySession = true
         callSessionController.setMuted(true)
         startCallIfNeeded(roomUrl)
     }
@@ -241,6 +362,7 @@ class CallViewModel @Inject constructor(
 
     fun onVisibilityChanged(visible: Boolean, micAllowed: Boolean) {
         if (hasHungUp.get()) return
+        isForegroundVisible = visible
         if (!visible) {
             if (meta.value.isCameraEnabled) setCameraEnabled(false)
             if (meta.value.isConnecting) {
@@ -249,10 +371,77 @@ class CallViewModel @Inject constructor(
                 meta.update { it.copy(isConnecting = false, statusNote = "已停止连接，可重新拨号") }
                 viewModelScope.launch { callSessionController.disconnect() }
             }
-        } else if (!micAllowed && started) {
-            callSessionController.setMuted(true)
+        } else {
+            if (!micAllowed && started && !listenOnlySession) {
+                callSessionController.setMuted(true)
+            }
+            if (started && meta.value.entered) {
+                val keepAlivePref = uiState.value.backgroundVoiceFgsEnabled
+                if (keepAlivePref && !meta.value.isBackgroundKeepAliveActive) {
+                    syncVoiceForegroundService(
+                        roleName = uiState.value.roleName,
+                        enabled = true,
+                        isAppInForeground = true,
+                    )
+                } else if (!keepAlivePref && meta.value.isBackgroundKeepAliveActive) {
+                    syncVoiceForegroundService(
+                        roleName = uiState.value.roleName,
+                        enabled = false,
+                        isAppInForeground = true,
+                    )
+                }
+            }
         }
         callSessionController.setCallVisible(visible)
+    }
+
+    private fun registerVoiceServiceCallbacks() {
+        registeredVoiceCallbacks?.let { TogetherMediaSessionBridge.unregisterVoiceCall(it) }
+        val callbacks = TogetherMediaSessionBridge.VoiceCallCallbacks(
+            onToggleMute = {
+                if (!hasHungUp.get()) toggleMute()
+            },
+            onHangUp = {
+                requestHangUpFromService()
+            },
+            onAudioFocusChanged = { paused ->
+                if (!hasHungUp.get()) {
+                    callSessionController.onExternalAudioFocusChanged(paused)
+                }
+            },
+        )
+        registeredVoiceCallbacks = callbacks
+        TogetherMediaSessionBridge.registerVoiceCall(callbacks)
+    }
+
+    private fun syncVoiceForegroundService(
+        roleName: String,
+        enabled: Boolean,
+        isAppInForeground: Boolean,
+    ): Boolean {
+        if (!enabled || !meta.value.entered || hasHungUp.get()) {
+            callSessionController.setBackgroundKeepAlive(enabled = false, externalFocusManaged = false)
+            mediaServiceController.stopSession(TogetherMediaSessionKind.VOICE_CALL)
+            meta.update { it.copy(isBackgroundKeepAliveActive = false) }
+            return false
+        }
+        val startedFgs = mediaServiceController.startVoiceCall(
+            roleName = roleName,
+            isMuted = callSessionController.state.value.isMuted,
+            listenOnly = listenOnlySession,
+            isAppInForeground = isAppInForeground,
+        )
+        callSessionController.setBackgroundKeepAlive(
+            enabled = startedFgs,
+            externalFocusManaged = startedFgs,
+        )
+        meta.update { it.copy(isBackgroundKeepAliveActive = startedFgs) }
+        return startedFgs
+    }
+
+    internal fun requestHangUpFromService() {
+        meta.update { it.copy(serviceHangupRequested = true, isBackgroundKeepAliveActive = false) }
+        hangUp(onFinished = {})
     }
 
     fun setPttPressed(pressed: Boolean) {
@@ -383,6 +572,11 @@ class CallViewModel @Inject constructor(
         pendingWhisper?.cancel()
         elapsedTimerJob?.cancel()
         elapsedTimerJob = null
+        registeredVoiceCallbacks?.let { TogetherMediaSessionBridge.unregisterVoiceCall(it) }
+        registeredVoiceCallbacks = null
+        callSessionController.setBackgroundKeepAlive(enabled = false, externalFocusManaged = false)
+        mediaServiceController.stopSession(TogetherMediaSessionKind.VOICE_CALL)
+        meta.update { it.copy(isBackgroundKeepAliveActive = false) }
         liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_CALL_ID)
         hapticEngine.perform(HapticEmotion.CALL_END)
         cleanupScope.launch {
@@ -396,6 +590,10 @@ class CallViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        registeredVoiceCallbacks?.let { TogetherMediaSessionBridge.unregisterVoiceCall(it) }
+        registeredVoiceCallbacks = null
+        callSessionController.setBackgroundKeepAlive(enabled = false, externalFocusManaged = false)
+        mediaServiceController.stopSession(TogetherMediaSessionKind.VOICE_CALL)
         liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_CALL_ID)
         if (hasHungUp.compareAndSet(false, true)) {
             cleanupScope.launch {

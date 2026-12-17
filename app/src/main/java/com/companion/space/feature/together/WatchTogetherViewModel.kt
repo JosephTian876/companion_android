@@ -11,6 +11,9 @@ import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LiveUpdatesController
+import com.companion.space.core.model.NoOpTogetherMediaServiceController
+import com.companion.space.core.model.TogetherMediaServiceController
+import com.companion.space.core.model.TogetherMediaSessionKind
 import com.companion.space.core.model.WatchAccountMode
 import com.companion.space.core.model.WatchDuckingSessionController
 import com.companion.space.core.model.WatchMediaOffer
@@ -55,6 +58,8 @@ data class WatchTogetherUiState(
     val isResolvingMedia: Boolean = false,
     val resolvingMessage: String? = null,
     val autoDuckAudioEnabled: Boolean = false,
+    val backgroundKeepAliveEnabled: Boolean = true,
+    val isBackgroundListeningActive: Boolean = false,
     val isCompanionSpeaking: Boolean = false,
     val currentDuckVolume: Float = 1.0f,
     val isConnectedToRoom: Boolean = false,
@@ -79,6 +84,7 @@ private data class WatchInternalState(
     val comments: List<WatchCommentBubble> = emptyList(),
     val latestSyncEvent: WatchSyncEvent? = null,
     val statusNote: String? = null,
+    val isBackgroundListeningActive: Boolean = false,
 )
 
 @HiltViewModel
@@ -89,6 +95,7 @@ class WatchTogetherViewModel @Inject constructor(
     private val privacySettingsRepository: PrivacySettingsRepository,
     private val hapticEngine: HapticFeedbackEngine,
     private val liveUpdatesController: LiveUpdatesController,
+    private val mediaServiceController: TogetherMediaServiceController = NoOpTogetherMediaServiceController,
 ) : ViewModel() {
 
     private val internal = MutableStateFlow(WatchInternalState())
@@ -134,6 +141,8 @@ class WatchTogetherViewModel @Inject constructor(
             isResolvingMedia = local.isResolvingMedia,
             resolvingMessage = local.resolvingMessage,
             autoDuckAudioEnabled = settings.watchTogetherAutoDuckAudio,
+            backgroundKeepAliveEnabled = settings.backgroundVoiceFgsEnabled,
+            isBackgroundListeningActive = local.isBackgroundListeningActive,
             isCompanionSpeaking = speaking,
             currentDuckVolume = if (settings.watchTogetherAutoDuckAudio) duckVolume else 1.0f,
             isConnectedToRoom = local.isConnectedToRoom,
@@ -428,7 +437,9 @@ class WatchTogetherViewModel @Inject constructor(
                 }
             }
         }
-        if (localOnly || !current.isConnectedToRoom || !duckingController.canControlRoom || !visible) return
+        if (localOnly || !current.isConnectedToRoom || !duckingController.canControlRoom ||
+            (!visible && !current.isBackgroundListeningActive)
+        ) return
         viewModelScope.launch {
             reportLock.withLock {
                 if (hasLeftWatch.get() || playbackVersion != version) return@withLock
@@ -442,6 +453,64 @@ class WatchTogetherViewModel @Inject constructor(
     fun setVisible(active: Boolean) {
         visible = active
         duckingController.setWatchVisible(active)
+    }
+
+    fun syncBackgroundAudioService(
+        isPlaying: Boolean,
+        mediaTitle: String,
+        hasMedia: Boolean,
+        isAppInForeground: Boolean,
+    ): Boolean {
+        if (hasLeftWatch.get()) return false
+        val keepAlivePref = uiState.value.backgroundKeepAliveEnabled
+        if (!keepAlivePref || !hasMedia) {
+            stopBackgroundAudioService()
+            return false
+        }
+        val roleName = uiState.value.roleName
+        val resolvedTitle = mediaTitle.trim().ifBlank { internal.value.mediaTitle }
+        val alreadyActive = internal.value.isBackgroundListeningActive ||
+            mediaServiceController.isActive(TogetherMediaSessionKind.WATCH_AUDIO)
+        if (isPlaying) {
+            val active = if (alreadyActive) {
+                mediaServiceController.updateWatchAudio(
+                    roleName = roleName,
+                    mediaTitle = resolvedTitle,
+                    isPlaying = true,
+                )
+                true
+            } else if (isAppInForeground) {
+                mediaServiceController.startWatchAudio(
+                    roleName = roleName,
+                    mediaTitle = resolvedTitle,
+                    isPlaying = true,
+                    isAppInForeground = true,
+                )
+            } else {
+                false
+            }
+            duckingController.setBackgroundKeepAlive(active)
+            internal.update { it.copy(isBackgroundListeningActive = active) }
+            if (active) {
+                liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_WATCH_ID)
+            }
+            return active
+        }
+        if (alreadyActive) {
+            mediaServiceController.updateWatchAudio(
+                roleName = roleName,
+                mediaTitle = resolvedTitle,
+                isPlaying = false,
+            )
+            return true
+        }
+        return false
+    }
+
+    fun stopBackgroundAudioService() {
+        duckingController.setBackgroundKeepAlive(false)
+        mediaServiceController.stopSession(TogetherMediaSessionKind.WATCH_AUDIO)
+        internal.update { it.copy(isBackgroundListeningActive = false) }
     }
 
     fun sendComment(text: String, onSent: () -> Unit = {}) {
@@ -493,6 +562,7 @@ class WatchTogetherViewModel @Inject constructor(
 
     fun leaveWatch() {
         liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_WATCH_ID)
+        stopBackgroundAudioService()
         if (!hasLeftWatch.compareAndSet(false, true)) return
         connecting?.cancel()
         resolutionTimeout?.cancel()

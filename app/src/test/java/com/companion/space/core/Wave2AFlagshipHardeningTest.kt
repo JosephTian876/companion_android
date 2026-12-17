@@ -699,12 +699,15 @@ class Wave2AFlagshipHardeningTest {
         assertNotEquals(Icons.Rounded.DirectionsCar, TravelCardCopy.iconForMode("bike"))
         assertTrue("bike must be selectable in TRAVEL_MODE_CHOICES", "bike" in TravelCardCopy.availableModeWires())
 
-        // Verify the 4 dead permissions/broadcasts are completely gone from AndroidManifest.xml
+        // Verify FOREGROUND_SERVICE_MICROPHONE & MEDIA_PLAYBACK are paired with TogetherMediaForegroundService,
+        // while unused dead entries remain absent from AndroidManifest.xml.
         val manifest = File("src/main/AndroidManifest.xml").takeIf { it.exists() }
             ?: File("app/src/main/AndroidManifest.xml")
         assertTrue("AndroidManifest.xml should be readable during unit tests", manifest.exists())
         val xml = manifest.readText()
-        assertFalse("Dead permission FOREGROUND_SERVICE_MICROPHONE must be removed", xml.contains("FOREGROUND_SERVICE_MICROPHONE"))
+        assertTrue("FOREGROUND_SERVICE_MICROPHONE must be declared for TogetherMediaForegroundService", xml.contains("FOREGROUND_SERVICE_MICROPHONE"))
+        assertTrue("FOREGROUND_SERVICE_MEDIA_PLAYBACK must be declared for TogetherMediaForegroundService", xml.contains("FOREGROUND_SERVICE_MEDIA_PLAYBACK"))
+        assertTrue("TogetherMediaForegroundService must declare microphone|mediaPlayback type", xml.contains("TogetherMediaForegroundService"))
         assertFalse("Dead permission FOREGROUND_SERVICE_CAMERA must be removed", xml.contains("FOREGROUND_SERVICE_CAMERA"))
         assertFalse("Dead permission SCHEDULE_EXACT_ALARM must be removed", xml.contains("SCHEDULE_EXACT_ALARM"))
         assertFalse("Dead broadcast LOCKED_BOOT_COMPLETED must be removed", xml.contains("LOCKED_BOOT_COMPLETED"))

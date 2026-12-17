@@ -296,6 +296,7 @@ data class PrivacySettings(
     // Call, Watch Together & Reader UX preferences
     val callTalkMode: CallTalkMode = CallTalkMode.CONTINUOUS_VAD,
     val callTtsLanguage: String = "follow_plugin_tts",
+    val backgroundVoiceFgsEnabled: Boolean = true,
     val watchTogetherAutoDuckAudio: Boolean = false,
     val readerFontSizeSp: Float = 17f,
     val readerLineSpacing: ReaderLineSpacing = ReaderLineSpacing.COMFORTABLE,

@@ -64,6 +64,11 @@ data class WatchMediaStatePayload(
 
 data class ReaderPosition(val bookId: String, val chapter: Int, val paragraph: Int)
 
+class TogetherHandshakeHttpException(
+    val httpCode: Int,
+    message: String,
+) : IllegalStateException(message)
+
 sealed interface TogetherSocketFrame {
     data class Ready(
         val resumeToken: String,
@@ -261,6 +266,7 @@ class TogetherSocketClient @Inject constructor(
         }
         val waiting = CompletableDeferred<TogetherSocketFrame.Ready>()
         var established = false
+        var unrecoverableFailure = false
         try {
             val verified = hostValidator.validateUrl(roomUrl).getOrThrow()
             val url = hostValidator.validateUrl(deriveTogetherWebSocketUrl(verified, resumeToken)).getOrThrow()
@@ -272,12 +278,16 @@ class TogetherSocketClient @Inject constructor(
             // No URL, caller-supplied token or private IP is proof of the paired origin.
             val token = if (sameOrigin && pairing != null) auth?.getActiveSessionToken() else null
             if (sameOrigin && !sessionToken.isNullOrBlank() && sessionToken != token) {
+                unrecoverableFailure = true
                 return Result.failure(IllegalStateException("登录状态已变化，请重新进入房间"))
             }
             if (token.isNullOrBlank() && uri.rawQuery.orEmpty().split('&').none {
                     it.substringBefore('=') in setOf("ticket", "resume") && it.substringAfter('=', "").isNotBlank()
                 }
-            ) return Result.failure(IllegalStateException("房间票据已失效，请重新进入"))
+            ) {
+                unrecoverableFailure = true
+                return Result.failure(IllegalStateException("房间票据已失效，请重新进入"))
+            }
             val target = Room(verified, pairing, header, expectedMode, base.takeIf { sameOrigin })
             val request = Request.Builder()
                 .url(url)
@@ -314,10 +324,15 @@ class TogetherSocketClient @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            if (failure is TogetherHandshakeHttpException && failure.httpCode in UNRECOVERABLE_HTTP_CODES) {
+                unrecoverableFailure = true
+            }
             return Result.failure(failure)
         } finally {
             synchronized(stateLock) {
-                if (generation == attempt && !established) closeLocked(true)
+                if (generation == attempt && !established) {
+                    closeLocked(clearResumeState = previous == null || unrecoverableFailure)
+                }
             }
         }
     }
@@ -688,13 +703,23 @@ class TogetherSocketClient @Inject constructor(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            ended(webSocket, NetworkErrorFormatter.formatThrowable(t).message)
+            val httpCode = response?.code
+            val message = if (httpCode != null) {
+                "房间连接被拒绝 (HTTP $httpCode)"
+            } else {
+                NetworkErrorFormatter.formatThrowable(t).message
+            }
+            ended(webSocket, message, httpCode)
         }
 
-        private fun ended(socket: WebSocket, message: String) = synchronized(stateLock) {
+        private fun ended(socket: WebSocket, message: String, httpCode: Int? = null) = synchronized(stateLock) {
             if (!isCurrent(socket)) return@synchronized
             val wasReady = _isConnected.value
-            closeLocked(clearResumeState = !wasReady)
+            if (!wasReady && httpCode != null) {
+                opening?.completeExceptionally(TogetherHandshakeHttpException(httpCode, message))
+            }
+            val clearResume = !wasReady && (httpCode in UNRECOVERABLE_HTTP_CODES || _resumeToken.value.isNullOrBlank())
+            closeLocked(clearResumeState = clearResume)
             if (wasReady) _disconnectEvents.tryEmit(message)
             Unit
         }
@@ -1276,6 +1301,7 @@ class TogetherSocketClient @Inject constructor(
 
     companion object {
         private val ROOM_MEDIA_PATH = Regex("/media/[A-Za-z0-9_-]{1,128}(?:/audio)?")
+        private val UNRECOVERABLE_HTTP_CODES = setOf(401, 403, 404, 410)
         const val HEADER_NATIVE_CLIENT = "X-Together-Native-Client"
         private const val PROXY_FRAME_BYTES = 16L * 1024 * 1024
         const val CLIENT_HEADER_CALL = "android-v1"

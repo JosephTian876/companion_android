@@ -222,6 +222,7 @@ class PrivacySettingsStore(
 
         prefs[KEY_CALL_TALK_MODE] = updated.callTalkMode.name
         prefs[KEY_CALL_TTS_LANGUAGE] = updated.callTtsLanguage.trim().ifBlank { "follow_plugin_tts" }
+        prefs[KEY_BACKGROUND_VOICE_FGS_ENABLED] = updated.backgroundVoiceFgsEnabled
         prefs[KEY_WATCH_TOGETHER_AUTO_DUCK_AUDIO] = updated.watchTogetherAutoDuckAudio
         prefs[KEY_READER_FONT_SIZE_SP] = updated.readerFontSizeSp.coerceIn(14f, 24f)
         prefs[KEY_READER_LINE_SPACING] = updated.readerLineSpacing.name
@@ -368,6 +369,7 @@ class PrivacySettingsStore(
             // Call, Watch Together & Reader UX preferences
             callTalkMode = parseEnum(prefs[KEY_CALL_TALK_MODE], CallTalkMode.CONTINUOUS_VAD),
             callTtsLanguage = (prefs[KEY_CALL_TTS_LANGUAGE] ?: "follow_plugin_tts").trim().ifBlank { "follow_plugin_tts" },
+            backgroundVoiceFgsEnabled = prefs[KEY_BACKGROUND_VOICE_FGS_ENABLED] ?: true,
             watchTogetherAutoDuckAudio = prefs[KEY_WATCH_TOGETHER_AUTO_DUCK_AUDIO] ?: false,
             readerFontSizeSp = (prefs[KEY_READER_FONT_SIZE_SP] ?: 17f).coerceIn(14f, 24f),
             readerLineSpacing = parseEnum(prefs[KEY_READER_LINE_SPACING], ReaderLineSpacing.COMFORTABLE),
@@ -454,6 +456,7 @@ class PrivacySettingsStore(
 
         private val KEY_CALL_TALK_MODE = stringPreferencesKey("call_talk_mode")
         private val KEY_CALL_TTS_LANGUAGE = stringPreferencesKey("call_tts_language")
+        private val KEY_BACKGROUND_VOICE_FGS_ENABLED = booleanPreferencesKey("together.background_voice_fgs_enabled")
         private val KEY_WATCH_TOGETHER_AUTO_DUCK_AUDIO = booleanPreferencesKey("watch_together_auto_duck_audio")
         private val KEY_READER_FONT_SIZE_SP = floatPreferencesKey("reader_font_size_sp")
         private val KEY_READER_LINE_SPACING = stringPreferencesKey("reader_line_spacing")

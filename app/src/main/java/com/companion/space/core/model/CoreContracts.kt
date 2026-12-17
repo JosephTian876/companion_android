@@ -141,6 +141,7 @@ data class CallAudioState(
     val lastErrorCode: String? = null,
     val transcriptHistory: List<CallTranscriptEntry> = emptyList(),
     val remoteHangupRequested: Boolean = false,
+    val unrecoverableDisconnect: Boolean = false,
 )
 
 interface CallSessionController {
@@ -153,6 +154,8 @@ interface CallSessionController {
     fun setPttPressed(pressed: Boolean) {}
     fun cancelPtt() {}
     fun setCallVisible(visible: Boolean) {}
+    fun setBackgroundKeepAlive(enabled: Boolean, externalFocusManaged: Boolean = false) {}
+    fun onExternalAudioFocusChanged(paused: Boolean) {}
     suspend fun setCompanionTtsEnabled(enabled: Boolean) {}
     suspend fun setCallTtsLanguage(language: CallTtsLanguage) {}
     fun clearErrorNotice() {}
@@ -213,6 +216,7 @@ interface WatchDuckingSessionController {
     suspend fun disconnect()
     val canControlRoom: Boolean get() = false
     fun setWatchVisible(visible: Boolean) {}
+    fun setBackgroundKeepAlive(enabled: Boolean) {}
     suspend fun requestMediaAccess(): WatchMediaOffer? = null
     suspend fun resolveMedia(url: String, requestId: String, offer: WatchMediaOffer? = null) {}
     suspend fun sendPlaybackState(
@@ -325,3 +329,47 @@ interface TravelCompanionController {
 object NoOpTravelCompanionController : TravelCompanionController {
     override val travelState: StateFlow<TravelLiveSnapshot> = MutableStateFlow(TravelLiveSnapshot())
 }
+
+enum class TogetherMediaSessionKind(val wireValue: String) {
+    VOICE_CALL("voice_call"),
+    WATCH_AUDIO("watch_audio");
+
+    companion object {
+        fun fromWire(raw: String?): TogetherMediaSessionKind? =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+interface TogetherMediaServiceController {
+    fun startVoiceCall(
+        roleName: String,
+        isMuted: Boolean,
+        listenOnly: Boolean,
+        isAppInForeground: Boolean = true,
+    ): Boolean = false
+
+    fun updateVoiceCall(
+        roleName: String,
+        isMuted: Boolean,
+        statusSubtitle: String? = null,
+    ) {}
+
+    fun startWatchAudio(
+        roleName: String,
+        mediaTitle: String,
+        isPlaying: Boolean,
+        isAppInForeground: Boolean = true,
+    ): Boolean = false
+
+    fun updateWatchAudio(
+        roleName: String,
+        mediaTitle: String,
+        isPlaying: Boolean,
+    ) {}
+
+    fun stopSession(kind: TogetherMediaSessionKind? = null) {}
+
+    fun isActive(kind: TogetherMediaSessionKind): Boolean = false
+}
+
+object NoOpTogetherMediaServiceController : TogetherMediaServiceController

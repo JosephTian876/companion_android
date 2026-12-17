@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
 
     <!-- Doze-resistant heartbeat, boot recovery & notifications (incl. Android 16/17 Live Updates) -->
@@ -239,6 +241,12 @@
             android:name=".core.location.LocationShareService"
             android:exported="false"
             android:foregroundServiceType="location" />
+
+        <!-- Screen-Off Voice Call & Background Watch-Together Audio Foreground Service (Android 14-16) -->
+        <service
+            android:name=".core.audio.TogetherMediaForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
 
         <!-- Opt-in Now Playing Media Metadata Listener (NEVER reads chat notifications!) -->
         <service
