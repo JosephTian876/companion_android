@@ -310,6 +310,15 @@ class LiveUpdateNotificationManager @Inject constructor(
                 setShowBadge(false)
             },
             NotificationChannel(
+                CHANNEL_TOGETHER_MEDIA,
+                "息屏通话与后台伴听",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "保持语音通话与一起听剧在锁屏或切换应用期间持续运行，挂断即自动关闭"
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            },
+            NotificationChannel(
                 CHANNEL_GENERAL,
                 "陪伴空间提醒",
                 NotificationManager.IMPORTANCE_DEFAULT,
@@ -582,6 +591,7 @@ class LiveUpdateNotificationManager @Inject constructor(
     companion object {
         const val CHANNEL_LOCATION = "companion_location_service"
         const val CHANNEL_LIVE_UPDATES = "companion_live_updates"
+        const val CHANNEL_TOGETHER_MEDIA = "companion_together_media"
         const val CHANNEL_GENERAL = "companion_general"
 
         const val EXTRA_CATEGORY_TAG = "companion_category_tag"

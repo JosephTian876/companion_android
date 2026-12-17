@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -256,7 +257,10 @@ fun CallScreen(
                 }
                 Lifecycle.Event.ON_STOP -> {
                     val pip = (context as? android.app.Activity)?.isInPictureInPictureMode == true
-                    if (!pip) viewModel.onVisibilityChanged(false, hasMicPermission)
+                    if (!pip) {
+                        viewModel.cancelPtt()
+                        viewModel.onVisibilityChanged(false, hasMicPermission)
+                    }
                 }
                 else -> Unit
             }
@@ -278,10 +282,22 @@ fun CallScreen(
         }
     }
 
+    var hasNavigatedBack by remember { mutableStateOf(false) }
+    fun navigateBackOnce() {
+        if (!hasNavigatedBack) {
+            hasNavigatedBack = true
+            onNavigateBack()
+        }
+    }
+
     // Graceful server-requested hangup after playback finishes (`after_playback_action == "hangup"`)
-    LaunchedEffect(state.audioState.remoteHangupRequested) {
-        if (state.audioState.remoteHangupRequested) {
-            viewModel.hangUp(onNavigateBack)
+    // CallViewModel already terminates mic/FGS immediately in viewModelScope (including when locked);
+    // once visible, navigate back cleanly.
+    LaunchedEffect(state.audioState.remoteHangupRequested, state.serviceHangupRequested) {
+        if (state.serviceHangupRequested) {
+            navigateBackOnce()
+        } else if (state.audioState.remoteHangupRequested) {
+            viewModel.hangUp(::navigateBackOnce)
         }
     }
 
@@ -556,6 +572,35 @@ fun CallScreen(
                         label = "智能降噪",
                         active = state.audioState.isNoiseSuppressorActive,
                     )
+                    Surface(
+                        onClick = viewModel::toggleBackgroundVoiceKeepAlive,
+                        shape = CircleShape,
+                        color = if (state.backgroundVoiceFgsEnabled) colors.accentSoft else colors.surfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.backgroundVoiceFgsEnabled) colors.accentBorder else colors.hairlineRim,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Headphones,
+                                contentDescription = null,
+                                tint = if (state.backgroundVoiceFgsEnabled) colors.accentPrimary else colors.textTertiary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (state.backgroundVoiceFgsEnabled) "息屏保活" else "仅前台通话",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (state.backgroundVoiceFgsEnabled) colors.accentPrimary else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     Surface(
                         onClick = viewModel::toggleCompanionTts,
                         shape = CircleShape,

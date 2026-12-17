@@ -51,6 +51,13 @@ internal fun InteractionPreferences(
             { it.shortLabel }, Modifier.settingAnchor(SettingAnchorKey.APP_CALL_LANGUAGE, focus),
         ) { selected -> update { it.copy(callTtsLanguage = selected.wireValue) } }
         SimpleToggleRow(
+            title = "息屏语音通话保活服务",
+            subtitle = "锁屏或切换应用时保持语音通话与听剧不断线，挂断立即关闭省电",
+            checked = settings.backgroundVoiceFgsEnabled,
+            onCheckedChange = { selected -> update { it.copy(backgroundVoiceFgsEnabled = selected) } },
+            modifier = Modifier.settingAnchor(SettingAnchorKey.APP_CALL_BACKGROUND_SERVICE, focus),
+        )
+        SimpleToggleRow(
             title = "一起看时自动降音", subtitle = "伙伴点评时暂时调低影片音量",
             checked = settings.watchTogetherAutoDuckAudio,
             onCheckedChange = { selected -> update { it.copy(watchTogetherAutoDuckAudio = selected) } },

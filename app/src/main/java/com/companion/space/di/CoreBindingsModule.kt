@@ -1,5 +1,6 @@
 package com.companion.space.di
 
+import com.companion.space.core.audio.AndroidTogetherMediaServiceController
 import com.companion.space.core.audio.AudioDuckingController
 import com.companion.space.core.audio.FullDuplexAudioEngine
 import com.companion.space.core.audio.LocalBookImporter
@@ -9,6 +10,7 @@ import com.companion.space.core.model.CallSessionController
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LiveUpdatesController
 import com.companion.space.core.model.SystemPermissionChecker
+import com.companion.space.core.model.TogetherMediaServiceController
 import com.companion.space.core.model.TravelCompanionController
 import com.companion.space.core.model.WatchDuckingSessionController
 import com.companion.space.core.notifications.LiveUpdateNotificationManager
@@ -49,4 +51,10 @@ abstract class CoreBindingsModule {
     @Binds
     @Singleton
     abstract fun bindTravelCompanionController(impl: TravelCompanionCoordinator): TravelCompanionController
+
+    @Binds
+    @Singleton
+    abstract fun bindTogetherMediaServiceController(
+        impl: AndroidTogetherMediaServiceController,
+    ): TogetherMediaServiceController
 }

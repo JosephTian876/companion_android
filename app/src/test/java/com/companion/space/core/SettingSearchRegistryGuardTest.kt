@@ -32,8 +32,8 @@ class SettingSearchRegistryGuardTest {
     fun guard1_uniquenessAndFullCoverageOfAnchorsGamesAndDataStoreKeys() {
         val entries = SettingSearchRegistry.entries
 
-        // Exact 102 static entries (74 settings + 14 cross-page + 14 global quick; 0 hardcoded games!)
-        assertEquals("Expected exact 102 SSOT static search entries", 102, entries.size)
+        // Exact 103 static entries (75 settings + 14 cross-page + 14 global quick; 0 hardcoded games!)
+        assertEquals("Expected exact 103 SSOT static search entries", 103, entries.size)
 
         // Global ID uniqueness
         val idSet = entries.map { it.id }.toSet()
@@ -205,7 +205,8 @@ class SettingSearchRegistryGuardTest {
 
         // A settings search must not dial or fetch a room, even without a prior pairing.
         val interactionSettings = listOf(
-            "call_talk_mode", "call_tts_language", "watch_auto_duck_audio", "read_typography_sheet",
+            "call_talk_mode", "call_tts_language", "together_background_voice_fgs",
+            "watch_auto_duck_audio", "read_typography_sheet",
             "read_paper_theme", "read_eye_care_filter", "read_auto_scroll", "read_volume_page_turn",
         )
         for (id in interactionSettings) {
@@ -268,14 +269,14 @@ class SettingSearchRegistryGuardTest {
     fun guard5_safetyTieredInlineTogglesAndZeroInlineOnSensitiveOrDestructiveItems() {
         val entriesById = SettingSearchRegistry.entries.associateBy { it.id }
 
-        // Exact 11 Tier 1 + 6 Tier 2 = 17 inline toggles
+        // Exact 12 Tier 1 + 6 Tier 2 = 18 inline toggles
         val tier1Bindings = InlineToggleBinding.entries.filter { it.tier == InlineToggleTier.TIER_1_LOCAL }
         val tier2Bindings = InlineToggleBinding.entries.filter { it.tier == InlineToggleTier.TIER_2_PERMISSION_AWARE }
-        assertEquals("Expected exact 11 Tier 1 local inline toggles", 11, tier1Bindings.size)
+        assertEquals("Expected exact 12 Tier 1 local inline toggles", 12, tier1Bindings.size)
         assertEquals("Expected exact 6 Tier 2 permission-aware inline toggles", 6, tier2Bindings.size)
 
         val wiredBindings = SettingSearchRegistry.entries.mapNotNull { it.inlineToggle }
-        assertEquals("Every InlineToggleBinding must be wired exactly once", 17, wiredBindings.size)
+        assertEquals("Every InlineToggleBinding must be wired exactly once", 18, wiredBindings.size)
         assertEquals(InlineToggleBinding.entries.toSet(), wiredBindings.toSet())
 
         // High-risk, destructive, map-mode, and 5 sensitive opt-in categories MUST strictly forbid inline toggles
@@ -342,6 +343,9 @@ class SettingSearchRegistryGuardTest {
             "白名单" to setOf("life_custom_app_whitelist"),
             "护眼" to setOf("read_eye_care_filter", "read_paper_theme", "app_accent_palette"),
             "降音" to setOf("watch_auto_duck_audio"),
+            "锁屏通话" to setOf("together_background_voice_fgs"),
+            "息屏不断麦" to setOf("together_background_voice_fgs"),
+            "后台语音" to setOf("together_background_voice_fgs"),
         )
 
         val dynamicSampleGames = BuiltInGamesCatalog.all.map {

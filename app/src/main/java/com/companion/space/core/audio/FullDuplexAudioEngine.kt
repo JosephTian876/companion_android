@@ -2,9 +2,13 @@ package com.companion.space.core.audio
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -23,6 +27,7 @@ import com.companion.space.core.model.CallSessionController
 import com.companion.space.core.model.CallTalkMode
 import com.companion.space.core.model.CallTranscriptEntry
 import com.companion.space.core.model.CallTtsLanguage
+import com.companion.space.core.network.TogetherHandshakeHttpException
 import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.network.TogetherTextSanitizer
@@ -111,6 +116,12 @@ class FullDuplexAudioEngine @Inject constructor(
     @Volatile
     private var reconnectAttempt: Int = 0
 
+    @Volatile
+    private var reconnectStartedAtMs: Long = 0L
+
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var scoStateReceiver: BroadcastReceiver? = null
+
     private val heldSpeech = HoldToTalkBuffer(MAX_UTTERANCE_BYTES)
     private val captureEpoch = AtomicLong()
     private val playbackEpoch = AtomicLong()
@@ -118,6 +129,8 @@ class FullDuplexAudioEngine @Inject constructor(
         audioAvailable() && localSpeechEnabled && _state.value.isCompanionTtsEnabled
     }
     @Volatile private var visible = true
+    @Volatile private var backgroundKeepAlive = false
+    @Volatile private var externalFocusManaged = false
     @Volatile private var localSpeechEnabled = true
     @Volatile private var roomSpeechEnabled = true
     @Volatile private var memberId = ""
@@ -139,6 +152,7 @@ class FullDuplexAudioEngine @Inject constructor(
         val initialSpeakerOn = detectInitialSpeakerState()
         activeCallSession = true
         reconnectAttempt = 0
+        reconnectStartedAtMs = 0L
         idleSecondsThreshold = DEFAULT_IDLE_SECONDS
         lastActivityAtMs = System.currentTimeMillis()
         streamingReplyBuffer.clear()
@@ -158,6 +172,7 @@ class FullDuplexAudioEngine @Inject constructor(
                 lastErrorMessage = null,
                 lastErrorCode = null,
                 remoteHangupRequested = false,
+                unrecoverableDisconnect = false,
                 reconnectingInSeconds = null,
             )
         }
@@ -172,9 +187,10 @@ class FullDuplexAudioEngine @Inject constructor(
                 }
                 if (connected) {
                     reconnectAttempt = 0
+                    reconnectStartedAtMs = 0L
                     reconnectJob = null
                     touchActivity()
-                    if (activeCallFocusRequest != null) startMicrophoneCaptureOnIo()
+                    if (activeCallFocusRequest != null || externalFocusManaged) startMicrophoneCaptureOnIo()
                 } else {
                     stopCapture()
                     latestCameraFrameJpeg = null
@@ -213,6 +229,8 @@ class FullDuplexAudioEngine @Inject constructor(
     override suspend fun disconnect() {
         activeCallSession = false
         audioFocusPaused = false
+        backgroundKeepAlive = false
+        externalFocusManaged = false
         heldSpeech.cancel()
         captureEpoch.incrementAndGet()
         reconnectJob?.cancel()
@@ -276,21 +294,64 @@ class FullDuplexAudioEngine @Inject constructor(
     }
 
     private fun audioAvailable() =
-        activeCallSession && visible && !audioFocusPaused && togetherSocketClient.isConnected.value
+        activeCallSession && (visible || backgroundKeepAlive) && !audioFocusPaused && togetherSocketClient.isConnected.value
 
     private fun hasMic() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
+
+    override fun setBackgroundKeepAlive(enabled: Boolean, externalFocusManaged: Boolean) {
+        val wasExternal = this.externalFocusManaged
+        this.backgroundKeepAlive = enabled
+        this.externalFocusManaged = enabled && externalFocusManaged
+        if (this.externalFocusManaged) {
+            // Foreground service owns the call AudioFocusRequest; release local duplicate without pausing audio.
+            abandonCallAudioFocus(clearPaused = false)
+        } else if (wasExternal && activeCallSession && visible && togetherSocketClient.isConnected.value) {
+            requestCallAudioFocus()
+        }
+        if (!enabled && !visible) {
+            stopCapture()
+            latestCameraFrameJpeg = null
+            ioScope.launch { stopActivePlaybackOnIo() }
+            abandonCallAudioFocus()
+        } else if (enabled && activeCallSession && togetherSocketClient.isConnected.value) {
+            retryMicrophoneCapture()
+        }
+    }
+
+    override fun onExternalAudioFocusChanged(paused: Boolean) {
+        if (!activeCallSession) return
+        if (paused) {
+            audioFocusPaused = true
+            stopCapture()
+            ioScope.launch { stopActivePlaybackOnIo() }
+            _state.update {
+                it.copy(
+                    isCompanionSpeaking = false,
+                    isUserSpeaking = false,
+                    inputLevel = 0f,
+                    outputLevel = 0f,
+                )
+            }
+        } else {
+            audioFocusPaused = false
+            retryMicrophoneCapture()
+        }
+    }
 
     override fun setCallVisible(visible: Boolean) {
         if (this.visible == visible) return
         this.visible = visible
         if (!visible) {
-            stopCapture()
+            // Camera frames are never captured in background; audio stays live when FGS keep-alive is enabled.
             latestCameraFrameJpeg = null
-            ioScope.launch { stopActivePlaybackOnIo() }
-            abandonCallAudioFocus()
+            if (!backgroundKeepAlive) {
+                stopCapture()
+                ioScope.launch { stopActivePlaybackOnIo() }
+                abandonCallAudioFocus()
+            }
         } else if (activeCallSession && togetherSocketClient.isConnected.value) {
-            requestCallAudioFocus()
+            if (!externalFocusManaged) requestCallAudioFocus()
             retryMicrophoneCapture()
         }
     }
@@ -438,7 +499,12 @@ class FullDuplexAudioEngine @Inject constructor(
         _state.update { it.copy(reconnectingInSeconds = null, statusText = "正在重新连线…") }
         val res = togetherSocketClient.reconnect()
         if (res.isFailure && activeCallSession) {
-            scheduleReconnectCountdown("重连失败，稍后重试")
+            val err = res.exceptionOrNull()
+            if (isUnrecoverableReconnectFailure(err, err?.message)) {
+                handleUnrecoverableDisconnect(err?.message ?: "通话房间已关闭，请重新拨号")
+            } else {
+                scheduleReconnectCountdown(err?.message ?: "重连失败，稍后重试")
+            }
         }
     }
 
@@ -460,6 +526,19 @@ class FullDuplexAudioEngine @Inject constructor(
 
     private fun scheduleReconnectCountdown(reason: String) {
         if (reconnectJob?.isActive == true || !activeCallSession) return
+        if (isUnrecoverableReconnectFailure(null, reason)) {
+            handleUnrecoverableDisconnect(reason.ifBlank { "通话连接已失效，请重新拨号" })
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (reconnectStartedAtMs == 0L) {
+            reconnectStartedAtMs = now
+        }
+        val elapsedMs = (now - reconnectStartedAtMs).coerceAtLeast(0L)
+        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS || (reconnectAttempt > 0 && elapsedMs >= MAX_RECONNECT_ELAPSED_MS)) {
+            handleUnrecoverableDisconnect("网络长时间中断，通话已自动结束")
+            return
+        }
         reconnectJob = ioScope.launch {
             val backoffSec = RECONNECT_BACKOFF_SECONDS[reconnectAttempt.coerceAtMost(RECONNECT_BACKOFF_SECONDS.lastIndex)]
             reconnectAttempt++
@@ -481,8 +560,43 @@ class FullDuplexAudioEngine @Inject constructor(
             val res = togetherSocketClient.reconnect()
             if (res.isFailure && activeCallSession) {
                 reconnectJob = null
-                scheduleReconnectCountdown(reason)
+                val err = res.exceptionOrNull()
+                val totalElapsed = (System.currentTimeMillis() - reconnectStartedAtMs).coerceAtLeast(0L)
+                if (isUnrecoverableReconnectFailure(err, err?.message)) {
+                    handleUnrecoverableDisconnect(err?.message ?: "通话房间已失效，请重新拨号")
+                } else if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS || totalElapsed >= MAX_RECONNECT_ELAPSED_MS) {
+                    handleUnrecoverableDisconnect("多次重连失败，已自动释放麦克风并结束通话")
+                } else {
+                    scheduleReconnectCountdown(reason)
+                }
             }
+        }
+    }
+
+    private fun handleUnrecoverableDisconnect(message: String) {
+        activeCallSession = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        idleWatchJob?.cancel()
+        idleWatchJob = null
+        stopCapture()
+        latestCameraFrameJpeg = null
+        ioScope.launch { stopActivePlaybackOnIo() }
+        restoreAudioMode()
+        togetherSocketClient.disconnect(clearResumeState = true)
+        _state.update {
+            it.copy(
+                isConnected = false,
+                reconnectingInSeconds = null,
+                isCompanionSpeaking = false,
+                isUserSpeaking = false,
+                inputLevel = 0f,
+                outputLevel = 0f,
+                lastErrorCode = "reconnect_exhausted",
+                lastErrorMessage = message,
+                statusText = message,
+                unrecoverableDisconnect = true,
+            )
         }
     }
 
@@ -544,20 +658,89 @@ class FullDuplexAudioEngine @Inject constructor(
         }
     }
 
-    private fun abandonCallAudioFocus() {
+    private fun abandonCallAudioFocus(clearPaused: Boolean = true) {
         val am = audioManager ?: return
         val req = activeCallFocusRequest ?: return
         activeCallFocusRequest = null
-        audioFocusPaused = false
+        if (clearPaused) audioFocusPaused = false
         runCatching { am.abandonAudioFocusRequest(req) }
     }
 
     private fun configureCommunicationAudioMode(speakerOn: Boolean) {
         val am = audioManager ?: return
         previousAudioMode = am.mode
-        requestCallAudioFocus()
+        if (!externalFocusManaged) {
+            requestCallAudioFocus()
+        }
         runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+        registerAudioRouteCallbacks(am)
         applyAudioRouting(speakerOn)
+    }
+
+    private fun registerAudioRouteCallbacks(am: AudioManager) {
+        if (audioDeviceCallback == null) {
+            val callback = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    if (!activeCallSession || addedDevices.isNullOrEmpty()) return
+                    val headsetAdded = addedDevices.any { isExternalHeadsetDeviceType(it.type) }
+                    if (headsetAdded) {
+                        _state.update { it.copy(isSpeakerOn = false) }
+                        applyAudioRouting(speakerOn = false)
+                    }
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    if (!activeCallSession || removedDevices.isNullOrEmpty()) return
+                    val headsetRemoved = removedDevices.any { isExternalHeadsetDeviceType(it.type) }
+                    if (headsetRemoved) {
+                        applyAudioRouting(speakerOn = _state.value.isSpeakerOn)
+                    }
+                }
+            }
+            runCatching {
+                am.registerAudioDeviceCallback(callback, null)
+                audioDeviceCallback = callback
+            }
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && scoStateReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (!activeCallSession || intent?.action != AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED) return
+                    val scoState = intent.getIntExtra(
+                        AudioManager.EXTRA_SCO_AUDIO_STATE,
+                        AudioManager.SCO_AUDIO_STATE_DISCONNECTED,
+                    )
+                    if (scoState == AudioManager.SCO_AUDIO_STATE_DISCONNECTED && legacyBtScoStarted) {
+                        legacyBtScoStarted = false
+                        @Suppress("DEPRECATION")
+                        runCatching { audioManager?.isBluetoothScoOn = false }
+                        applyAudioRouting(speakerOn = _state.value.isSpeakerOn)
+                    }
+                }
+            }
+            runCatching {
+                ContextCompat.registerReceiver(
+                    context,
+                    receiver,
+                    IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                scoStateReceiver = receiver
+            }
+        }
+    }
+
+    private fun unregisterAudioRouteCallbacks(am: AudioManager?) {
+        val cb = audioDeviceCallback
+        audioDeviceCallback = null
+        if (cb != null && am != null) {
+            runCatching { am.unregisterAudioDeviceCallback(cb) }
+        }
+        val receiver = scoStateReceiver
+        scoStateReceiver = null
+        if (receiver != null) {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
     }
 
     private fun applyAudioRouting(speakerOn: Boolean) {
@@ -610,7 +793,9 @@ class FullDuplexAudioEngine @Inject constructor(
     }
 
     private fun restoreAudioMode() {
-        val am = audioManager ?: return
+        val am = audioManager
+        unregisterAudioRouteCallbacks(am)
+        if (am == null) return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 am.clearCommunicationDevice()
@@ -1329,7 +1514,13 @@ class FullDuplexAudioEngine @Inject constructor(
                     if (activeMediaTempFile === tmpFile) activeMediaTempFile = null
                     runCatching { mp.release() }
                     runCatching { tmpFile.delete() }
-                    _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+                    _state.update {
+                        it.copy(
+                            isCompanionSpeaking = false,
+                            outputLevel = 0f,
+                            remoteHangupRequested = it.remoteHangupRequested || hangupAfterPlayback,
+                        )
+                    }
                     true
                 }
                 prepare()
@@ -1345,7 +1536,13 @@ class FullDuplexAudioEngine @Inject constructor(
             activeMediaPlayer = null
             if (activeMediaTempFile === tmpFile) activeMediaTempFile = null
             runCatching { tmpFile.delete() }
-            _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+            _state.update {
+                it.copy(
+                    isCompanionSpeaking = false,
+                    outputLevel = 0f,
+                    remoteHangupRequested = it.remoteHangupRequested || hangupAfterPlayback,
+                )
+            }
         }
     }
 
@@ -1371,23 +1568,47 @@ class FullDuplexAudioEngine @Inject constructor(
         private const val MAX_CONSECUTIVE_READ_ERRORS = 5
         private const val DEFAULT_IDLE_SECONDS = 120
         private const val MAX_TRANSCRIPT_HISTORY = 100
+        internal const val MAX_RECONNECT_ATTEMPTS = 6
+        internal const val MAX_RECONNECT_ELAPSED_MS = 90_000L
         private val RECONNECT_BACKOFF_SECONDS = intArrayOf(2, 4, 8, 15)
+        private val UNRECOVERABLE_HTTP_CODES = setOf(401, 403, 404, 410)
+        private val UNRECOVERABLE_MESSAGE_MARKERS = listOf(
+            "配对已变化",
+            "登录状态已变化",
+            "房间票据已失效",
+            "房间拒绝了连接",
+            "尚未建立房间连接",
+            "请重新进入房间",
+            "HTTP 401",
+            "HTTP 403",
+            "HTTP 404",
+            "HTTP 410",
+        )
+
+        internal fun isUnrecoverableReconnectFailure(error: Throwable?, reason: String?): Boolean {
+            if (error is TogetherHandshakeHttpException && error.httpCode in UNRECOVERABLE_HTTP_CODES) {
+                return true
+            }
+            val combined = listOfNotNull(error?.message, reason).joinToString(" ")
+            return UNRECOVERABLE_MESSAGE_MARKERS.any { combined.contains(it, ignoreCase = true) }
+        }
+
+        internal fun isExternalHeadsetDeviceType(type: Int): Boolean =
+            type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                type == AudioDeviceInfo.TYPE_HEARING_AID
 
         /**
          * Pure JVM-testable headset-aware default speaker routing policy:
          * respects wired/USB/Bluetooth headsets instead of forcing speakerphone on call connect.
          */
         fun resolveInitialSpeakerState(connectedOutputDeviceTypes: Collection<Int>): Boolean {
-            val hasExternalHeadset = connectedOutputDeviceTypes.any { type ->
-                type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-                    type == AudioDeviceInfo.TYPE_USB_DEVICE ||
-                    type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                    type == AudioDeviceInfo.TYPE_HEARING_AID
-            }
+            val hasExternalHeadset = connectedOutputDeviceTypes.any(::isExternalHeadsetDeviceType)
             return !hasExternalHeadset
         }
     }
