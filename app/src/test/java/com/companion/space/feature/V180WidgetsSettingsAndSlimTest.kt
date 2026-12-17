@@ -98,16 +98,16 @@ class V180WidgetsSettingsAndSlimTest {
 
     @Test
     fun appVersionAndSlimReleaseLiteConfig_meetV180InPlaceUpgradeStandards() {
-        assertEquals(10006, BuildConfig.VERSION_CODE)
+        assertEquals(10007, BuildConfig.VERSION_CODE)
         assertTrue(
-            "Expected versionName starting with 1.0.0-beta.7 but got ${BuildConfig.VERSION_NAME}",
-            BuildConfig.VERSION_NAME.startsWith("1.0.0-beta.7"),
+            "Expected versionName starting with 1.0.0-beta.8 but got ${BuildConfig.VERSION_NAME}",
+            BuildConfig.VERSION_NAME.startsWith("1.0.0-beta.8"),
         )
 
         val appDir = resolveAppDir()
         val buildGradle = File(appDir, "build.gradle.kts").readText()
-        assertTrue(buildGradle.contains("versionCode = 10006"))
-        assertTrue(buildGradle.contains("versionName = \"1.0.0-beta.7\""))
+        assertTrue(buildGradle.contains("versionCode = 10007"))
+        assertTrue(buildGradle.contains("versionName = \"1.0.0-beta.8\""))
         assertTrue(buildGradle.contains("localeFilters += listOf(\"zh\", \"zh-rCN\", \"zh-rTW\", \"en\")"))
         assertTrue(buildGradle.contains("create(\"releaseLite\")"))
         assertTrue(buildGradle.contains("keystore.properties"))
