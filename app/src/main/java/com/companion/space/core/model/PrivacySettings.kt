@@ -290,6 +290,7 @@ data class PrivacySettings(
     val dayWallpaperPath: String = "",
     val nightWallpaperPath: String = "",
     val atmosphereParticlesEnabled: Boolean = true,
+    val showCottageScheduleCapsule: Boolean = true,
     val hapticIntensity: HapticIntensity = HapticIntensity.STANDARD,
     val liveUpdatesEnabled: Boolean = true,
 
@@ -313,6 +314,7 @@ data class PrivacySettings(
     val trustedCleartextHosts: List<String> = emptyList(),
     val deviceName: String = "",
     val customRoleAlias: String = "",
+    val customUpdateMirrorUrl: String = "",
 ) {
     /** An explicit pairing starts with its own grants. Personal files stay on this device. */
     fun withoutPairingGrants() = copy(
@@ -411,6 +413,7 @@ fun PrivacySettings.withDefaultAppearance(): PrivacySettings {
         dayWallpaperPath = "",
         nightWallpaperPath = "",
         atmosphereParticlesEnabled = defaults.atmosphereParticlesEnabled,
+        showCottageScheduleCapsule = defaults.showCottageScheduleCapsule,
         readerFontSizeSp = defaults.readerFontSizeSp,
         readerLineSpacing = defaults.readerLineSpacing,
         readerFontChoice = defaults.readerFontChoice,

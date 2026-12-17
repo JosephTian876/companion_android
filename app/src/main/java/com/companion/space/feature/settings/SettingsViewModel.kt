@@ -1045,6 +1045,16 @@ class SettingsViewModel private constructor(
         }
     }
 
+    fun setShowCottageScheduleCapsule(enabled: Boolean) {
+        viewModelScope.launch {
+            privacySettingsRepository.update { it.copy(showCottageScheduleCapsule = enabled) }
+            appContext?.let { ctx ->
+                runCatching { WidgetStateStore.updateShowCottageScheduleCapsule(ctx, enabled) }
+            }
+            hapticEngine.perform(HapticEmotion.TAB_TICK)
+        }
+    }
+
     private var hapticEdit = 0L
     private val hapticWrites = Mutex()
 

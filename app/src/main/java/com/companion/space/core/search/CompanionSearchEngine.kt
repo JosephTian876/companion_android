@@ -37,6 +37,7 @@ data class SearchDocument<T>(
     val synonyms: List<String> = emptyList(),
     val priorityBoost: Int = 0,
     val body: String = "",
+    val internalKeys: List<String> = emptyList(),
 )
 
 data class SearchHit<T>(
@@ -75,6 +76,7 @@ class CompanionSearchEngine<T>(
         val subtitleProfile: CompanionPinyinTable.PinyinProfile,
         val groupCompact: String,
         val synonyms: List<IndexedSynonym>,
+        val internalKeysCompact: List<String>,
     )
 
     private val indexedDocs: List<IndexedDoc<T>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -196,6 +198,13 @@ class CompanionSearchEngine<T>(
                 }
                 consider(TokenMatch(score, SearchMatchKind.SYNONYM, "命中：${syn.raw}", null))
             }
+        }
+
+        // Exact normalized internal key lookup (e.g. pasting `home.show_cottage_schedule_capsule`
+        // copied from Cottage WebUI): matches at high precision without ever leaking raw key names
+        // into the user-visible `matchReason` badge.
+        if (item.internalKeysCompact.any { it == token }) {
+            consider(TokenMatch(800, SearchMatchKind.SYNONYM, "设置项精准匹配", null))
         }
 
         if (item.subtitleCompact.contains(token) || item.doc.body.contains(token, ignoreCase = true)) {
@@ -386,6 +395,10 @@ class CompanionSearchEngine<T>(
                     profile = CompanionPinyinTable.buildProfile(syn, maxVariants = 4),
                 )
             }
+        val internalKeysCompact = doc.internalKeys
+            .map(::normalizeCompact)
+            .filter { it.isNotEmpty() }
+            .distinct()
         return IndexedDoc(
             doc = doc,
             titleCompact = titleCompact,
@@ -396,6 +409,7 @@ class CompanionSearchEngine<T>(
             subtitleProfile = subProfile,
             groupCompact = grpCompact,
             synonyms = indexedSyns,
+            internalKeysCompact = internalKeysCompact,
         )
     }
 

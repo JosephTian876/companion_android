@@ -168,6 +168,7 @@ class MainActivity : ComponentActivity() {
                 dynamicAvatarSeedColor,
                 settings.accentPalette,
                 settings.themeMode,
+                settings.showCottageScheduleCapsule,
             ) {
                 val nextSeedArgb = if (settings.dynamicAvatarThemeEnabled && dynamicAvatarSeedColor != null) {
                     AvatarDynamicThemeEngine.toOpaqueArgb(dynamicAvatarSeedColor).toLong() and 0xFFFFFFFFL
@@ -179,7 +180,8 @@ class MainActivity : ComponentActivity() {
                     current.customAvatar != settings.customAvatarPath.isNotBlank() ||
                         current.accentPaletteName != settings.accentPalette.name ||
                         current.themeModeName != settings.themeMode.name ||
-                        current.dynamicSeedArgb != nextSeedArgb
+                        current.dynamicSeedArgb != nextSeedArgb ||
+                        current.showCottageScheduleCapsule != settings.showCottageScheduleCapsule
                 }
                 if (needsSync) {
                     runCatching {
@@ -190,6 +192,7 @@ class MainActivity : ComponentActivity() {
                             dynamicSeedArgb = nextSeedArgb,
                             clearDynamicSeed = nextSeedArgb == null,
                             customAvatarPath = settings.customAvatarPath,
+                            showCottageScheduleCapsule = settings.showCottageScheduleCapsule,
                         )
                     }
                 }

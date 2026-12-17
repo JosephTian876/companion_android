@@ -94,9 +94,12 @@ class CompanionDashboardWidget : GlanceAppWidget() {
         openCallIntent: Intent,
         openThirdIntent: Intent,
     ) {
-        val tier = WidgetResponsiveLayout.resolveDashboardTier(LocalSize.current)
+        val currentSize = LocalSize.current
+        val tier = WidgetResponsiveLayout.resolveDashboardTier(currentSize)
         val isCompact = tier == WidgetLayoutTier.COMPACT
         val isExpanded = tier == WidgetLayoutTier.EXPANDED
+        val activeSchedule = snapshot.effectiveCottageSchedule()
+        val isMediumTight = !isCompact && !isExpanded && activeSchedule != null && currentSize.height < 290.dp
 
         Column(
             modifier = GlanceModifier
@@ -104,7 +107,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                 .background(palette.bgColor)
                 .cornerRadius(BotanicalRadius.Stage)
                 .clickable(actionStartActivity(openHomeIntent))
-                .padding(if (isCompact) 12.dp else 16.dp),
+                .padding(if (isCompact || isMediumTight) 12.dp else 16.dp),
         ) {
             // Header: companion avatar + identity + 1-tap silent refresh + mood pill
             Row(
@@ -116,7 +119,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                     moodEmoji = snapshot.moodEmoji,
                     roleName = snapshot.roleName,
                     palette = palette,
-                    sizeDp = if (isCompact) 36.dp else 42.dp,
+                    sizeDp = if (isCompact || isMediumTight) 36.dp else 42.dp,
                 )
 
                 Spacer(modifier = GlanceModifier.width(10.dp))
@@ -179,7 +182,75 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                 }
             }
 
-            Spacer(modifier = GlanceModifier.height(if (isCompact) 8.dp else 10.dp))
+            Spacer(modifier = GlanceModifier.height(if (isCompact || isMediumTight) 6.dp else 10.dp))
+
+            // Cottage ongoing schedule capsule (explicit schedules only, expiry-aware & anti-clipping)
+            if (activeSchedule != null) {
+                val capsulePalette = BotanicalGlanceThemeResolver.resolveScheduleCapsulePalette(
+                    snapshot = snapshot,
+                    resolvedThemeMode = palette.themeMode,
+                )
+                val scheduleMeta = listOf(
+                    activeSchedule.timeRange,
+                    activeSchedule.progress,
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+                val singleLineCapsule = isCompact || isMediumTight
+
+                Row(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .background(capsulePalette.containerBg)
+                        .cornerRadius(BotanicalRadius.Panel)
+                        .padding(horizontal = 10.dp, vertical = if (singleLineCapsule) 5.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = GlanceModifier
+                            .background(capsulePalette.badgeBg)
+                            .cornerRadius(BotanicalRadius.SubCard)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = activeSchedule.badgeLabel,
+                            style = TextStyle(
+                                color = capsulePalette.badgeInk,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(modifier = GlanceModifier.width(8.dp))
+                    Column(modifier = GlanceModifier.defaultWeight()) {
+                        val compactTitle = if (singleLineCapsule && scheduleMeta.isNotBlank()) {
+                            "${activeSchedule.title} · $scheduleMeta"
+                        } else {
+                            activeSchedule.title
+                        }
+                        Text(
+                            text = compactTitle,
+                            style = TextStyle(
+                                color = capsulePalette.primaryInk,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            maxLines = 1,
+                        )
+                        if (scheduleMeta.isNotBlank() && !singleLineCapsule) {
+                            Text(
+                                text = scheduleMeta,
+                                style = TextStyle(
+                                    color = capsulePalette.secondaryInk,
+                                    fontSize = 12.sp,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = GlanceModifier.height(if (singleLineCapsule) 6.dp else 8.dp))
+            }
 
             // Quote card
             Column(
@@ -187,14 +258,14 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                     .fillMaxWidth()
                     .background(palette.cardColor)
                     .cornerRadius(BotanicalRadius.Panel)
-                    .padding(if (isCompact) 10.dp else 12.dp),
+                    .padding(if (isMediumTight) 8.dp else if (isCompact) 10.dp else 12.dp),
             ) {
                 Text(
                     text = "“${snapshot.shortQuote}”",
                     style = TextStyle(color = palette.primaryInk, fontSize = 13.sp),
-                    maxLines = if (isCompact) 1 else if (isExpanded) 3 else 2,
+                    maxLines = if (isCompact || isMediumTight) 1 else if (isExpanded) 3 else 2,
                 )
-                Spacer(modifier = GlanceModifier.height(5.dp))
+                Spacer(modifier = GlanceModifier.height(if (isMediumTight) 3.dp else 5.dp))
                 val syncTime = snapshot.syncLabel()
                 val weatherSummary = listOf(
                     snapshot.companionCity,
@@ -211,7 +282,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
             }
 
             if (!isCompact) {
-                Spacer(modifier = GlanceModifier.height(10.dp))
+                Spacer(modifier = GlanceModifier.height(if (isMediumTight) 6.dp else 10.dp))
 
                 // Two info tiles: Anniversary / Companion Moment & Optional Steps
                 Row(modifier = GlanceModifier.fillMaxWidth()) {
@@ -220,7 +291,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                             .defaultWeight()
                             .background(palette.cardColor)
                             .cornerRadius(BotanicalRadius.Panel)
-                            .padding(10.dp),
+                            .padding(if (isMediumTight) 7.dp else 10.dp),
                     ) {
                         val leftTitle = when {
                             snapshot.nextAnniversaryTitle.isNotBlank() -> "✨ ${snapshot.nextAnniversaryTitle}"
@@ -232,7 +303,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                             style = TextStyle(color = palette.secondaryInk, fontSize = 12.sp),
                             maxLines = 1,
                         )
-                        Spacer(modifier = GlanceModifier.height(4.dp))
+                        Spacer(modifier = GlanceModifier.height(if (isMediumTight) 2.dp else 4.dp))
                         val formattedDist = snapshot.formattedDistanceKm()
                         val mainMetric = when {
                             snapshot.nextAnniversaryDays == 0L -> "就在今天"
@@ -258,14 +329,14 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                             .defaultWeight()
                             .background(palette.cardColor)
                             .cornerRadius(BotanicalRadius.Panel)
-                            .padding(10.dp),
+                            .padding(if (isMediumTight) 7.dp else 10.dp),
                     ) {
                         Text(
                             text = "🐾 今日守护",
                             style = TextStyle(color = palette.secondaryInk, fontSize = 12.sp),
                             maxLines = 1,
                         )
-                        Spacer(modifier = GlanceModifier.height(4.dp))
+                        Spacer(modifier = GlanceModifier.height(if (isMediumTight) 2.dp else 4.dp))
                         val rightMetric = snapshot.effectiveTodaySteps()?.let { "$it 步" }
                             ?: if (snapshot.mapEnabled && snapshot.userCity.isNotBlank()) {
                                 snapshot.userCity
@@ -285,7 +356,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                 }
             }
 
-            Spacer(modifier = GlanceModifier.height(if (isCompact) 8.dp else 12.dp))
+            Spacer(modifier = GlanceModifier.height(if (isMediumTight) 6.dp else if (isCompact) 8.dp else 12.dp))
 
             // Quick interactive action row (0 dead buttons!)
             Row(modifier = GlanceModifier.fillMaxWidth()) {
@@ -295,7 +366,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                         .background(palette.accentBg)
                         .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionStartActivity(openMomentIntent))
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = if (isMediumTight) 7.dp else 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
@@ -317,7 +388,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                         .background(palette.pillBg)
                         .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionStartActivity(openCallIntent))
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = if (isMediumTight) 7.dp else 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
@@ -339,7 +410,7 @@ class CompanionDashboardWidget : GlanceAppWidget() {
                         .background(palette.pillBg)
                         .cornerRadius(BotanicalRadius.SubCard)
                         .clickable(actionStartActivity(openThirdIntent))
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = if (isMediumTight) 7.dp else 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(

@@ -46,6 +46,7 @@ enum class SettingAnchorKey(
     APP_ICON_CUSTOMIZER(SettingsHubCategory.APPEARANCE),
     APP_ICON_PIN_AVATAR(SettingsHubCategory.APPEARANCE),
     APP_ATMOSPHERE_PARTICLES(SettingsHubCategory.APPEARANCE),
+    APP_HOME_COTTAGE_SCHEDULE_CAPSULE(SettingsHubCategory.APPEARANCE),
     APP_HAPTIC_INTENSITY(SettingsHubCategory.APPEARANCE),
     APP_LIVE_UPDATES(SettingsHubCategory.APPEARANCE),
     APP_CALL_MODE(SettingsHubCategory.APPEARANCE),
@@ -63,8 +64,11 @@ enum class SettingAnchorKey(
     LIFE_HEALTH_STEPS(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_HEALTH_MASTER),
     LIFE_HEALTH_SLEEP(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_HEALTH_MASTER),
     LIFE_HEALTH_HEART_RATE(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_HEALTH_MASTER),
+    LIFE_HEALTH_AVERAGE_RATE(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_HEALTH_MASTER),
     LIFE_HEALTH_BLOOD_PRESSURE(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_HEALTH_MASTER),
     LIFE_HEALTH_EXERCISE(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_HEALTH_MASTER),
+    LIFE_HEALTH_WORKOUT_DETAILS(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_HEALTH_EXERCISE),
+    LIFE_HEALTH_BACKGROUND(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_HEALTH_MASTER),
     LIFE_HEALTH_PERMISSIONS_SYNC(SettingsHubCategory.LIFE_HEALTH, parentMasterAnchor = LIFE_HEALTH_MASTER),
 
     LIFE_NOW_PLAYING(SettingsHubCategory.LIFE_HEALTH),
@@ -223,6 +227,7 @@ enum class InlineToggleBinding(val tier: InlineToggleTier) {
     // Tier 1: Pure local switches (10)
     DYNAMIC_AVATAR_THEME(InlineToggleTier.TIER_1_LOCAL),
     ATMOSPHERE_PARTICLES(InlineToggleTier.TIER_1_LOCAL),
+    HOME_COTTAGE_SCHEDULE_CAPSULE(InlineToggleTier.TIER_1_LOCAL),
     LIVE_UPDATES(InlineToggleTier.TIER_1_LOCAL),
     GENTLE_ROUTINE(InlineToggleTier.TIER_1_LOCAL),
     ACTIVITY_PRIVACY(InlineToggleTier.TIER_1_LOCAL),
@@ -531,6 +536,18 @@ object SettingSearchRegistry {
             inlineToggle = InlineToggleBinding.ATMOSPHERE_PARTICLES,
         ),
         SearchCatalogEntry(
+            id = "app_home_cottage_schedule_capsule",
+            title = "首页与小组件显示小屋日程",
+            subtitle = "在首页卡片与桌面大号小组件展示陪伴小屋今日进行中日程胶囊",
+            groupLabel = "视觉与感官",
+            bucket = SearchResultBucket.SETTINGS,
+            synonyms = listOf("桌面日程", "进行中活动", "小组件日程", "小屋日程", "今日日程", "日程胶囊", "首页日程", "zmrc", "rc"),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.APP_HOME_COTTAGE_SCHEDULE_CAPSULE),
+            anchorKey = SettingAnchorKey.APP_HOME_COTTAGE_SCHEDULE_CAPSULE,
+            inlineToggle = InlineToggleBinding.HOME_COTTAGE_SCHEDULE_CAPSULE,
+            priorityBoost = 40,
+        ),
+        SearchCatalogEntry(
             id = "app_haptic_intensity",
             title = "触觉反馈强度与试震",
             subtitle = "按喜好调整关闭、轻柔或标准震动手感并现场试震",
@@ -600,6 +617,16 @@ object SettingSearchRegistry {
             anchorKey = SettingAnchorKey.LIFE_HEALTH_HEART_RATE,
         ),
         SearchCatalogEntry(
+            id = "life_health_average_rate",
+            title = "24小时平均心率",
+            subtitle = "单独读取常规心率摘要，仅同步平均值给伙伴",
+            groupLabel = "生活感知",
+            bucket = SearchResultBucket.SETTINGS,
+            synonyms = listOf("平均心率", "常规心率", "心率均值", "全天心率", "pjxl"),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.LIFE_HEALTH_AVERAGE_RATE),
+            anchorKey = SettingAnchorKey.LIFE_HEALTH_AVERAGE_RATE,
+        ),
+        SearchCatalogEntry(
             id = "life_health_blood_pressure",
             title = "血压记录",
             subtitle = "读取收缩压与舒张压摘要，关照身体变化",
@@ -618,6 +645,26 @@ object SettingSearchRegistry {
             synonyms = listOf("运动", "跑步", "健身", "骑行", "锻炼", "体能"),
             destination = SearchDestination.SettingsAnchor(SettingAnchorKey.LIFE_HEALTH_EXERCISE),
             anchorKey = SettingAnchorKey.LIFE_HEALTH_EXERCISE,
+        ),
+        SearchCatalogEntry(
+            id = "life_health_workout_details",
+            title = "同步当天运动明细",
+            subtitle = "包含今天最近多次运动的类型、开始时间与时长",
+            groupLabel = "生活感知",
+            bucket = SearchResultBucket.SETTINGS,
+            synonyms = listOf("运动明细", "健身详情", "跑步记录", "运动详情", "ydmx"),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.LIFE_HEALTH_WORKOUT_DETAILS),
+            anchorKey = SettingAnchorKey.LIFE_HEALTH_WORKOUT_DETAILS,
+        ),
+        SearchCatalogEntry(
+            id = "life_health_background",
+            title = "后台读取健康摘要",
+            subtitle = "退出页面后按需同步已勾选的健康步数与睡眠摘要",
+            groupLabel = "生活感知",
+            bucket = SearchResultBucket.SETTINGS,
+            synonyms = listOf("后台健康", "后台同步健康", "健康后台读取", "锁屏计步", "htjk"),
+            destination = SearchDestination.SettingsAnchor(SettingAnchorKey.LIFE_HEALTH_BACKGROUND),
+            anchorKey = SettingAnchorKey.LIFE_HEALTH_BACKGROUND,
         ),
         SearchCatalogEntry(
             id = "life_health_permissions_sync",
@@ -1535,14 +1582,17 @@ object SettingSearchRegistry {
         }
     }
 
-    /** Explicit audit map linking persisted PrivacySettings preference keys to SSOT search entries. */
+    /** Explicit audit map linking every user-facing persisted DataStore key to its SSOT search entry. */
     val REGISTRY_COVERED_DATASTORE_KEYS: Map<String, String> = mapOf(
         "health_connect_enabled" to "life_health_master",
         "health_steps_enabled" to "life_health_steps",
         "health_sleep_enabled" to "life_health_sleep",
         "health_heart_rate_enabled" to "life_health_heart_rate",
+        "health_average_rate_enabled" to "life_health_average_rate",
         "health_blood_pressure_enabled" to "life_health_blood_pressure",
         "health_exercise_enabled" to "life_health_exercise",
+        "health_workout_details_enabled" to "life_health_workout_details",
+        "health_background_enabled" to "life_health_background",
         "now_playing_enabled" to "life_now_playing",
         "gentle_routine_enabled" to "life_gentle_routine",
         "screen_heartbeat_enabled" to "life_screen_heartbeat",
@@ -1557,9 +1607,12 @@ object SettingSearchRegistry {
         "life_signal_persist_transient" to "life_signals_transient_ttl",
         "system_context_signals_enabled" to "life_system_context_master",
         "proactive_travel_mode" to "life_outing_greeting",
+        "travel_reaction_mode" to "life_outing_greeting",
         "unified_travel_mode" to "life_outing_greeting",
         "home_wifi_anchor_hash" to "life_wifi_anchors",
+        "home_wifi_anchor_label" to "life_wifi_anchors",
         "work_wifi_anchor_hash" to "life_wifi_anchors",
+        "work_wifi_anchor_label" to "life_wifi_anchors",
         "location_sharing_enabled" to "life_location_sharing",
         "location_share_mode" to "life_location_sharing",
         "location_paused_until_epoch_ms" to "loc_stealth_one_hour",
@@ -1578,6 +1631,7 @@ object SettingSearchRegistry {
         "day_wallpaper_path" to "app_day_wallpaper",
         "night_wallpaper_path" to "app_night_wallpaper",
         "atmosphere_particles_enabled" to "app_atmosphere_particles",
+        "home.show_cottage_schedule_capsule" to "app_home_cottage_schedule_capsule",
         "haptic_intensity" to "app_haptic_intensity",
         "live_updates_enabled" to "app_live_updates",
         "call_talk_mode" to "call_talk_mode",
@@ -1591,7 +1645,46 @@ object SettingSearchRegistry {
         "reader_eye_care_filter" to "read_eye_care_filter",
         "reader_auto_scroll" to "read_auto_scroll",
         "reader_volume_key_page_turn" to "read_volume_page_turn",
+        "gateway_base_url" to "conn_pairing",
+        "gateway_fallback_urls" to "conn_pairing",
+        "trusted_cleartext_hosts" to "conn_pairing",
+        "device_name" to "conn_paired_devices",
         "custom_role_alias" to "conn_role_alias",
+        "about.custom_update_mirror_url" to "priv_check_update",
+    )
+
+    /**
+     * Explicit Gate E allowlist of strictly non-user-facing internal runtime, cryptographic,
+     * grant-revocation, hardware step calibration, and geofence dwell-tracking DataStore keys.
+     *
+     * Any new user-facing preference key added anywhere in `app/src/main/java` MUST be registered
+     * in [REGISTRY_COVERED_DATASTORE_KEYS] (never dumped here); `SettingSearchRegistryGuardTest`
+     * enforces bidirectional set equality (`ALL_DATASTORE_KEYS == COVERED U INTERNAL`).
+     */
+    val INTERNAL_RUNTIME_DATASTORE_KEYS: Map<String, String> = mapOf(
+        // PrivacySettingsStore internal pairing/grant/salt/baseline state
+        "step_grant" to "Internal UUID grant token invalidating stale hardware step uploads across toggles/pairings",
+        "location_grant_id" to "Internal UUID grant token invalidating stale background location work across toggles/pairings",
+        "wifi_anchor_salt" to "Internal per-device cryptographic salt for salted SHA-256 Wi-Fi SSID anchor hashing",
+        "wifi_anchor_last_confirmed" to "Internal cold-start Wi-Fi anchor baseline preventing false arrived_home alerts",
+        "wifi_anchor_last_left_home_ms" to "Internal last-left-home timestamp guarding cold-start Wi-Fi anchor transitions",
+        "pairing_id" to "Internal active pairing scope identifier managed automatically by pairing/sign-out lifecycle",
+        // HealthStateStore internal hardware TYPE_STEP_COUNTER calibration & cached summary
+        "step_estimated" to "Internal flag tracking whether today's hardware step count is estimated",
+        "hw_step_date_iso" to "Internal local ISO date bucket for hardware step counter midnight rollover",
+        "hw_step_baseline_raw" to "Internal daily baseline reading from Android TYPE_STEP_COUNTER sensor",
+        "hw_step_last_raw" to "Internal last raw sensor reading used to detect device reboot counter resets",
+        "hw_step_accumulated_reboot" to "Internal accumulated step subtotal across device reboots within the same day",
+        "hw_step_last_boot_count" to "Internal Settings.Global.BOOT_COUNT cache for reboot detection",
+        "hw_step_today_steps" to "Internal cached daily hardware step count snapshot",
+        "hw_step_updated_at_ms" to "Internal timestamp of the latest hardware step counter sample",
+        "health_summary_snapshot_json" to "Internal cached HealthSummarySnapshot JSON payload for offline UI hydration",
+        // GeofenceStateStore internal dwell-state persistence
+        "active_place_id" to "Internal currently occupied saved place ID for geofence dwell tracking",
+        "active_place_entered_at_ms" to "Internal geofence entry timestamp for dwell duration checks",
+        "dwell_reported_for_place_id" to "Internal deduplication marker preventing repeat dwell reports for the same stay",
+        "last_confirmed_place_name" to "Internal cached display name of the last confirmed geofence place",
+        "last_confirmed_place_kind" to "Internal cached place category of the last confirmed geofence place",
     )
 
     private val groupOrderMap = mapOf(
@@ -1606,6 +1699,14 @@ object SettingSearchRegistry {
         "小游戏" to 8,
     )
 
+    private val internalKeysByEntryId: Map<String, List<String>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val grouped = LinkedHashMap<String, MutableList<String>>()
+        REGISTRY_COVERED_DATASTORE_KEYS.forEach { (prefKey, entryId) ->
+            grouped.getOrPut(entryId) { mutableListOf() }.add(prefKey)
+        }
+        grouped
+    }
+
     private val engine: CompanionSearchEngine<SearchCatalogEntry> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         CompanionSearchEngine(
             entries.map { entry ->
@@ -1618,6 +1719,7 @@ object SettingSearchRegistry {
                     groupOrder = groupOrderMap[entry.groupLabel] ?: 9,
                     synonyms = entry.synonyms,
                     priorityBoost = entry.priorityBoost,
+                    internalKeys = internalKeysByEntryId[entry.id].orEmpty(),
                 )
             },
         )

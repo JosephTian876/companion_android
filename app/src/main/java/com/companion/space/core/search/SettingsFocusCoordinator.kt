@@ -110,19 +110,27 @@ class SettingsFocusCoordinator {
             attempts++
         }
 
-        // If target sub-item is collapsed behind an OFF master toggle, gracefully focus the master toggle
-        if (handle == null && anchor.parentMasterAnchor != null) {
-            val master = anchor.parentMasterAnchor
-            resolvedAnchor = master
-            var masterAttempts = 0
-            handle = anchors[master]
-            while (handle == null && masterAttempts < 10) {
-                withFrameNanos { }
-                delay(20L)
-                handle = anchors[master]
-                masterAttempts++
+        // If target sub-item is collapsed behind one or more OFF parent toggles (e.g.
+        // LIFE_HEALTH_WORKOUT_DETAILS -> LIFE_HEALTH_EXERCISE -> LIFE_HEALTH_MASTER), walk up
+        // the parentMasterAnchor chain until an active composed parent anchor is found.
+        if (handle == null) {
+            var fallbackMaster: SettingAnchorKey? = null
+            for (candidate in resolveParentAnchorChain(anchor)) {
+                fallbackMaster = candidate
+                resolvedAnchor = candidate
+                var masterAttempts = 0
+                handle = anchors[candidate]
+                while (handle == null && masterAttempts < 10) {
+                    withFrameNanos { }
+                    delay(20L)
+                    handle = anchors[candidate]
+                    masterAttempts++
+                }
+                if (handle != null) break
             }
-            onFallbackToParentMaster?.invoke(master)
+            if (fallbackMaster != null) {
+                onFallbackToParentMaster?.invoke(fallbackMaster)
+            }
         }
 
         // Let layout settle one more frame before calling bringIntoView with 120dp bottom clearance
@@ -140,6 +148,23 @@ class SettingsFocusCoordinator {
             delay(1_260L)
         } finally {
             if (highlightedAnchor == resolvedAnchor) highlightedAnchor = null
+        }
+    }
+
+    companion object {
+        /**
+         * Returns the ordered, cycle-safe parent anchor fallback chain for [anchor]
+         * (nearest parent first, up to top-level master).
+         */
+        fun resolveParentAnchorChain(anchor: SettingAnchorKey): List<SettingAnchorKey> {
+            val chain = ArrayList<SettingAnchorKey>(4)
+            val visited = HashSet<SettingAnchorKey>().apply { add(anchor) }
+            var current = anchor.parentMasterAnchor
+            while (current != null && visited.add(current)) {
+                chain += current
+                current = current.parentMasterAnchor
+            }
+            return chain
         }
     }
 }
