@@ -605,6 +605,9 @@ class V131Indoor3DAndCoBuildSyncTest {
         assertEquals(
             setOf(
                 "map_changed",
+                "presence_update",
+                "scene_update",
+                "ui_prefs_updated",
                 "room_cobuild_delta",
                 "room_proposal_created",
                 "room_proposal_decided",
@@ -690,19 +693,20 @@ class V131Indoor3DAndCoBuildSyncTest {
             SafeWebViewProxyHelper.resolveMimeAndEncoding("http://192.168.1.5:18765/map/audio/rain.ogg", null).mimeType,
         )
 
-        // Bridge view & render-mode normalization
+        // Bridge view & render-mode normalization (v1.1.1+ retired legacy 3d/voxel indoor modes -> 2d only)
         assertEquals("indoor", CompanionAndroidBridgeHelper.normalizeViewName("indoor_3d"))
         assertEquals("indoor", CompanionAndroidBridgeHelper.normalizeViewName("voxel"))
         assertEquals("indoor", CompanionAndroidBridgeHelper.normalizeViewName("cobuild"))
-        assertEquals("voxel", CompanionAndroidBridgeHelper.normalizeRenderMode("voxel"))
-        assertEquals("3d", CompanionAndroidBridgeHelper.normalizeRenderMode("dollhouse"))
+        assertNull(CompanionAndroidBridgeHelper.normalizeRenderMode("voxel"))
+        assertNull(CompanionAndroidBridgeHelper.normalizeRenderMode("dollhouse"))
         assertEquals("2d", CompanionAndroidBridgeHelper.normalizeRenderMode("svg"))
+        assertEquals("2d", CompanionAndroidBridgeHelper.normalizeRenderMode("2d"))
         assertNull(CompanionAndroidBridgeHelper.normalizeRenderMode("invalid_mode"))
 
-        // Safe JS builders
+        // Safe JS builders (deprecated voxel/3d degrade cleanly to supported '2d')
         val modeJs = RetainedMapWebViewHelper.buildSwitchRenderModeScript("voxel")
         assertTrue(modeJs.contains("__MC_SWITCH_RENDER_MODE__"))
-        assertTrue(modeJs.contains("'voxel'"))
+        assertTrue(modeJs.contains("'2d'"))
 
         // Malicious event type rejected
         assertNull(RetainedMapWebViewHelper.buildDispatchNativePushScript("foo');alert(1)//", "{}"))

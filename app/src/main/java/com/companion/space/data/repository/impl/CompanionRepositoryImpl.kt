@@ -154,6 +154,9 @@ class CompanionRepositoryImpl @Inject constructor(
     private val _memorySummary = MutableStateFlow<CompanionMemorySummary?>(null)
     override val memorySummary: StateFlow<CompanionMemorySummary?> = _memorySummary.asStateFlow()
 
+    private val _serverClockSkewSeconds = MutableStateFlow<Long?>(null)
+    override val serverClockSkewSeconds: StateFlow<Long?> = _serverClockSkewSeconds.asStateFlow()
+
     override val nowPlaying: StateFlow<NowPlayingInfo?> = NowPlayingListenerService.nowPlaying
 
     private val foreground = MutableStateFlow(false)
@@ -171,6 +174,7 @@ class CompanionRepositoryImpl @Inject constructor(
                     _presence.value = CompanionPresence(avatarUrl = avatarSyncer.getExistingCachedAvatarPath(pairing))
                     _gatewayStatus.value = null
                     _memorySummary.value = null
+                    _serverClockSkewSeconds.value = null
                     _handoffOffer.value = null
                     _mapSceneState.value = null
                     WidgetStateStore.bindPairing(context, pairing)
@@ -322,6 +326,7 @@ class CompanionRepositoryImpl @Inject constructor(
                             .copy(mapAvailable = effectiveMapAvailable)
                         if (pairingChanged(pairing)) return@collect
                         _presence.value = resolved
+                        _mapLiveEvents.tryEmit(CompanionPushEvent.PresenceUpdate(resolved))
                         WidgetStateStore.updateFromPresence(context, resolved)
                         WidgetStateStore.updateMapEnabled(context, effectiveMapAvailable)
                     }
@@ -408,6 +413,7 @@ class CompanionRepositoryImpl @Inject constructor(
                         if (event.scope == "group" || (!scene?.roleId.isNullOrBlank() && event.roleId != scene?.roleId)) return@collect
                         if (!seenChanges.add(event.eventId)) return@collect
                         if (seenChanges.size > 64) seenChanges.remove(seenChanges.first())
+                        _mapLiveEvents.tryEmit(event)
                         val gap = revision?.let { event.revision != it + 1 } ?: true
                         revision = event.revision
                         if (gap || event.kind in setOf("world", "layout") || scene?.worldId != event.worldId) {
@@ -415,7 +421,17 @@ class CompanionRepositoryImpl @Inject constructor(
                         }
                         scheduleMapSceneRefresh()
                     }
+                    is CompanionPushEvent.SceneUpdate -> {
+                        _mapLiveEvents.tryEmit(event)
+                        scheduleMapSceneRefresh()
+                    }
+                    is CompanionPushEvent.UiPrefsUpdated -> {
+                        _mapLiveEvents.tryEmit(event)
+                    }
                     is CompanionPushEvent.Hello -> {
+                        if (event.serverTime > 1_500_000_000.0) {
+                            _serverClockSkewSeconds.value = (System.currentTimeMillis() / 1000L) - event.serverTime.toLong()
+                        }
                         if (connectedOnce) scheduleMapSceneRefresh()
                         connectedOnce = true
                     }
@@ -590,8 +606,7 @@ class CompanionRepositoryImpl @Inject constructor(
         if (result is GatewayResult.Error) return result
         val scene = (result as GatewayResult.Success).data
         if (_mapSceneState.value !== previous) return GatewayResult.Error("场景已更新，请核对当前位置", uncertain = true)
-        val sameWorld = previous != null && (scene.worldId.isBlank() || previous.worldId == scene.worldId)
-        val merged = if (sameWorld && previous != null) scene.copy(
+        val merged = if (previous != null && (scene.worldId.isBlank() || previous.worldId == scene.worldId)) scene.copy(
             worldId = scene.worldId.ifBlank { previous.worldId },
             roleId = scene.roleId.ifBlank { previous.roleId },
             indoorSpaces = scene.indoorSpaces.ifEmpty { previous.indoorSpaces },

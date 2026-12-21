@@ -259,6 +259,27 @@ class DiagnosticsRepositoryImpl @Inject constructor(
             },
         )
 
+        val clockSkewSec = eventsSocket?.latestClockSkewSeconds()
+        if (clockSkewSec != null) {
+            val absSkew = kotlin.math.abs(clockSkewSec)
+            val skewMinutes = (absSkew / 60L).coerceAtLeast(1L)
+            items += DiagnosticCheckItem(
+                id = "clock_skew",
+                title = "设备与小屋时钟同步",
+                status = when {
+                    absSkew >= 600L -> DiagnosticStatus.FAIL
+                    absSkew >= 300L -> DiagnosticStatus.WARN
+                    else -> DiagnosticStatus.PASS
+                },
+                detail = when {
+                    absSkew >= 600L -> "手机与电脑时钟相差约 ${skewMinutes} 分钟（已超过 10 分钟安全窗口，定位与动态上报会被拒）"
+                    absSkew >= 300L -> "手机与电脑时钟相差约 ${skewMinutes} 分钟，接近 10 分钟校验上限"
+                    else -> "时钟偏差在安全范围内（${absSkew} 秒）"
+                },
+                actionHint = if (absSkew >= 300L) "请在手机与电脑系统设置中开启「自动设置日期与时间」" else "",
+            )
+        }
+
         // 6. Companion Map Proxy (/map/health) — strictly skipped without network call when map is disabled!
         val effectiveMapEnabled = settings.mapFeatureMode.resolveEffectiveEnabled(mapAvailable == true)
         if (pairing != authRepository.authState.value.pairingId) return@withContext items

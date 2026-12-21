@@ -113,6 +113,7 @@ data class CallTranscriptEntry(
     val timestampMs: Long = System.currentTimeMillis(),
     val speakerLabel: String = "",
     val utteranceId: String = "",
+    val streamTurnId: String = "",
 )
 
 data class CallAudioState(

@@ -1,7 +1,9 @@
 package com.companion.space.feature.home
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
@@ -39,6 +42,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -57,6 +62,7 @@ import com.companion.space.core.health.selectedHealthPermissions
 import com.companion.space.core.health.HealthPermissionIntentHelper
 import com.companion.space.core.model.HealthSummarySnapshot
 import com.companion.space.core.model.HealthSyncState
+import com.companion.space.core.model.NowPlayingInfo
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.model.StepsSource
 import com.companion.space.core.model.SystemPermissionSnapshot
@@ -524,5 +530,182 @@ private fun HealthMetricPill(
             maxLines = 1,
             softWrap = false,
         )
+    }
+}
+
+@Composable
+fun NowPlayingQuickSheet(
+    enabled: Boolean,
+    hasNotificationListenerPermission: Boolean,
+    nowPlaying: NowPlayingInfo?,
+    onToggleEnabled: (Boolean) -> Unit,
+    onOpenNotificationListenerSettings: () -> Unit,
+    onOpenFullSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    CompanionBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            .background(colors.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = colors.accentPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "正在听的歌",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = "仅同步歌名与歌手，不读取聊天或通知正文",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = colors.textSecondary)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (enabled && hasNotificationListenerPermission && nowPlaying != null && nowPlaying.title.isNotBlank()) {
+                    Text(
+                        text = nowPlaying.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val detail = listOf(nowPlaying.artist, nowPlaying.app)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                        .ifBlank { "音乐播放中" }
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                } else {
+                    Text(
+                        text = when {
+                            !enabled -> "音乐共享当前已关闭"
+                            !hasNotificationListenerPermission -> "尚未授予系统媒体通知读取权限"
+                            else -> "此刻静悄悄，暂未检测到正在播放的曲目"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                    )
+                    Text(
+                        text = "播放任意常见音乐 App 时，系统会自动把当前曲目轻轻同步给伙伴。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textTertiary,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.small)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "同步正在听的歌",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = if (enabled) "已开启 · 随时可在此暂停" else "已关闭 · 本机不读取也不上报",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.accentOnPrimary,
+                        checkedTrackColor = colors.accentPrimary,
+                    ),
+                )
+            }
+
+            if (enabled && !hasNotificationListenerPermission) {
+                Button(
+                    onClick = onOpenNotificationListenerSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentPrimary,
+                        contentColor = colors.accentOnPrimary,
+                    ),
+                ) {
+                    Text("前往系统开启媒体通知读取权限")
+                }
+            }
+
+            TextButton(
+                onClick = {
+                    onDismiss()
+                    onOpenFullSettings()
+                },
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text("前往更多设置", color = colors.textSecondary)
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
     }
 }

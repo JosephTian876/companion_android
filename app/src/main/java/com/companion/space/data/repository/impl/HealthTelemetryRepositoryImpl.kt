@@ -223,19 +223,32 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
                 .ifBlank { "Android" }
         }
         authRepository.getGatewayBaseUrl()
-        val owner = authRepository.authState.value
+        var owner = authRepository.authState.value
         if (!owner.hasSession || owner.pairingId != settings.pairingId) return@withLock GatewayResult.Success(local)
+        if (!owner.healthSnapshotPatch && !owner.hasVerifiedOwner) {
+            val statusRes = authRepository.executeWithAutoAuthRetry { url, token ->
+                apiClient.fetchStatus(url, token)
+            }
+            if (statusRes is GatewayResult.Success) {
+                authRepository.confirmStatus(owner.pairingId, statusRes.data)
+                owner = authRepository.authState.value
+            }
+        }
         val permissionsUsed = hcRead.grantedPermissions.intersect(grant.permissions)
         suspend fun canSend(): Boolean = authorized() && owner.pairingId == authRepository.authState.value.pairingId &&
             (permissionsUsed.isEmpty() || healthConnectBridge.stillGranted(permissionsUsed)) &&
             (hwSteps == null || hardwareStepCounterEngine.canTrackHardwareSteps())
         if (!canSend()) return@withLock changed
+        val verifiedOwner = owner.hasVerifiedOwner && owner.pairingId == settings.pairingId
         val snapshot = buildHealthSnapshotRequest(
             todayIso, fresh, hcRead.copy(
                 sleepMinutes = hcRead.sleepMinutes.takeIf { settings.healthSleepEnabled },
                 workouts = hcRead.workouts.takeIf { grant.workoutDetails }.orEmpty(),
             ), nowEpochSec, ZoneId.systemDefault().id, deviceName,
             patchSupported = owner.healthSnapshotPatch,
+            expectedGatewayId = if (verifiedOwner) owner.gatewayId.ifBlank { null } else null,
+            expectedUserId = if (verifiedOwner) owner.userId.ifBlank { null } else null,
+            expectedPersonaId = if (verifiedOwner) owner.personaId.ifBlank { null } else null,
         )
         var persisted = false
         var legacy = snapshot == null
@@ -307,6 +320,9 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
             timezone: String,
             deviceName: String = "Android",
             patchSupported: Boolean = false,
+            expectedGatewayId: String? = null,
+            expectedUserId: String? = null,
+            expectedPersonaId: String? = null,
         ): HealthSnapshotUploadRequest? {
             val asleepMin = hcRead.sleepMinutes
                 ?: fused.lastNightSleepHours?.let { (it * 60.0).roundToInt().coerceIn(0, 1440) }
@@ -341,6 +357,9 @@ class HealthTelemetryRepositoryImpl @Inject constructor(
             return HealthSnapshotUploadRequest(
                 schemaVersion = 1,
                 requestId = java.util.UUID.randomUUID().toString(),
+                expectedGatewayId = expectedGatewayId?.trim()?.takeIf { it.isNotEmpty() },
+                expectedUserId = expectedUserId?.trim()?.takeIf { it.isNotEmpty() },
+                expectedPersonaId = expectedPersonaId?.trim()?.takeIf { it.isNotEmpty() },
                 source = source,
                 timezone = timezone.ifBlank { "UTC" },
                 capturedAt = nowEpochSec,

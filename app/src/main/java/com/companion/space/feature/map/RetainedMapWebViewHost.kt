@@ -25,6 +25,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.IndoorLayoutUpdatedEvent
 import com.companion.space.core.model.MapMemoryAddedEvent
@@ -54,10 +55,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.util.Collections
 
 /**
@@ -227,10 +230,11 @@ object RetainedMapWebViewHelper {
     }
 
     /**
-     * Switches indoor studio render mode (`"2d" | "3d" | "voxel"`) cleanly via allowlist.
+     * Switches indoor studio render mode strictly to supported canonical `"2d"` floorplan mode
+     * (`map_companion` v1.1.1 / web v2.8 retired legacy `3d`/`voxel` indoor modes).
      */
     fun buildSwitchRenderModeScript(rawMode: String): String {
-        val normalized = CompanionAndroidBridgeHelper.normalizeRenderMode(rawMode) ?: "3d"
+        val normalized = CompanionAndroidBridgeHelper.normalizeRenderMode(rawMode) ?: "2d"
         return "(function(m){try{" +
             "if(typeof window.__MC_SWITCH_RENDER_MODE__==='function'){window.__MC_SWITCH_RENDER_MODE__(m);return;}" +
             "var b=document.querySelector('[data-render-mode=\"'+m+'\"]');" +
@@ -256,6 +260,21 @@ object RetainedMapWebViewHelper {
     }
 
     fun encodePushEventForWebView(event: CompanionPushEvent): Pair<String, String>? = when (event) {
+        is CompanionPushEvent.PresenceUpdate ->
+            "presence_update" to bridgeJson.encodeToString(CompanionPresence.serializer(), event.presence)
+        is CompanionPushEvent.SceneUpdate ->
+            "scene_update" to event.rawPayloadJson
+        is CompanionPushEvent.UiPrefsUpdated ->
+            "ui_prefs_updated" to event.rawPayloadJson
+        is CompanionPushEvent.MapChanged ->
+            "map_changed" to buildJsonObject {
+                put("event_id", event.eventId)
+                event.revision?.let { put("revision", it) }
+                put("scope", event.scope)
+                put("role_id", event.roleId)
+                put("world_id", event.worldId)
+                put("kind", event.kind)
+            }.toString()
         is CompanionPushEvent.RoomCoBuildDelta ->
             "room_cobuild_delta" to bridgeJson.encodeToString(RoomCoBuildDeltaEvent.serializer(), event.delta)
         is CompanionPushEvent.RoomProposalCreated ->
@@ -309,6 +328,9 @@ object RetainedMapWebViewHelper {
     ): String {
         val existing = existingInlineError?.trim().orEmpty()
         if (existing.isNotEmpty()) return existing
+        if (criticalHttpStatus == 403) {
+            return "实景地球资源返回 HTTP 403，请确认电脑端「陪伴地图」插件已更新至最新版本并放行 /dist/ 代理路径"
+        }
         if (criticalHttpStatus != null && criticalHttpStatus >= 400) {
             return "实景地球资源响应异常（HTTP $criticalHttpStatus），可点击重试"
         }
@@ -978,9 +1000,9 @@ class RetainedMapWebViewHost(
     }
 
     /**
-     * Switches indoor studio render mode (`"2d" | "3d" | "voxel"`) inside the live WebView.
+     * Switches indoor studio render mode to supported `"2d"` mode inside the live WebView.
      */
-    fun switchIndoorRenderMode(renderMode: String) {
+    fun switchIndoorRenderMode(renderMode: String = "2d") {
         val wv = webView ?: return
         val script = RetainedMapWebViewHelper.buildSwitchRenderModeScript(renderMode)
         runCatching { wv.evaluateJavascript(script, null) }

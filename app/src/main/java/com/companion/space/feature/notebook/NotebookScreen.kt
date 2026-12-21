@@ -606,12 +606,43 @@ private fun AnniversaryStripSection(
     }
 }
 
+internal fun formatMemoryCategoryBreakdown(counts: Map<String, Int>): List<Pair<String, Int>> {
+    if (counts.isEmpty()) return emptyList()
+    val ordered = listOf(
+        "profile" to "人物档案",
+        "preference" to "喜好偏好",
+        "relationship" to "彼此关系",
+        "private_conversation" to "日常点滴",
+        "other" to "其他记忆",
+    )
+    val result = mutableListOf<Pair<String, Int>>()
+    val handledKeys = hashSetOf("total")
+    for ((key, label) in ordered) {
+        handledKeys.add(key)
+        val count = counts[key] ?: 0
+        if (count > 0) result += label to count
+    }
+    counts.entries
+        .filter { (key, count) -> key !in handledKeys && count > 0 }
+        .sortedByDescending { it.value }
+        .forEach { (key, count) ->
+            result += key to count
+        }
+    return result
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompanionMemorySummaryCard(
     roleName: String,
     summary: CompanionMemorySummary,
 ) {
     val colors = BotanicalTheme.colors
+    val categoryBreakdown = remember(summary.counts) { formatMemoryCategoryBreakdown(summary.counts) }
+    val visibleHighlights = remember(summary.highlights) {
+        summary.highlights.filter { it.displayText.isNotBlank() }.take(3)
+    }
+
     GlassCard(
         containerColor = colors.frostedCard,
         contentPadding = PaddingValues(14.dp),
@@ -657,46 +688,74 @@ private fun CompanionMemorySummaryCard(
                 )
             }
 
-            summary.highlights
-                .filter { it.displayText.isNotBlank() }
-                .take(3)
-                .forEach { item ->
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = colors.surfaceElevated,
-                        border = BorderStroke(1.dp, colors.hairlineRim),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+            if (categoryBreakdown.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    categoryBreakdown.forEach { (label, count) ->
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.hairlineRim),
                         ) {
-                            if (item.title.isNotBlank() && item.content.isNotBlank()) {
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
                             Text(
-                                text = item.displayText,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "$label $count",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = colors.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
-                            if (item.dateLabel.isNotBlank()) {
-                                Text(
-                                    text = item.dateLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textTertiary,
-                                )
-                            }
                         }
                     }
                 }
+            }
+
+            visibleHighlights.forEach { item ->
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.hairlineRim),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (item.title.isNotBlank() && item.content.isNotBlank()) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = item.displayText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.dateLabel.isNotBlank()) {
+                            Text(
+                                text = item.dateLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textTertiary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (summary.summary.isBlank() && visibleHighlights.isEmpty()) {
+                Text(
+                    text = "记忆正文仅保存在电脑端「牢记」记忆库中，手机端仅展示隐私脱敏后的分类统计。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textTertiary,
+                )
+            }
         }
     }
 }

@@ -163,6 +163,8 @@ interface CompanionRepository {
     val nowPlaying: StateFlow<NowPlayingInfo?>
     val memorySummary: StateFlow<CompanionMemorySummary?>
         get() = MutableStateFlow(null)
+    val serverClockSkewSeconds: StateFlow<Long?>
+        get() = MutableStateFlow(null)
 
     suspend fun refreshAll(): GatewayResult<CompanionPresence>
     suspend fun refreshMemorySummary(): GatewayResult<CompanionMemorySummary?> = GatewayResult.Success(null)

@@ -93,6 +93,14 @@ sealed interface TogetherSocketFrame {
         val text: String? = null,
         val displayText: String? = null,
         val afterPlaybackAction: String? = null,
+        val seq: Int? = null,
+        val streamTurnId: String? = null,
+        val streamFinal: Boolean = false,
+    ) : TogetherSocketFrame
+
+    data class AfterPlaybackAction(
+        val action: String,
+        val streamTurnId: String? = null,
     ) : TogetherSocketFrame
 
     data class TtsFallback(
@@ -118,6 +126,8 @@ sealed interface TogetherSocketFrame {
         val speakerLabel: String = "",
         val utteranceId: String = "",
         val replayed: Boolean = false,
+        val streamTurnId: String = "",
+        val replaceStreamBubble: Boolean = false,
     ) : TogetherSocketFrame
 
     data class PlaybackSync(
@@ -872,6 +882,11 @@ class TogetherSocketClient @Inject constructor(
                 val cleanDisplay = TogetherTextSanitizer.cleanForDisplay(rawDisplay).takeIf { it.isNotBlank() }
                 val afterAction = root.stringField("after_playback_action")
                     ?: dataObj.stringField("after_playback_action")
+                val seq = (root["seq"] ?: dataObj["seq"])?.jsonPrimitive?.intOrNull
+                val streamTurnId = root.stringField("stream_turn_id")
+                    ?: dataObj.stringField("stream_turn_id")
+                val streamFinal = (root["stream_final"] ?: dataObj["stream_final"])
+                    ?.jsonPrimitive?.booleanOrNull == true
                 if (decoded != null && decoded.isNotEmpty()) _frames.emit(
                     TogetherSocketFrame.AudioChunk(
                         bytes = decoded,
@@ -881,12 +896,33 @@ class TogetherSocketClient @Inject constructor(
                         text = spokenText,
                         displayText = cleanDisplay,
                         afterPlaybackAction = afterAction,
+                        seq = seq,
+                        streamTurnId = streamTurnId,
+                        streamFinal = streamFinal,
                     )
                 )
                 if (!cleanDisplay.isNullOrBlank()) {
-                    _frames.emit(transcript(text = cleanDisplay, fromCompanion = true))
+                    _frames.emit(
+                        transcript(text = cleanDisplay, fromCompanion = true).copy(
+                            streamTurnId = streamTurnId.orEmpty(),
+                        )
+                    )
                     _frames.emit(TogetherSocketFrame.CompanionComment(cleanDisplay))
                 }
+            }
+
+            "after_playback_action" -> {
+                val action = dataObj.stringField("action")
+                    ?: root.stringField("action")
+                    ?: return
+                val streamTurnId = dataObj.stringField("stream_turn_id")
+                    ?: root.stringField("stream_turn_id")
+                _frames.emit(
+                    TogetherSocketFrame.AfterPlaybackAction(
+                        action = action,
+                        streamTurnId = streamTurnId,
+                    )
+                )
             }
 
             "tts_fallback" -> {
@@ -960,8 +996,17 @@ class TogetherSocketClient @Inject constructor(
                 if (clean.isBlank()) return
                 val role = dataObj.stringField("role").orEmpty()
                 val fromCompanion = if (type == "chat") role != "user" else true
-                _frames.emit(transcript(text = clean, fromCompanion = fromCompanion))
-                if (fromCompanion) {
+                val streamTurnId = (dataObj.stringField("stream_turn_id")
+                    ?: root.stringField("stream_turn_id")).orEmpty()
+                val replaceStreamBubble = (dataObj["replace_stream_bubble"] ?: root["replace_stream_bubble"])
+                    ?.jsonPrimitive?.booleanOrNull == true
+                _frames.emit(
+                    transcript(text = clean, fromCompanion = fromCompanion).copy(
+                        streamTurnId = streamTurnId,
+                        replaceStreamBubble = replaceStreamBubble,
+                    )
+                )
+                if (fromCompanion && !replaceStreamBubble) {
                     _frames.emit(TogetherSocketFrame.CompanionComment(clean))
                 }
             }

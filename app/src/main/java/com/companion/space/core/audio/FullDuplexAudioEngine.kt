@@ -32,6 +32,7 @@ import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.network.TogetherTextSanitizer
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -85,8 +86,11 @@ class FullDuplexAudioEngine @Inject constructor(
     private var reconnectJob: Job? = null
 
     private val audioRecordLock = Any()
+    private val captureStartLock = Any()
+    private val playbackLock = Any()
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
+    private var audioTrackSampleRate: Int = 0
     private var activeCallFocusRequest: AudioFocusRequest? = null
 
     @Volatile
@@ -100,6 +104,14 @@ class FullDuplexAudioEngine @Inject constructor(
 
     @Volatile
     private var activeMediaTempFile: File? = null
+
+    @Volatile
+    private var activeMediaDoneSignal: CompletableDeferred<Unit>? = null
+
+    @Volatile
+    private var activeMediaEpoch: Long = -1L
+
+    private val audioTempFileSeq = AtomicLong(1L)
 
     @Volatile
     private var latestCameraFrameJpeg: ByteArray? = null
@@ -144,6 +156,35 @@ class FullDuplexAudioEngine @Inject constructor(
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
     private val streamingReplyBuffer = StringBuilder()
     private val transcriptIdSeq = AtomicLong(1L)
+
+    private val encodedAudioQueue by lazy {
+        SequentialAudioQueue(
+            scope = ioScope,
+            epochCounter = playbackEpoch,
+            isPlaybackAllowed = { audioAvailable() && localSpeechEnabled && _state.value.isCompanionTtsEnabled },
+            playClip = { clip, epoch -> playEncodedAudioClipSuspend(clip, epoch) },
+            onAbortActiveClip = { abortActiveMediaPlayerLocked() },
+            onQueueStarted = {
+                _state.update {
+                    it.copy(
+                        isCompanionSpeaking = true,
+                        outputLevel = 0.65f,
+                        lastErrorMessage = null,
+                        lastErrorCode = null,
+                    )
+                }
+            },
+            onQueueIdle = { hangupRequested ->
+                _state.update {
+                    it.copy(
+                        isCompanionSpeaking = false,
+                        outputLevel = 0f,
+                        remoteHangupRequested = it.remoteHangupRequested || hangupRequested,
+                    )
+                }
+            },
+        )
+    }
 
     override suspend fun connect(roomUrl: String, roleName: String) {
         val initiallyMuted = _state.value.isMuted
@@ -855,7 +896,7 @@ class FullDuplexAudioEngine @Inject constructor(
     }
 
     @SuppressLint("MissingPermission")
-    private fun startMicrophoneCaptureOnIo() {
+    private fun startMicrophoneCaptureOnIo() = synchronized(captureStartLock) {
         val state = _state.value
         if (!audioAvailable() || state.isMuted || recordJob?.isActive == true ||
             (state.talkMode == CallTalkMode.PUSH_TO_TALK && !state.isPttPressed)
@@ -1243,10 +1284,15 @@ class FullDuplexAudioEngine @Inject constructor(
                         streamingReplyBuffer.clear()
                         val clean = TogetherTextSanitizer.cleanForDisplay(frame.text)
                         if (clean.isNotBlank()) {
-                            appendTranscriptEntry(fromCompanion = true, text = clean)
+                            val mergedText = appendTranscriptEntry(
+                                fromCompanion = true,
+                                text = clean,
+                                streamTurnId = frame.streamTurnId,
+                                replaceStreamBubble = frame.replaceStreamBubble,
+                            )
                             _state.update {
                                 it.copy(
-                                    lastCompanionReply = clean,
+                                    lastCompanionReply = mergedText.ifBlank { clean },
                                     lastErrorMessage = null,
                                     lastErrorCode = null,
                                 )
@@ -1305,33 +1351,59 @@ class FullDuplexAudioEngine @Inject constructor(
 
             is TogetherSocketFrame.AudioChunk -> {
                 touchActivity()
-                if (!frame.isRawPcm) stopActivePlaybackOnIo()
                 val cleanDisplay = TogetherTextSanitizer.cleanForDisplay(frame.displayText)
-                _state.update { cur ->
-                    cur.copy(
-                        isCompanionSpeaking = true,
-                        outputLevel = 0.65f,
-                        lastCompanionReply = cleanDisplay.ifBlank { cur.lastCompanionReply },
-                        lastErrorMessage = null,
-                        lastErrorCode = null,
-                    )
-                }
                 val hangupAfter = frame.afterPlaybackAction.equals("hangup", ignoreCase = true)
                 if (!audioAvailable() || !_state.value.isCompanionTtsEnabled) {
-                    _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
-                    if (hangupAfter) {
-                        _state.update { it.copy(remoteHangupRequested = true) }
+                    _state.update { cur ->
+                        cur.copy(
+                            isCompanionSpeaking = false,
+                            outputLevel = 0f,
+                            lastCompanionReply = cleanDisplay.ifBlank { cur.lastCompanionReply },
+                            remoteHangupRequested = cur.remoteHangupRequested || hangupAfter,
+                        )
                     }
                     return@withContext
                 }
                 if (frame.isRawPcm) {
+                    _state.update { cur ->
+                        cur.copy(
+                            isCompanionSpeaking = true,
+                            outputLevel = 0.65f,
+                            lastCompanionReply = cleanDisplay.ifBlank { cur.lastCompanionReply },
+                            lastErrorMessage = null,
+                            lastErrorCode = null,
+                        )
+                    }
                     playPcmChunkOnIo(frame.bytes, frame.sampleRate)
                 } else {
-                    playEncodedAudioOnIo(
-                        bytes = frame.bytes,
-                        mimeType = frame.mimeType,
-                        hangupAfterPlayback = hangupAfter,
+                    if (cleanDisplay.isNotBlank()) {
+                        _state.update { cur ->
+                            cur.copy(
+                                lastCompanionReply = cleanDisplay,
+                                lastErrorMessage = null,
+                                lastErrorCode = null,
+                            )
+                        }
+                    }
+                    localTtsPlayer.stop(localSpeechSession)
+                    encodedAudioQueue.enqueue(
+                        QueuedAudioClip(
+                            bytes = frame.bytes,
+                            mimeType = frame.mimeType,
+                            streamTurnId = frame.streamTurnId,
+                            seq = frame.seq,
+                            hangupAfterPlayback = hangupAfter,
+                        ),
                     )
+                }
+            }
+
+            is TogetherSocketFrame.AfterPlaybackAction -> {
+                if (frame.action.equals("hangup", ignoreCase = true)) {
+                    val triggerImmediately = encodedAudioQueue.requestHangupAfterPlayback(frame.streamTurnId)
+                    if (triggerImmediately) {
+                        _state.update { it.copy(remoteHangupRequested = true) }
+                    }
                 }
             }
 
@@ -1340,10 +1412,15 @@ class FullDuplexAudioEngine @Inject constructor(
                 streamingReplyBuffer.clear()
                 val clean = TogetherTextSanitizer.cleanForDisplay(frame.text)
                 if (clean.isNotBlank()) {
-                    appendTranscriptEntry(fromCompanion = true, text = clean)
+                    val alreadyRecorded = _state.value.transcriptHistory.lastOrNull()?.let { last ->
+                        last.fromCompanion && (last.text == clean || last.text.endsWith(clean))
+                    } == true
+                    if (!alreadyRecorded) {
+                        appendTranscriptEntry(fromCompanion = true, text = clean)
+                    }
                     _state.update {
                         it.copy(
-                            lastCompanionReply = clean,
+                            lastCompanionReply = if (alreadyRecorded) it.lastCompanionReply.ifBlank { clean } else clean,
                             lastErrorMessage = null,
                             lastErrorCode = null,
                         )
@@ -1370,12 +1447,34 @@ class FullDuplexAudioEngine @Inject constructor(
         text: String,
         speaker: String = "",
         utteranceId: String = "",
-    ) {
+        streamTurnId: String = "",
+        replaceStreamBubble: Boolean = false,
+    ): String {
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return ""
+        var resolvedDisplay = clean
         _state.update { cur ->
             if (utteranceId.isNotBlank() && cur.transcriptHistory.any { it.utteranceId == utteranceId }) {
                 return@update cur
+            }
+            if (fromCompanion && streamTurnId.isNotBlank()) {
+                val existingIdx = cur.transcriptHistory.indexOfLast {
+                    it.fromCompanion && it.streamTurnId == streamTurnId
+                }
+                if (existingIdx >= 0) {
+                    val existing = cur.transcriptHistory[existingIdx]
+                    val merged = if (replaceStreamBubble) {
+                        clean
+                    } else if (existing.text.endsWith(clean)) {
+                        existing.text
+                    } else {
+                        "${existing.text}$clean"
+                    }
+                    resolvedDisplay = merged
+                    val updatedList = cur.transcriptHistory.toMutableList()
+                    updatedList[existingIdx] = existing.copy(text = merged)
+                    return@update cur.copy(transcriptHistory = updatedList)
+                }
             }
             val next = (cur.transcriptHistory + CallTranscriptEntry(
                 id = transcriptIdSeq.getAndIncrement(),
@@ -1383,18 +1482,39 @@ class FullDuplexAudioEngine @Inject constructor(
                 text = clean,
                 speakerLabel = speaker,
                 utteranceId = utteranceId,
+                streamTurnId = streamTurnId,
             )).takeLast(MAX_TRANSCRIPT_HISTORY)
             cur.copy(transcriptHistory = next)
         }
+        return resolvedDisplay
     }
 
     private fun stopActivePlaybackOnIo(replacingSpeech: Boolean = false) {
-        playbackEpoch.incrementAndGet()
+        encodedAudioQueue.stopAll()
         if (!replacingSpeech) localTtsPlayer.stop(localSpeechSession)
         // The old completion is now stale, so barge-in and backgrounding must reset the UI here.
         _state.update { it.copy(isCompanionSpeaking = false, outputLevel = 0f) }
+        synchronized(playbackLock) {
+            runCatching {
+                audioTrack?.let { track ->
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                        track.flush()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun abortActiveMediaPlayerLocked() = synchronized(playbackLock) {
+        if (activeMediaEpoch >= playbackEpoch.get()) {
+            return@synchronized
+        }
+        val done = activeMediaDoneSignal
+        activeMediaDoneSignal = null
         val player = activeMediaPlayer
         activeMediaPlayer = null
+        activeMediaEpoch = -1L
         if (player != null) {
             runCatching {
                 if (player.isPlaying) player.stop()
@@ -1406,33 +1526,57 @@ class FullDuplexAudioEngine @Inject constructor(
         if (tmp != null) {
             runCatching { tmp.delete() }
         }
-        runCatching {
-            audioTrack?.let { track ->
-                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    track.pause()
-                    track.flush()
-                }
-            }
-        }
+        done.completeQuietly()
     }
 
     private fun playPcmChunkOnIo(pcmBytes: ByteArray, sampleRate: Int) {
-        val track = ensureAudioTrack(sampleRate) ?: return
-        runCatching {
-            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                track.play()
+        synchronized(playbackLock) {
+            val track = ensureAudioTrackLocked(sampleRate) ?: return
+            runCatching {
+                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    track.play()
+                }
+                track.write(pcmBytes, 0, pcmBytes.size)
             }
-            track.write(pcmBytes, 0, pcmBytes.size)
         }
     }
 
-    private fun ensureAudioTrack(sampleRate: Int): AudioTrack? {
+    internal fun ensureAudioTrackForTest(sampleRate: Int): Int = synchronized(playbackLock) {
+        if (audioTrackSampleRate != sampleRate && audioTrack != null) {
+            runCatching {
+                audioTrack?.pause()
+                audioTrack?.flush()
+                audioTrack?.release()
+            }
+            audioTrack = null
+            audioTrackSampleRate = 0
+        }
+        audioTrackSampleRate = sampleRate
+        audioTrackSampleRate
+    }
+
+    private fun ensureAudioTrackLocked(sampleRate: Int): AudioTrack? {
+        val safeSampleRate = sampleRate.coerceIn(8_000, 96_000)
         val existing = audioTrack
-        if (existing != null && existing.state == AudioTrack.STATE_INITIALIZED) {
+        if (existing != null &&
+            existing.state == AudioTrack.STATE_INITIALIZED &&
+            audioTrackSampleRate == safeSampleRate
+        ) {
             return existing
         }
+        if (existing != null) {
+            runCatching {
+                if (existing.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    existing.pause()
+                    existing.flush()
+                }
+                existing.release()
+            }
+            audioTrack = null
+            audioTrackSampleRate = 0
+        }
         val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
+            safeSampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(4096)
@@ -1447,7 +1591,7 @@ class FullDuplexAudioEngine @Inject constructor(
                 )
                 .setAudioFormat(
                     AudioFormat.Builder()
-                        .setSampleRate(sampleRate)
+                        .setSampleRate(safeSampleRate)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build(),
@@ -1457,93 +1601,83 @@ class FullDuplexAudioEngine @Inject constructor(
                 .build()
         }.getOrNull()
         audioTrack = created
+        if (created != null) {
+            audioTrackSampleRate = safeSampleRate
+        }
         return created
     }
 
-    private fun playEncodedAudioOnIo(
-        bytes: ByteArray,
-        mimeType: String,
-        hangupAfterPlayback: Boolean,
+    private suspend fun playEncodedAudioClipSuspend(
+        clip: QueuedAudioClip,
+        epoch: Long,
     ) {
-        val epoch = playbackEpoch.get()
         val ext = when {
-            mimeType.contains("ogg", ignoreCase = true) -> ".ogg"
-            mimeType.contains("wav", ignoreCase = true) -> ".wav"
-            mimeType.contains("mp4", ignoreCase = true) || mimeType.contains("m4a", ignoreCase = true) -> ".m4a"
+            clip.mimeType.contains("ogg", ignoreCase = true) -> ".ogg"
+            clip.mimeType.contains("wav", ignoreCase = true) -> ".wav"
+            clip.mimeType.contains("mp4", ignoreCase = true) || clip.mimeType.contains("m4a", ignoreCase = true) -> ".m4a"
             else -> ".mp3"
         }
-        val tmpFile = File(context.cacheDir, "reply-${System.currentTimeMillis()}$ext")
-        runCatching {
-            tmpFile.writeBytes(bytes)
-            activeMediaTempFile = tmpFile
-            val player = MediaPlayer()
-            activeMediaPlayer = player
-            player.apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build(),
-                )
-                setDataSource(tmpFile.absolutePath)
-                setOnCompletionListener { mp ->
-                    if (epoch != playbackEpoch.get() || activeMediaPlayer !== mp) {
-                        runCatching { mp.release() }
-                        runCatching { tmpFile.delete() }
-                        return@setOnCompletionListener
+        val tmpFile = File(context.cacheDir, "reply-$epoch-${audioTempFileSeq.getAndIncrement()}$ext")
+        val done = CompletableDeferred<Unit>()
+        var createdPlayer: MediaPlayer? = null
+        try {
+            tmpFile.writeBytes(clip.bytes)
+            val started = synchronized(playbackLock) {
+                if (epoch != playbackEpoch.get() || !audioAvailable() || !localSpeechEnabled) {
+                    false
+                } else {
+                    val player = MediaPlayer()
+                    createdPlayer = player
+                    activeMediaPlayer = player
+                    activeMediaTempFile = tmpFile
+                    activeMediaDoneSignal = done
+                    activeMediaEpoch = epoch
+                    player.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    player.setDataSource(tmpFile.absolutePath)
+                    player.setOnCompletionListener { mp ->
+                        releaseMediaPlayerIfCurrent(mp, tmpFile, done)
                     }
-                    if (activeMediaPlayer === mp) activeMediaPlayer = null
-                    if (activeMediaTempFile === tmpFile) activeMediaTempFile = null
-                    runCatching { mp.release() }
-                    runCatching { tmpFile.delete() }
-                    _state.update {
-                        it.copy(
-                            isCompanionSpeaking = false,
-                            outputLevel = 0f,
-                            remoteHangupRequested = it.remoteHangupRequested || hangupAfterPlayback,
-                        )
+                    player.setOnErrorListener { mp, _, _ ->
+                        releaseMediaPlayerIfCurrent(mp, tmpFile, done)
+                        true
+                    }
+                    player.prepare()
+                    if (epoch != playbackEpoch.get() || activeMediaPlayer !== player || !audioAvailable() || !localSpeechEnabled) {
+                        false
+                    } else {
+                        player.start()
+                        true
                     }
                 }
-                setOnErrorListener { mp, _, _ ->
-                    if (epoch != playbackEpoch.get() || activeMediaPlayer !== mp) {
-                        runCatching { mp.release() }
-                        runCatching { tmpFile.delete() }
-                        return@setOnErrorListener true
-                    }
-                    if (activeMediaPlayer === mp) activeMediaPlayer = null
-                    if (activeMediaTempFile === tmpFile) activeMediaTempFile = null
-                    runCatching { mp.release() }
-                    runCatching { tmpFile.delete() }
-                    _state.update {
-                        it.copy(
-                            isCompanionSpeaking = false,
-                            outputLevel = 0f,
-                            remoteHangupRequested = it.remoteHangupRequested || hangupAfterPlayback,
-                        )
-                    }
-                    true
-                }
-                prepare()
-                check(epoch == playbackEpoch.get() && activeMediaPlayer === player && audioAvailable() && localSpeechEnabled)
-                start()
             }
-        }.onFailure {
-            if (epoch != playbackEpoch.get()) {
-                runCatching { tmpFile.delete() }
-                return@onFailure
-            }
-            activeMediaPlayer?.let { runCatching { it.release() } }
+            if (!started) return
+            done.await()
+        } finally {
+            releaseMediaPlayerIfCurrent(createdPlayer, tmpFile, done)
+        }
+    }
+
+    private fun releaseMediaPlayerIfCurrent(
+        player: MediaPlayer?,
+        tmpFile: File,
+        done: CompletableDeferred<Unit>,
+    ) = synchronized(playbackLock) {
+        if (player != null && activeMediaPlayer === player) {
             activeMediaPlayer = null
-            if (activeMediaTempFile === tmpFile) activeMediaTempFile = null
-            runCatching { tmpFile.delete() }
-            _state.update {
-                it.copy(
-                    isCompanionSpeaking = false,
-                    outputLevel = 0f,
-                    remoteHangupRequested = it.remoteHangupRequested || hangupAfterPlayback,
-                )
+            runCatching {
+                if (player.isPlaying) player.stop()
+                player.release()
             }
         }
+        if (activeMediaTempFile === tmpFile) activeMediaTempFile = null
+        if (activeMediaDoneSignal === done) activeMediaDoneSignal = null
+        runCatching { tmpFile.delete() }
+        done.completeQuietly()
     }
 
     private fun computeNormalizedRms(samples: ShortArray, count: Int): Float {

@@ -168,8 +168,8 @@ class TravelReplay @Inject constructor(
                     .getOrNull() ?: return GatewayResult.Success(false)
                 val owner = auth.authState.value
                 if (!owner.hasVerifiedOwner || !owner.locationReceipts || request.requestId.isBlank() ||
-                    request.requestId != item.eventId || owner.gatewayId != request.expectedGatewayId ||
-                    owner.userId != request.expectedUserId || owner.personaId != request.expectedPersonaId
+                    request.requestId != item.eventId || owner.gatewayId != request.expectedGatewayId.orEmpty() ||
+                    owner.userId != request.expectedUserId.orEmpty() || owner.personaId != request.expectedPersonaId.orEmpty()
                 ) return GatewayResult.Success(false)
                 if (request.place.matched) {
                     val id = request.place.id.toLongOrNull() ?: return GatewayResult.Success(false)

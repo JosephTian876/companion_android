@@ -15,6 +15,7 @@ import com.companion.space.core.network.TogetherSocketFrame
 import com.companion.space.core.network.TogetherTextSanitizer
 import com.companion.space.core.network.WatchMediaStatePayload
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,6 +84,8 @@ class AudioDuckingController @Inject constructor(
     @Volatile
     private var reconnectAttempt: Int = 0
 
+    private val playbackLock = Any()
+
     @Volatile
     private var commentaryPlayer: MediaPlayer? = null
 
@@ -92,11 +95,31 @@ class AudioDuckingController @Inject constructor(
     @Volatile
     private var commentaryTempFile: File? = null
 
+    @Volatile
+    private var commentaryDoneSignal: CompletableDeferred<Unit>? = null
+
+    @Volatile
+    private var commentaryMediaEpoch: Long = -1L
+
+    private val commentaryTempFileSeq = java.util.concurrent.atomic.AtomicLong(1L)
+
     private var settingsJob: Job? = null
     private val playbackEpoch = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var visible = true
     @Volatile private var backgroundKeepAlive = false
     private val localSpeechSession = LocalTtsFallbackPlayer.Session { audioPlaybackAllowed() }
+
+    private val commentaryQueue by lazy {
+        SequentialAudioQueue(
+            scope = scope,
+            epochCounter = playbackEpoch,
+            isPlaybackAllowed = { audioPlaybackAllowed() },
+            playClip = { clip, epoch -> playCommentaryClipSuspend(clip, epoch) },
+            onAbortActiveClip = { abortCommentaryPlayerLocked() },
+            onQueueStarted = { applyDucking(true) },
+            onQueueIdle = { applyDucking(false) },
+        )
+    }
 
     private fun audioPlaybackAllowed(): Boolean = activeWatchSession && (visible || backgroundKeepAlive)
 
@@ -275,7 +298,15 @@ class AudioDuckingController @Inject constructor(
                     is TogetherSocketFrame.SpeakingState -> Unit
                     is TogetherSocketFrame.AudioChunk -> {
                         if (audioPlaybackAllowed() && !frame.isRawPcm && frame.bytes.isNotEmpty()) {
-                            playCommentaryAudioOnIo(frame.bytes, frame.mimeType)
+                            localTtsPlayer.stop(localSpeechSession)
+                            commentaryQueue.enqueue(
+                                QueuedAudioClip(
+                                    bytes = frame.bytes,
+                                    mimeType = frame.mimeType,
+                                    streamTurnId = frame.streamTurnId,
+                                    seq = frame.seq,
+                                ),
+                            )
                         }
                     }
                     else -> Unit
@@ -420,66 +451,88 @@ class AudioDuckingController @Inject constructor(
         }
     }
 
-    private fun playCommentaryAudioOnIo(bytes: ByteArray, mimeType: String) {
-        stopCommentaryAudioOnIo()
-        val epoch = playbackEpoch.get()
+    private suspend fun playCommentaryClipSuspend(clip: QueuedAudioClip, epoch: Long) {
         val ext = when {
-            mimeType.contains("ogg", ignoreCase = true) -> ".ogg"
-            mimeType.contains("wav", ignoreCase = true) -> ".wav"
-            mimeType.contains("mp4", ignoreCase = true) || mimeType.contains("m4a", ignoreCase = true) -> ".m4a"
+            clip.mimeType.contains("ogg", ignoreCase = true) -> ".ogg"
+            clip.mimeType.contains("wav", ignoreCase = true) -> ".wav"
+            clip.mimeType.contains("mp4", ignoreCase = true) || clip.mimeType.contains("m4a", ignoreCase = true) -> ".m4a"
             else -> ".mp3"
         }
-        val tmpFile = File(context.cacheDir, "watch-reply-${System.currentTimeMillis()}$ext")
-        runCatching {
-            tmpFile.writeBytes(bytes)
-            commentaryTempFile = tmpFile
-            val player = MediaPlayer()
-            commentaryPlayer = player
-            player.apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build(),
-                )
-                setDataSource(tmpFile.absolutePath)
-                setOnCompletionListener { mp ->
-                    if (commentaryPlayer === mp) commentaryPlayer = null
-                    if (commentaryTempFile === tmpFile) commentaryTempFile = null
-                    runCatching { mp.release() }
-                    runCatching { tmpFile.delete() }
-                    if (playbackEpoch.get() == epoch) applyDucking(false)
+        val tmpFile = File(context.cacheDir, "watch-reply-$epoch-${commentaryTempFileSeq.getAndIncrement()}$ext")
+        val done = CompletableDeferred<Unit>()
+        var createdPlayer: MediaPlayer? = null
+        try {
+            tmpFile.writeBytes(clip.bytes)
+            val started = synchronized(playbackLock) {
+                if (!audioPlaybackAllowed() || playbackEpoch.get() != epoch) {
+                    false
+                } else {
+                    val player = MediaPlayer()
+                    createdPlayer = player
+                    commentaryPlayer = player
+                    commentaryTempFile = tmpFile
+                    commentaryDoneSignal = done
+                    commentaryMediaEpoch = epoch
+                    player.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    player.setDataSource(tmpFile.absolutePath)
+                    player.setOnCompletionListener { mp ->
+                        releaseCommentaryPlayerIfCurrent(mp, tmpFile, done)
+                    }
+                    player.setOnErrorListener { mp, _, _ ->
+                        releaseCommentaryPlayerIfCurrent(mp, tmpFile, done)
+                        true
+                    }
+                    player.prepare()
+                    if (!audioPlaybackAllowed() || playbackEpoch.get() != epoch || commentaryPlayer !== player) {
+                        false
+                    } else {
+                        player.start()
+                        watchForPlaybackEnd(player, epoch, done)
+                        true
+                    }
                 }
-                setOnErrorListener { mp, _, _ ->
-                    if (commentaryPlayer === mp) commentaryPlayer = null
-                    if (commentaryTempFile === tmpFile) commentaryTempFile = null
-                    runCatching { mp.release() }
-                    runCatching { tmpFile.delete() }
-                    if (playbackEpoch.get() == epoch) applyDucking(false)
-                    true
-                }
-                prepare()
-                check(audioPlaybackAllowed() && playbackEpoch.get() == epoch)
-                start()
-                applyDucking(true)
-                watchForPlaybackEnd(player, epoch)
             }
-        }.onFailure {
-            if (playbackEpoch.get() == epoch) {
-                stopCommentaryAudioOnIo()
-            }
-            runCatching { tmpFile.delete() }
+            if (!started) return
+            done.await()
+        } finally {
+            autoUnduckJob?.cancel()
+            releaseCommentaryPlayerIfCurrent(createdPlayer, tmpFile, done)
         }
     }
 
-    @Synchronized
-    private fun stopCommentaryAudioOnIo(replacingSpeech: Boolean = false) {
-        playbackEpoch.incrementAndGet()
+    private fun releaseCommentaryPlayerIfCurrent(
+        player: MediaPlayer?,
+        tmpFile: File,
+        done: CompletableDeferred<Unit>,
+    ) = synchronized(playbackLock) {
+        if (player != null && commentaryPlayer === player) {
+            commentaryPlayer = null
+            runCatching {
+                if (player.isPlaying) player.stop()
+                player.release()
+            }
+        }
+        if (commentaryTempFile === tmpFile) commentaryTempFile = null
+        if (commentaryDoneSignal === done) commentaryDoneSignal = null
+        runCatching { tmpFile.delete() }
+        done.completeQuietly()
+    }
+
+    private fun abortCommentaryPlayerLocked() = synchronized(playbackLock) {
+        if (commentaryMediaEpoch >= playbackEpoch.get()) {
+            return@synchronized
+        }
         autoUnduckJob?.cancel()
-        if (!replacingSpeech) localTtsPlayer.stop(localSpeechSession)
-        if (_isCompanionSpeaking.value) applyDucking(false)
+        val done = commentaryDoneSignal
+        commentaryDoneSignal = null
         val player = commentaryPlayer
         commentaryPlayer = null
+        commentaryMediaEpoch = -1L
         if (player != null) {
             runCatching {
                 if (player.isPlaying) player.stop()
@@ -491,17 +544,28 @@ class AudioDuckingController @Inject constructor(
         if (tmp != null) {
             runCatching { tmp.delete() }
         }
+        done.completeQuietly()
     }
 
-    private fun watchForPlaybackEnd(player: MediaPlayer, epoch: Long) {
+    @Synchronized
+    private fun stopCommentaryAudioOnIo(replacingSpeech: Boolean = false) {
+        commentaryQueue.stopAll()
+        if (!replacingSpeech) localTtsPlayer.stop(localSpeechSession)
+        if (_isCompanionSpeaking.value) applyDucking(false)
+    }
+
+    private fun watchForPlaybackEnd(player: MediaPlayer, epoch: Long, done: CompletableDeferred<Unit>) {
         autoUnduckJob?.cancel()
         autoUnduckJob = scope.launch {
             while (isActive && playbackEpoch.get() == epoch && commentaryPlayer === player) {
                 delay(AUTO_UNDUCK_SILENCE_MS)
-                if (playbackEpoch.get() == epoch && commentaryPlayer === player &&
-                    !runCatching { player.isPlaying }.getOrDefault(false)
-                ) {
-                    stopCommentaryAudioOnIo()
+                val stillPlaying = synchronized(playbackLock) {
+                    playbackEpoch.get() == epoch && commentaryPlayer === player &&
+                        runCatching { player.isPlaying }.getOrDefault(false)
+                }
+                if (!stillPlaying) {
+                    done.completeQuietly()
+                    break
                 }
             }
         }

@@ -16,6 +16,7 @@ The following tables list direct dependencies and build tools. Their licenses an
 | **Kotlinx Serialization JSON** | `org.jetbrains.kotlinx:kotlinx-serialization-json` | `1.7.3` | Apache-2.0 |
 | **Android Gradle Plugin** | `com.android.application` | `8.9.1` | Apache-2.0 |
 | **AndroidX Core KTX** | `androidx.core:core-ktx` | `1.15.0` | Apache-2.0 |
+| **AndroidX Core SplashScreen** | `androidx.core:core-splashscreen` | `1.2.0` | Apache-2.0 |
 | **AndroidX Lifecycle** | `androidx.lifecycle:lifecycle-*` | `2.8.7` | Apache-2.0 |
 | **AndroidX Activity Compose** | `androidx.activity:activity-compose` | `1.9.3` | Apache-2.0 |
 | **AndroidX Navigation Compose** | `androidx.navigation:navigation-compose` | `2.8.5` | Apache-2.0 |
@@ -32,7 +33,7 @@ The following tables list direct dependencies and build tools. Their licenses an
 | **OkHttp** | `com.squareup.okhttp3:okhttp` | `4.12.0` | Apache-2.0 |
 | **Coil Compose** | `io.coil-kt:coil-compose` | `2.7.0` | Apache-2.0 |
 | **Jetpack Glance (AppWidgets)** | `androidx.glance:glance-appwidget`, `glance-material3` | `1.1.1` | Apache-2.0 |
-| **AndroidX Health Connect Client** | `androidx.health.connect:connect-client` | `1.1.0-alpha10` | Apache-2.0 |
+| **AndroidX Health Connect Client** | `androidx.health.connect:connect-client` | `1.1.0` | Apache-2.0 |
 | **Gradle Wrapper** | `gradle/wrapper/gradle-wrapper.jar`, `gradlew` | `8.11.1` | Apache-2.0 |
 
 ## Bundled data

@@ -122,23 +122,19 @@ enum class MainTab(
     );
 
     companion object {
-        /** Golden 4-Tab Pure Companion layout (~81–94dp spacious slots, zero clipping on 360dp+). */
+        /** Golden 4-Tab Pure Companion layout (`陪伴 · 一起 · 时光 · 设置`, ~81–94dp spacious slots). */
         val PURE_COMPANION_TABS: List<MainTab> = listOf(HOME, TOGETHER, MOMENTS, SETTINGS)
 
-        /** 4-Tab Map layout when map plugin is active but games are disabled/uninstalled. */
-        val MAP_NO_GAMES_TABS: List<MainTab> = listOf(HOME, TOGETHER, MAP, SETTINGS)
+        /** 5-Tab Map layout preserving「时光」first-class entry even when Map is active (Games live inside「一起」). */
+        val MAP_NO_GAMES_TABS: List<MainTab> = listOf(HOME, TOGETHER, MOMENTS, MAP, SETTINGS)
 
-        /** Full 5-Tab layout when both companion map and games are enabled. */
-        val FULL_MAP_TABS: List<MainTab> = listOf(HOME, TOGETHER, GAMES, MAP, SETTINGS)
+        /** Full 5-Tab Map layout (`陪伴 · 一起 · 时光 · 位置 · 设置`): enabling Map never hides「时光」. */
+        val FULL_MAP_TABS: List<MainTab> = listOf(HOME, TOGETHER, MOMENTS, MAP, SETTINGS)
 
         fun tabsForMapMode(
             mapEnabled: Boolean,
             gamesEnabled: Boolean = true,
-        ): List<MainTab> = when {
-            mapEnabled && gamesEnabled -> FULL_MAP_TABS
-            mapEnabled -> MAP_NO_GAMES_TABS
-            else -> PURE_COMPANION_TABS
-        }
+        ): List<MainTab> = if (mapEnabled) FULL_MAP_TABS else PURE_COMPANION_TABS
     }
 }
 

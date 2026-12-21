@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -95,6 +96,7 @@ import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -233,10 +235,16 @@ class AboutViewModel @Inject constructor(
             val latest = _uiState.value.customMirrorBaseUrl.trim()
             mirrorSaveJob?.cancel()
             persistScope.launch {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    persistMirrorUrl(latest)
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        persistMirrorUrl(latest)
+                    }
+                } finally {
+                    persistScope.cancel()
                 }
             }
+        } else {
+            persistScope.cancel()
         }
         super.onCleared()
     }
@@ -355,7 +363,8 @@ fun AboutScreen(
                     colors = listOf(colors.backgroundAccent, colors.background),
                 ),
             )
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .displayCutoutPadding(),
     ) {
         // Botanical Top Bar
         Row(

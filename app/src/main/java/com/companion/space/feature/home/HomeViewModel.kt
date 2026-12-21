@@ -90,6 +90,7 @@ data class HomeUiState(
     val isSyncingHealth: Boolean = false,
     val isRefreshing: Boolean = false,
     val feedbackMessage: String? = null,
+    val serverClockSkewSeconds: Long? = null,
 ) {
     val displayRoleName: String
         get() = settings.customRoleAlias.trim()
@@ -138,6 +139,7 @@ private data class HomeTelemetryMapBundle(
     val gateMapEnabled: Boolean,
     val serverCapabilities: ServerCapabilities,
     val gatewayStatus: GatewayStatusData?,
+    val serverClockSkewSeconds: Long? = null,
 )
 
 @HiltViewModel
@@ -279,19 +281,24 @@ class HomeViewModel private constructor(
     }
 
     private val telemetryAndMapBundle = combine(
-        travelCompanionController.travelState,
-        locationRepository.liveTelemetry,
-        companionRepository.effectiveMapEnabled,
-        companionRepository.serverCapabilities,
-        companionRepository.gatewayStatus,
-    ) { travel, telemetry, gateMapEnabled, serverCaps, gwStatus ->
-        HomeTelemetryMapBundle(
-            travel = travel,
-            telemetry = telemetry,
-            gateMapEnabled = gateMapEnabled,
-            serverCapabilities = serverCaps,
-            gatewayStatus = gwStatus,
-        )
+        combine(
+            travelCompanionController.travelState,
+            locationRepository.liveTelemetry,
+            companionRepository.effectiveMapEnabled,
+            companionRepository.serverCapabilities,
+            companionRepository.gatewayStatus,
+        ) { travel, telemetry, gateMapEnabled, serverCaps, gwStatus ->
+            HomeTelemetryMapBundle(
+                travel = travel,
+                telemetry = telemetry,
+                gateMapEnabled = gateMapEnabled,
+                serverCapabilities = serverCaps,
+                gatewayStatus = gwStatus,
+            )
+        },
+        companionRepository.serverClockSkewSeconds,
+    ) { bundle, skew ->
+        bundle.copy(serverClockSkewSeconds = skew)
     }
 
     val uiState: StateFlow<HomeUiState> = combine(
@@ -351,6 +358,7 @@ class HomeViewModel private constructor(
             isSyncingHealth = status.isSyncingHealth,
             isRefreshing = status.isRefreshing,
             feedbackMessage = status.feedbackMessage,
+            serverClockSkewSeconds = tm.serverClockSkewSeconds,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -608,6 +616,14 @@ class HomeViewModel private constructor(
             }
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             syncHealthNow()
+        }
+    }
+
+    fun setNowPlayingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacySettingsRepository.update { cur -> cur.copy(nowPlayingEnabled = enabled) }
+            hapticEngine.perform(HapticEmotion.TAB_TICK)
+            refreshSystemPermissions()
         }
     }
 

@@ -182,7 +182,7 @@ class V180ThemeHazeAndCanvasPerfTest {
         )
         assertEquals(listOf("陪伴", "一起", "时光", "设置"), MainTab.PURE_COMPANION_TABS.map { it.label })
         assertEquals(
-            listOf(MainTab.HOME, MainTab.TOGETHER, MainTab.GAMES, MainTab.MAP, MainTab.SETTINGS),
+            listOf(MainTab.HOME, MainTab.TOGETHER, MainTab.MOMENTS, MainTab.MAP, MainTab.SETTINGS),
             MainTab.FULL_MAP_TABS,
         )
         assertEquals(MainTab.PURE_COMPANION_TABS, MainTab.tabsForMapMode(mapEnabled = false))

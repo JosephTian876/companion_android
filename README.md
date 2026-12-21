@@ -67,18 +67,21 @@
 环境要求：**JDK 17+** 与 **Android SDK 36**（Android Gradle Plugin `8.9.1`）。
 
 ```bash
-# 运行全部单元测试与 Lint 检查
+# 运行全部单元测试与 Debug Lint 检查
 ./gradlew :app:testDebugUnitTest :app:lintDebug
 
-# 编译精简轻量发布版 APK（约 5 MB）
-./gradlew :app:assembleReleaseLite
+# 本地测试自编译与 ReleaseLite Vital Lint（显式启用本地 debug 签名）
+./gradlew :app:lintVitalReleaseLite :app:assembleReleaseLite -PallowDebugReleaseSigning=true
+
+# 已配置正式签名密钥（keystore.properties 或环境变量）时编译正式发布版 APK
+./gradlew :app:lintVitalReleaseLite :app:assembleReleaseLite
 ```
 
 Windows PowerShell 示例：
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug --no-daemon
-.\gradlew.bat :app:assembleReleaseLite --no-daemon
+.\gradlew.bat :app:lintVitalReleaseLite :app:assembleReleaseLite -PallowDebugReleaseSigning=true --no-daemon
 ```
 
 输出产物路径：
@@ -86,8 +89,8 @@ Windows PowerShell 示例：
 - 标准发布版 APK：`app/build/outputs/apk/release/`
 - 调试版 APK：`app/build/outputs/apk/debug/app-debug.apk`
 
-#### 可选：配置自定义正式签名
-项目默认在未提供正式签名密钥时自动回退至本地 `debug` 签名，方便开箱编译。如需使用自己的正式 Keystore 签名，任选以下一种方式（均已被 `.gitignore` 忽略，绝不入库）：
+#### 正式签名配置与安全护栏
+为防止正式发版意外打入调试签名，Release 构建**默认拦截无正式签名配置的任务**；仅在本地验证时可显式传入 `-PallowDebugReleaseSigning=true`。如需使用自己的正式 Keystore 签名，任选以下一种方式（均已被 `.gitignore` 忽略，绝不入库）：
 
 1. 在仓库根目录创建本地 `keystore.properties`：
    ```properties

@@ -32,17 +32,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -92,6 +97,177 @@ data class AvatarZoomPayload(
     val moodEmoji: String,
     val quote: String,
 )
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FirstLaunchWelcomeCard(
+    effectiveMapEnabled: Boolean,
+    onOpenPairing: () -> Unit,
+    onTryOfflineJournal: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    GlassCard(
+        containerColor = colors.frostedCardStrong,
+        borderColor = colors.accentBorder,
+        cornerRadius = BotanicalRadius.Stage,
+        contentPadding = PaddingValues(18.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(colors.accentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = colors.accentPrimary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = "欢迎来到陪伴空间",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = "直连你自己的 AstrBot 陪伴小屋，零云端中转，把细腻陪伴装进口袋。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val highlights = listOf(
+                    "🎙️ 语音通话 · 一起看 · 共读",
+                    "📖 离线手记与纪念日",
+                    if (effectiveMapEnabled) "🗺️ 双城天气与实时地图" else "🔒 敏感权限默认全部关闭",
+                )
+                highlights.forEach { badge ->
+                    Surface(
+                        shape = MaterialTheme.shapes.extraSmall,
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.hairlineRim),
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onOpenPairing,
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentPrimary,
+                        contentColor = colors.accentOnPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "扫码 / 局域网连接我的小屋",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
+                OutlinedButton(
+                    onClick = onTryOfflineJournal,
+                    shape = MaterialTheme.shapes.small,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.EditNote,
+                        contentDescription = null,
+                        tint = colors.accentPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "先写一篇离线手记体验",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ClockSkewWarningCard(
+    skewSeconds: Long,
+    onOpenDateSettings: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    val absSkew = kotlin.math.abs(skewSeconds)
+    val minutes = (absSkew / 60L).coerceAtLeast(1L)
+    val isCritical = absSkew >= 600L
+
+    GlassCard(
+        containerColor = if (isCritical) colors.coralAlertSoft else colors.warmLampSoft,
+        borderColor = if (isCritical) colors.coralAlertBorder else colors.warmLampBorder,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = if (isCritical) colors.coralAlert else colors.warmLamp,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (isCritical) "手机与小屋时钟偏差约 ${minutes} 分钟" else "检测到时钟轻微偏差（约 ${minutes} 分钟）",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = if (isCritical) {
+                        "偏差超过 10 分钟会导致定位与动态同步被拒，请开启系统自动对时"
+                    } else {
+                        "建议确认手机与电脑均已开启自动日期与时间同步"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+            }
+            CompactActionPill(
+                text = "去校准",
+                onClick = onOpenDateSettings,
+                containerColor = colors.frostedCard,
+                borderColor = if (isCritical) colors.coralAlertBorder else colors.warmLampBorder,
+                contentColor = if (isCritical) colors.coralAlert else colors.warmLamp,
+            )
+        }
+    }
+}
 
 @Composable
 internal fun ConnectionAlertCard(

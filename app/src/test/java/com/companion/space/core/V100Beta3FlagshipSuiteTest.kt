@@ -47,6 +47,7 @@ import com.companion.space.feature.map.CompanionAndroidBridge
 import com.companion.space.feature.map.CompanionAndroidBridgeHelper
 import com.companion.space.feature.map.RetainedMapWebViewHost
 import com.companion.space.ui.components.MainTab
+import com.companion.space.ui.navigation.AppDestination
 import com.companion.space.ui.navigation.CompanionNavTab
 import com.companion.space.ui.theme.AtmospherePhaseField
 import com.companion.space.ui.theme.AtmosphereWeatherKind
@@ -342,9 +343,11 @@ class V100Beta3FlagshipSuiteTest {
         onClearedMethod.invoke(vm)
         assertFalse("GamesViewModel.onCleared() must cancel cleanupScope", vm.isCleanupScopeActiveForTest())
 
-        // GoldenNavIsland SSOT guard when map=false, games=true: GAMES is hidden -> MUST redirect to TOGETHER!
+        // GoldenNavIsland SSOT guard: Games are always hosted inside TOGETHER -> legacy GAMES route redirects to TOGETHER,
+        // while MOMENTS ("时光") stays visible even when map=true!
         val visibleMapOffGamesOn = CompanionNavTab.visibleTabs(effectiveMapEnabled = false, effectiveGamesEnabled = true)
         assertFalse(CompanionNavTab.GAMES in visibleMapOffGamesOn)
+        assertTrue(CompanionNavTab.MOMENTS in visibleMapOffGamesOn)
         assertEquals(
             MainTab.TOGETHER.route,
             CompanionNavTab.resolveGuardRedirectRoute(
@@ -353,10 +356,17 @@ class V100Beta3FlagshipSuiteTest {
                 effectiveGamesEnabled = true,
             ),
         )
-        // When both map=true & games=true: GAMES is visible -> redirect is null!
-        assertNull(
+        assertEquals(
+            MainTab.TOGETHER.route,
             CompanionNavTab.resolveGuardRedirectRoute(
                 currentRoute = MainTab.GAMES.route,
+                effectiveMapEnabled = true,
+                effectiveGamesEnabled = true,
+            ),
+        )
+        assertNull(
+            CompanionNavTab.resolveGuardRedirectRoute(
+                currentRoute = AppDestination.MOMENTS_TAB,
                 effectiveMapEnabled = true,
                 effectiveGamesEnabled = true,
             ),

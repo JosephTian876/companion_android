@@ -1129,7 +1129,7 @@ class V160LocationAccuracyAndStepsTest {
     @Test
     fun migration4To5_addsCoordSystemAndFirstRecordedAtMsAndNormalizesLegacyGcj02Trail() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "test_migration_v4_to_v5_${System.currentTimeMillis()}.db"
+        val dbName = "m45_${System.nanoTime() % 100000}.db"
         context.deleteDatabase(dbName)
         context.getDatabasePath(dbName).parentFile?.mkdirs()
 

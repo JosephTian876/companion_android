@@ -484,8 +484,8 @@ class TravelCompanionCoordinator private constructor(
         val current = privacySettingsStore.currentSettings()
         val owner = authRepository.authState.value
         if (!owner.hasVerifiedOwner || !owner.locationReceipts || request.requestId.isBlank() ||
-            request.expectedGatewayId != owner.gatewayId || request.expectedUserId != owner.userId ||
-            request.expectedPersonaId != owner.personaId || !current.allowsBackgroundLocationWork() ||
+            request.expectedGatewayId.orEmpty() != owner.gatewayId || request.expectedUserId.orEmpty() != owner.userId ||
+            request.expectedPersonaId.orEmpty() != owner.personaId || !current.allowsBackgroundLocationWork() ||
             current.locationGrantId != original.locationGrantId || current.pairingId != original.pairingId ||
             current.pairingId != owner.pairingId
         ) return

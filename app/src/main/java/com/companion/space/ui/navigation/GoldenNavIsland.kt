@@ -86,6 +86,7 @@ enum class CompanionNavTab(
         val MAP_NO_GAMES_FOUR_TABS: List<CompanionNavTab> = listOf(
             HOME,
             TOGETHER,
+            MOMENTS,
             MAP,
             SETTINGS,
         )
@@ -93,7 +94,7 @@ enum class CompanionNavTab(
         val FULL_MAP_FIVE_TABS: List<CompanionNavTab> = listOf(
             HOME,
             TOGETHER,
-            GAMES,
+            MOMENTS,
             MAP,
             SETTINGS,
         )
@@ -101,11 +102,7 @@ enum class CompanionNavTab(
         fun visibleTabs(
             effectiveMapEnabled: Boolean,
             effectiveGamesEnabled: Boolean = true,
-        ): List<CompanionNavTab> = when {
-            effectiveMapEnabled && effectiveGamesEnabled -> FULL_MAP_FIVE_TABS
-            effectiveMapEnabled -> MAP_NO_GAMES_FOUR_TABS
-            else -> GOLDEN_FOUR_TABS
-        }
+        ): List<CompanionNavTab> = if (effectiveMapEnabled) FULL_MAP_FIVE_TABS else GOLDEN_FOUR_TABS
 
         fun isTabVisible(
             tab: CompanionNavTab,

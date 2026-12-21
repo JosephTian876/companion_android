@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -112,6 +113,7 @@ class WatchTogetherViewModel @Inject constructor(
     private val reportLock = Mutex()
     private var visible = true
     private var sequence = 0L
+    private val nextCommentId = java.util.concurrent.atomic.AtomicLong(1L)
     private var playbackVersion = 0L
     private var hasUserSelection = false
     private var lastPlaybackIsPlaying: Boolean = false
@@ -190,7 +192,7 @@ class WatchTogetherViewModel @Inject constructor(
                 internal.update { cur ->
                     val nextComments = if (!event.companionComment.isNullOrBlank()) {
                         (cur.comments + WatchCommentBubble(
-                            id = System.currentTimeMillis(),
+                            id = nextCommentId.getAndIncrement(),
                             fromCompanion = true,
                             text = event.companionComment,
                         )).takeLast(30)
@@ -536,7 +538,7 @@ class WatchTogetherViewModel @Inject constructor(
             }
             internal.update {
                 it.copy(comments = (it.comments + WatchCommentBubble(
-                    id = System.currentTimeMillis(),
+                    id = nextCommentId.getAndIncrement(),
                     fromCompanion = false,
                     text = clean,
                 )).takeLast(30))
@@ -568,10 +570,14 @@ class WatchTogetherViewModel @Inject constructor(
         resolutionTimeout?.cancel()
         setVisible(false)
         cleanupScope.launch {
-            withContext(NonCancellable) {
-                withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
-                    runCatching { duckingController.disconnect() }
+            try {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
+                        runCatching { duckingController.disconnect() }
+                    }
                 }
+            } finally {
+                cleanupScope.cancel()
             }
         }
     }

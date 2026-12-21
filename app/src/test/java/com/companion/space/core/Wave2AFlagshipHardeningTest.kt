@@ -565,7 +565,8 @@ class Wave2AFlagshipHardeningTest {
             )
             assertFalse(gate.currentEffectiveGamesEnabled())
             val mapOnlyTabs = CompanionNavTab.visibleTabs(effectiveMapEnabled = true, effectiveGamesEnabled = false)
-            assertEquals(4, mapOnlyTabs.size)
+            assertEquals(5, mapOnlyTabs.size)
+            assertTrue("Map mode must keep MOMENTS tab visible", mapOnlyTabs.contains(CompanionNavTab.MOMENTS))
             assertFalse("Map-only mode without games must NOT show dead GAMES tab", mapOnlyTabs.contains(CompanionNavTab.GAMES))
             assertEquals(
                 MainTab.TOGETHER.route,

@@ -43,8 +43,8 @@ android {
         applicationId = "com.companion.space"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10007
-        versionName = "1.0.0-beta.8"
+        versionCode = 10008
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -162,6 +162,7 @@ ksp {
 dependencies {
     // Core & Lifecycle
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

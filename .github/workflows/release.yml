@@ -24,42 +24,47 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check signing secrets availability
-        id: signing
+      - name: Verify signing secrets are configured
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Release signing secrets are not configured; skipping signed release build gracefully."
+          set -euo pipefail
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ] || [ -z "$RELEASE_STORE_PASSWORD" ] || [ -z "$RELEASE_KEY_ALIAS" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets (RELEASE_KEYSTORE_BASE64 / RELEASE_STORE_PASSWORD / RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD) are missing. Refusing to succeed silently without publishing a signed release."
+            exit 1
           fi
 
       - name: Checkout repository
-        if: steps.signing.outputs.ready == 'true'
         uses: actions/checkout@v4
 
+      - name: Verify Git tag matches app/build.gradle.kts versionName
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          GRADLE_VER=$(grep -E 'versionName\s*=\s*"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "Tag version: ${TAG_VER}, Gradle versionName: ${GRADLE_VER}"
+          if [ "$TAG_VER" != "$GRADLE_VER" ]; then
+            echo "::error::Git tag (${GITHUB_REF_NAME}) does not match app/build.gradle.kts versionName (${GRADLE_VER})."
+            exit 1
+          fi
+
       - name: Set up JDK 17
-        if: steps.signing.outputs.ready == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Gradle
-        if: steps.signing.outputs.ready == 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Make gradlew executable
-        if: steps.signing.outputs.ready == 'true'
         run: chmod +x ./gradlew
 
       - name: Decode release keystore to runner temp
-        if: steps.signing.outputs.ready == 'true'
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
@@ -68,12 +73,10 @@ jobs:
           chmod 600 "$KEYSTORE_PATH"
           echo "RELEASE_STORE_FILE=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
 
-      - name: Run unit tests before signed build
-        if: steps.signing.outputs.ready == 'true'
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=4 --stacktrace
+      - name: Run unit tests and ReleaseLite Vital Lint before signed build
+        run: ./gradlew :app:testDebugUnitTest :app:lintVitalReleaseLite --no-daemon --max-workers=4 --stacktrace
 
       - name: Assemble signed single-APK releaseLite
-        if: steps.signing.outputs.ready == 'true'
         env:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
@@ -81,7 +84,6 @@ jobs:
         run: ./gradlew :app:assembleReleaseLite --no-daemon --max-workers=4 --stacktrace
 
       - name: Enforce <= 5.8 MiB APK size gate, stage artifacts & generate SHA256SUMS.txt
-        if: steps.signing.outputs.ready == 'true'
         id: package
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
@@ -130,7 +132,6 @@ jobs:
           echo "apk_bytes=${ACTUAL_BYTES}" >> "$GITHUB_OUTPUT"
 
       - name: Archive R8 mapping.txt (workflow artifact)
-        if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: r8-mapping-${{ steps.package.outputs.tag_label }}
@@ -139,7 +140,6 @@ jobs:
           if-no-files-found: error
 
       - name: Upload signed APK & SHA256SUMS.txt
-        if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-apk-${{ steps.package.outputs.tag_label }}
@@ -150,7 +150,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release on tag push
-        if: steps.signing.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

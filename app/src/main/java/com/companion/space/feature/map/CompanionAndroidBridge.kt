@@ -190,13 +190,12 @@ object CompanionAndroidBridgeHelper {
     }
 
     /**
-     * Normalizes indoor studio render mode strictly against the v2.8.0 allowlist (`"2d" | "3d" | "voxel"`).
+     * Normalizes indoor studio render mode strictly against the current v2.8+ allowlist (`"2d"`).
+     * Legacy `"3d"` / `"voxel"` indoor modes were retired by `map_companion` v1.1.1.
      */
     fun normalizeRenderMode(rawMode: String?): String? {
         return when (rawMode?.trim()?.lowercase().orEmpty()) {
             "2d", "svg", "floorplan" -> "2d"
-            "3d", "dollhouse", "indoor_3d" -> "3d"
-            "voxel", "block", "vox" -> "voxel"
             else -> null
         }
     }

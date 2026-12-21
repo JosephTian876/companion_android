@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -177,6 +178,7 @@ class CallViewModel @Inject constructor(
                 .distinctUntilChanged()
                 .collect { (remoteHangup, unrecoverable, isReconnecting) ->
                     if (remoteHangup && !hasHungUp.get()) {
+                        meta.update { it.copy(statusNote = "本次通话已温柔结束") }
                         requestHangUpFromService()
                         return@collect
                     }
@@ -580,10 +582,14 @@ class CallViewModel @Inject constructor(
         liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_CALL_ID)
         hapticEngine.perform(HapticEmotion.CALL_END)
         cleanupScope.launch {
-            withContext(NonCancellable) {
-                withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
-                    runCatching { callSessionController.disconnect() }
+            try {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
+                        runCatching { callSessionController.disconnect() }
+                    }
                 }
+            } finally {
+                cleanupScope.cancel()
             }
         }
         onFinished()
@@ -597,10 +603,14 @@ class CallViewModel @Inject constructor(
         liveUpdatesController.cancelLiveUpdate(LIVE_UPDATE_CALL_ID)
         if (hasHungUp.compareAndSet(false, true)) {
             cleanupScope.launch {
-                withContext(NonCancellable) {
-                    withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
-                        runCatching { callSessionController.disconnect() }
+                try {
+                    withContext(NonCancellable) {
+                        withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
+                            runCatching { callSessionController.disconnect() }
+                        }
                     }
+                } finally {
+                    cleanupScope.cancel()
                 }
             }
         }

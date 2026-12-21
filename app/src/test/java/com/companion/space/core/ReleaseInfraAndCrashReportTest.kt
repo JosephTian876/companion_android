@@ -25,7 +25,7 @@ import java.io.IOException
  * PR-A6 single-APK release infrastructure & diagnosable crash report tests:
  * 1. `.debug` applicationIdSuffix coexistence + FileProvider `${applicationId}` alignment + single APK + preserved anime icon.
  * 2. CrashReportStore preserves versionName/versionCode, Android SDK, sanitized `throwable.cause` chain, and retraceable frames with zero PII/URL/token leaks.
- * 3. `.github/workflows/release.yml` enforces tag trigger, graceful no-secret skip, mapping.txt archive, <=5.8 MiB APK size gate, and SHA256SUMS.txt.
+ * 3. `.github/workflows/release.yml` enforces tag trigger, fail-fast signing secret validation, tag↔versionName check, vital lint, mapping.txt archive, <=5.8 MiB APK size gate, and SHA256SUMS.txt.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
@@ -152,14 +152,25 @@ class ReleaseInfraAndCrashReportTest {
     }
 
     @Test
-    fun releaseWorkflow_enforcesTagTriggerGracefulSkipMappingArchiveSizeGateAndSha256() {
+    fun releaseWorkflow_enforcesTagTriggerStrictSecretsTagMatchLintMappingArchiveSizeGateAndSha256() {
         val workflowFile = File(resolveRepoRoot(), ".github/workflows/release.yml")
         assertTrue(".github/workflows/release.yml must exist", workflowFile.isFile)
         val yaml = workflowFile.readText(Charsets.UTF_8)
 
         assertTrue("release.yml must trigger on version tags", yaml.contains("tags:") && yaml.contains("\"v*\""))
         assertFalse("release.yml must not run on pull_request CI", yaml.contains("pull_request:"))
-        assertTrue("release.yml must gracefully skip when signing secrets are absent", yaml.contains("ready=false") && yaml.contains("skipping signed release build gracefully"))
+        assertTrue(
+            "release.yml must fail loudly when signing secrets are missing instead of succeeding silently",
+            yaml.contains("Refusing to succeed silently without publishing a signed release") && yaml.contains("exit 1"),
+        )
+        assertTrue(
+            "release.yml must verify Git tag matches app/build.gradle.kts versionName",
+            yaml.contains("TAG_VER") && yaml.contains("GRADLE_VER"),
+        )
+        assertTrue(
+            "release.yml must run lintVitalReleaseLite before building signed APK",
+            yaml.contains(":app:lintVitalReleaseLite"),
+        )
         assertTrue("release.yml must build signed releaseLite without debug signing override", yaml.contains(":app:assembleReleaseLite") && !yaml.contains("allowDebugReleaseSigning=true"))
         assertTrue("release.yml must enforce calibrated 5.8 MiB (6081740 bytes) APK size gate", yaml.contains("6081740"))
         assertTrue("release.yml must archive R8 mapping.txt", yaml.contains("mapping.txt") && yaml.contains("r8-mapping-"))

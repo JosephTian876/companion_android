@@ -292,12 +292,17 @@ fun CallScreen(
 
     // Graceful server-requested hangup after playback finishes (`after_playback_action == "hangup"`)
     // CallViewModel already terminates mic/FGS immediately in viewModelScope (including when locked);
-    // once visible, navigate back cleanly.
+    // once visible, pause briefly on remote farewell so the goodbye feels calm and natural.
     LaunchedEffect(state.audioState.remoteHangupRequested, state.serviceHangupRequested) {
-        if (state.serviceHangupRequested) {
+        if (state.audioState.remoteHangupRequested) {
+            kotlinx.coroutines.delay(650L)
+            if (state.serviceHangupRequested) {
+                navigateBackOnce()
+            } else {
+                viewModel.hangUp(::navigateBackOnce)
+            }
+        } else if (state.serviceHangupRequested) {
             navigateBackOnce()
-        } else if (state.audioState.remoteHangupRequested) {
-            viewModel.hangUp(::navigateBackOnce)
         }
     }
 

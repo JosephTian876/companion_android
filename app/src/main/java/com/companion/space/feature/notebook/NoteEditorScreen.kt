@@ -72,6 +72,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -221,10 +222,16 @@ fun NoteEditorScreen(
         onBack = ::handleBack,
     )
 
-    // Resolve photo file without touching BitmapFactory on the UI thread
-    val photoFile = remember(state.imageUri) {
+    // Resolve photo file strictly on Dispatchers.IO so composition never performs main-thread disk I/O
+    val photoFile by produceState<File?>(initialValue = null, key1 = state.imageUri) {
         val path = state.imageUri.trim().removePrefix("file://")
-        path.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+        value = if (path.isBlank()) {
+            null
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                File(path).takeIf { it.exists() && it.length() > 0L }
+            }
+        }
     }
     val dateFmt = remember { SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.SIMPLIFIED_CHINESE) }
 
@@ -506,10 +513,11 @@ fun NoteEditorScreen(
             }
 
             // Attached Local Photo Preview (Coil async decoding + optional sharedElement transition)
-            if (photoFile != null) {
-                val photoRequest = remember(photoFile.absolutePath) {
+            val resolvedPhotoFile = photoFile
+            if (resolvedPhotoFile != null) {
+                val photoRequest = remember(resolvedPhotoFile.absolutePath) {
                     ImageRequest.Builder(context)
-                        .data(photoFile)
+                        .data(resolvedPhotoFile)
                         .crossfade(true)
                         .build()
                 }

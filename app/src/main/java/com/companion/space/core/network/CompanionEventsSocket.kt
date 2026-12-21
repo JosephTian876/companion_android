@@ -63,6 +63,8 @@ sealed interface CompanionPushEvent {
     data class MapChanged(
         val eventId: String, val revision: Long?, val scope: String, val roleId: String, val worldId: String, val kind: String,
     ) : CompanionPushEvent
+    data class SceneUpdate(val rawPayloadJson: String) : CompanionPushEvent
+    data class UiPrefsUpdated(val rawPayloadJson: String) : CompanionPushEvent
 }
 
 /**
@@ -145,6 +147,11 @@ class CompanionEventsSocket private constructor(
     private var unauthorizedRecoverProvider: (suspend (String) -> String?)? = null
     @Volatile
     private var lastNetworkFingerprint: String? = null
+
+    @Volatile
+    private var lastServerClockSkewSeconds: Long? = null
+
+    fun latestClockSkewSeconds(): Long? = lastServerClockSkewSeconds
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -467,7 +474,19 @@ class CompanionEventsSocket private constructor(
             "hello" -> {
                 val apiVer = root["api_version"]?.jsonPrimitive?.contentOrNull ?: "2.0"
                 val serverTime = root["server_time"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                if (serverTime > 1_500_000_000.0) {
+                    val localSec = System.currentTimeMillis() / 1000L
+                    lastServerClockSkewSeconds = localSec - serverTime.toLong()
+                }
                 CompanionPushEvent.Hello(apiVer, serverTime)
+            }
+            "scene_update" -> {
+                val payload = dataObj ?: root
+                CompanionPushEvent.SceneUpdate(payload.toString())
+            }
+            "ui_prefs_updated" -> {
+                val payload = dataObj ?: root
+                CompanionPushEvent.UiPrefsUpdated(payload.toString())
             }
             "presence_update" -> {
                 val payload = dataObj ?: return null
@@ -676,6 +695,9 @@ class CompanionEventsSocket private constructor(
 
         val CANONICAL_MAP_EVENT_TYPES: Set<String> = setOf(
             "map_changed",
+            "presence_update",
+            "scene_update",
+            "ui_prefs_updated",
             "room_cobuild_delta",
             "room_proposal_created",
             "room_proposal_decided",

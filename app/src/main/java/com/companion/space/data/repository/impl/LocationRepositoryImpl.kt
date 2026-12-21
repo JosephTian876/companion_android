@@ -361,7 +361,7 @@ class LocationRepositoryImpl private constructor(
             dozeHeartbeatScheduler.cancelAll()
         }
         if (mode == LocationShareMode.OFF) {
-            clearLocalLocation()
+            runCatching { revokeServerLocation() }.onFailure { clearLocalLocation() }
         } else scope.launch { runCatching { uploadCurrentLocationNow() } }
     }
 
@@ -828,9 +828,9 @@ class LocationRepositoryImpl private constructor(
         val verified = owner.hasVerifiedOwner && owner.locationReceipts && settings.pairingId == owner.pairingId
         val request = LocationUploadRequest(
             requestId = if (verified) java.util.UUID.randomUUID().toString() else "",
-            expectedGatewayId = if (verified) owner.gatewayId else "",
-            expectedUserId = if (verified) owner.userId else "",
-            expectedPersonaId = if (verified) owner.personaId else "",
+            expectedGatewayId = if (verified) owner.gatewayId.ifBlank { null } else null,
+            expectedUserId = if (verified) owner.userId.ifBlank { null } else null,
+            expectedPersonaId = if (verified) owner.personaId.ifBlank { null } else null,
             latitude = lat6,
             longitude = lon6,
             provider = fix.provider,

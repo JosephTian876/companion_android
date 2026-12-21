@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -860,7 +861,20 @@ fun WatchTogetherScreen(
                         color = colors.textSecondary,
                     )
                 } else {
+                    val commentListState = rememberLazyListState()
+                    val latestBubble = state.comments.lastOrNull()
+                    LaunchedEffect(latestBubble?.id) {
+                        val lastIndex = state.comments.lastIndex
+                        if (lastIndex >= 0) {
+                            val lastVisible = commentListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: lastIndex
+                            val nearBottom = lastIndex - lastVisible <= 3 || latestBubble?.fromCompanion == false
+                            if (nearBottom) {
+                                runCatching { commentListState.animateScrollToItem(lastIndex) }
+                            }
+                        }
+                    }
                     LazyColumn(
+                        state = commentListState,
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {

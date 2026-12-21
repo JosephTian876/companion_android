@@ -1,5 +1,18 @@
 # 陪伴空间 (`com.companion.space`) 发布说明
 
+## v1.0.0 (Build 10008) — 正式发布版：流式语音队列 × 隐私撤回闭环 × 稳定导航与品牌启动屏
+
+欢迎来到 **陪伴空间 (`Companion Space`) v1.0.0 正式版**！本版本与 `v1.0.0-beta.1 ~ beta.8` 保持同证书无损覆盖升级，全面清零公测期间发现的语音截断、同屏点评闪退、定位 409 与地图桥接同步隐患，并完成面向大规模正式发布的 UI 抛光与工程门禁收口。
+
+### 核心升级一览
+- **全双工流式分句 TTS 顺序队列与音频并发加固**：在 `FullDuplexAudioEngine` 与 `AudioDuckingController` 中引入线程安全 FIFO 编码音频队列（`SequentialAudioQueue`），彻底解决服务端并发分句 TTS 到达时后一句掐断前一句的问题；完整支持 `stream_turn_id` 字幕原地合并、`replace_stream_bubble` 替换与独立 `after_playback_action` 播完温柔退场挂断；加锁保护 `MediaPlayer` 生命周期与 `AudioRecord` 启停，PCM `AudioTrack` 支持动态采样率重建。
+- **定位 409 修复、关闭即撤回云端位置与换机零导出闭环**：将 `LocationUploadRequest`（及 `HealthSnapshotUploadRequest`）身份预期字段修正为可空省略序列化，根治冷启未确认态与空角色 ID 触发 HTTP 409 `target_changed`；关闭位置共享与通知栏「暂停共享」同步主动撤回服务端坐标；收紧 Android 12+ `data_extraction_rules.xml` 与 `backup_rules.xml`，全面排除 `files/` 下私密手记照片、语音与书籍。
+- **一起看零闪退与丝滑同屏体验**：同屏点评气泡 ID 改用单调递增 `AtomicLong`，彻底消除重连回放或同毫秒连发触发的 `LazyColumn` 重复键闪退，并新增新点评平滑自动滚底。
+- **地图 WebView 实时同步与「牢记」记忆分类展示**：补全地图 WebView 对 `presence_update` / `scene_update` / `map_changed` / `ui_prefs_updated` 的实时推送转发并清理已退役的室内 `3d`/`voxel` 指令；「时光」页记忆卡片直观展示「牢记」隐私脱敏后的分类计数胶囊；新增设备与小屋 600 秒时钟偏差实时诊断提醒。
+- **正式版体验打磨与发布工程收口**：接入 Android 12–16 官方 `core-splashscreen` 暖纸/深翠双色品牌启动屏；统一底栏导航使开启地图后「时光」Tab 永不消失（游戏常驻「一起 → 一起玩」）；新增首次未配对欢迎引导卡片与首页「正在听的歌」轻量交互面板（与健康卡片对称）；将 `NoteEditorScreen` 附件检查移出主线程并补全 `AboutScreen` 横屏挖孔避让；`Health Connect` 客户端升级至正式稳定版 `1.1.0`，CI/Release 工作流补齐 `lintVitalReleaseLite`、Tag ↔ 版本号强校验与 5.80 MiB 体积门禁。
+
+---
+
 ## v1.0.0-beta.8 (Build 10007) — 息屏语音与一起看前台服务 × 地图 6 主题零重载同步 × 冷启动延迟初始化 × 更新镜像容灾与小屋日程胶囊
 
 本版本在保持**单 APK 架构**与全部桌面图标预设（含 `KazusaCompanionIconAlias`）完好无损的前提下，全面强化息屏后台语音与一起看稳定性、地图规范 6 主题同步、冷启动性能、更新容灾校验与桌面日程胶囊体验。
@@ -12,16 +25,11 @@
 - **更新镜像容灾、小屋日程胶囊与全局设置检索门禁**：支持自定义 HTTPS 镜像持久化（`about.custom_update_mirror_url`）与多源回退、修复流读取 EOF 截断与 APK SHA-256 核验；首页与 4×4 小组件接入小屋日程胶囊（跨午夜/离线自动失效、深色高对比、紧凑防裁剪与一键开关）；实现 DataStore 全量双向搜索门禁、内部键精准无泄露匹配与拼音缺字补齐。
 
 ---
-## v1.0.0-beta.8 (Build 10007) — 息屏语音与一起看前台服务 × 地图 6 主题零重载同步 × 冷启动延迟初始化 × 更新镜像容灾与小屋日程胶囊
 
-本版本在保持**单 APK 架构**与全部桌面图标预设（含 `KazusaCompanionIconAlias`）完好无损的前提下，全面强化息屏后台语音与一起看稳定性、地图规范 6 主题同步、冷启动性能、更新容灾校验与桌面日程胶囊体验。
+## v1.0.0-beta.7 (Build 10006) — 零 GPS 隐私模式、健康增量快照与语音/出行加固
 
-### 核心升级一览
-- **R8 序列化保活、合规瓦片缓存与发布基建**：补全 `@Serializable` 与 `-keeppackagenames com.companion.space.**` 规则保留可追溯崩溃帧；Esri 瓦片严格内存缓存且禁用 HTTP 磁盘落盘，OSM 迁移至 `dual_city_tiles_v4_osm` 原子落盘并清理旧目录；Nominatim 全局限速无锁休眠；新增 `.debug` 并存包名后缀与单 APK 签名发布工作流（`≤ 5.80 MiB` 门禁）。
-- **息屏语音通话与一起看后台媒体前台服务**：遵循 Android 14–16 前台服务契约（严格 `IMPORTANCE_FOREGROUND` 校验与拒启最小契约收口），保障锁屏点评与远端挂断即时停麦释放 FGS，完整支持蓝牙耳机热拔插、不可恢复断连自动退出重连与音频焦点丢失同步暂停。
-- **地图 WebView 规范 6 主题零重载同步**：对齐 `dawn` / `courtyard` / `dusk` / `night` / `walnut` / `contrast` 规范主题与 9 个 inline token 清理契约，冷启/深色切换/强刷统一 `theme=` 与 `uiMode` 防止浅色闪烁，并移除冗余空闲资源拦截器。
-- **冷启动 `dagger.Lazy` 延迟初始化与网络层拆分**：将重型监控器与仓库移出 `onCreate` 同步路径，首帧后于 `Dispatchers.IO` 统一拉起并保证 Wi-Fi 锚点懒水合；`GatewayApiClient` 按领域拆分为 6 个高内聚子模块并保持 100% 向后兼容。
-- **更新镜像容灾、小屋日程胶囊与全局设置检索门禁**：支持自定义 HTTPS 镜像持久化（`about.custom_update_mirror_url`）与多源回退、修复流读取 EOF 截断与 APK SHA-256 核验；首页与 4×4 小组件接入小屋日程胶囊（跨午夜/离线自动失效、深色高对比、紧凑防裁剪与一键开关）；实现 DataStore 全量双向搜索门禁、内部键精准无泄露匹配与拼音缺字补齐。
+- **健康增量补丁与离线体验加固**：支持 `/health/snapshot` `update_fields` 局部增量补丁，完善 `RoomJoinRequest` 原生客户端标识与语音动态回执。
+- **配对、定位与离线发件箱一致性增强**：强化配对归属核验、离线手记回执对账与无地图纯陪伴模式降级路径。
 
 ---
 ## v1.0.0-beta.6 (Build 10005) — 安全与 3D 地图冷启加固 × Android 14–16 后台/健康/全双工语音打磨 × CEP v2 生态协同与 Compose 性能重构

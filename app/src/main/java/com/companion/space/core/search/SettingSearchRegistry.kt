@@ -1415,9 +1415,7 @@ object SettingSearchRegistry {
             groupLabel = "陪伴功能",
             bucket = SearchResultBucket.FEATURES_AND_GAMES,
             synonyms = listOf("手记", "时光", "笔记本", "日记本", "回忆", "历史记录", "sj"),
-            destination = SearchDestination.AppRoute({ mapOn ->
-                if (!mapOn) AppDestination.MOMENTS_TAB else AppDestination.NOTEBOOK
-            }),
+            destination = SearchDestination.AppRoute({ AppDestination.MOMENTS_TAB }),
             priorityBoost = 65,
         ),
         SearchCatalogEntry(
@@ -1497,7 +1495,7 @@ object SettingSearchRegistry {
             bucket = SearchResultBucket.FEATURES_AND_GAMES,
             synonyms = listOf("游戏", "小游戏", "游戏大厅", "一起玩", "桌游", "下棋", "派对游戏"),
             destination = SearchDestination.AppRoute(
-                routeResolver = { mapOn -> if (!mapOn) MainTab.TOGETHER.route else MainTab.GAMES.route },
+                routeResolver = { MainTab.TOGETHER.route },
                 openTogetherGamesSegment = true,
             ),
             priorityBoost = 70,

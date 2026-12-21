@@ -372,9 +372,9 @@ data class LocationUploadRequest(
     @SerialName("avg_cn0_db_hz") val avgCn0DbHz: Double? = null,
     @SerialName("dual_freq_l5") val dualFreqL5: Boolean? = null,
     @SerialName("request_id") val requestId: String = "",
-    @SerialName("expected_gateway_id") val expectedGatewayId: String = "",
-    @SerialName("expected_user_id") val expectedUserId: String = "",
-    @SerialName("expected_persona_id") val expectedPersonaId: String = "",
+    @SerialName("expected_gateway_id") val expectedGatewayId: String? = null,
+    @SerialName("expected_user_id") val expectedUserId: String? = null,
+    @SerialName("expected_persona_id") val expectedPersonaId: String? = null,
 )
 
 @Serializable
@@ -790,6 +790,9 @@ data class HealthSnapshotDayPayload(
 data class HealthSnapshotUploadRequest(
     @SerialName("schema_version") val schemaVersion: Int = 1,
     @SerialName("request_id") val requestId: String? = null,
+    @SerialName("expected_gateway_id") val expectedGatewayId: String? = null,
+    @SerialName("expected_user_id") val expectedUserId: String? = null,
+    @SerialName("expected_persona_id") val expectedPersonaId: String? = null,
     val source: String = "health_connect",
     val timezone: String,
     @SerialName("captured_at") val capturedAt: Double,

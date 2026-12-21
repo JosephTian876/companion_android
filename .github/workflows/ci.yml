@@ -37,8 +37,18 @@ jobs:
       - name: Run Debug Unit Tests and Lint
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon --stacktrace
 
-      - name: R8 ReleaseLite Smoke Build
-        run: ./gradlew :app:assembleReleaseLite -PallowDebugReleaseSigning=true --no-daemon --stacktrace
+      - name: R8 ReleaseLite Vital Lint, Smoke Build & Size Gate
+        run: |
+          ./gradlew :app:lintVitalReleaseLite :app:assembleReleaseLite -PallowDebugReleaseSigning=true --no-daemon --stacktrace
+          APK_SRC="app/build/outputs/apk/releaseLite/app-releaseLite.apk"
+          MAX_BYTES=6081740
+          ACTUAL_BYTES=$(stat -c%s "$APK_SRC")
+          ACTUAL_MB=$(awk "BEGIN { printf \"%.2f\", $ACTUAL_BYTES / 1048576 }")
+          echo "ReleaseLite smoke APK size: ${ACTUAL_BYTES} bytes (${ACTUAL_MB} MiB / limit 5.80 MiB)"
+          if [ "$ACTUAL_BYTES" -gt "$MAX_BYTES" ]; then
+            echo "::error::APK size gate failed: ${ACTUAL_BYTES} bytes exceeds 5.80 MiB (${MAX_BYTES} bytes)"
+            exit 1
+          fi
 
       - name: Upload Lint Report
         if: always()

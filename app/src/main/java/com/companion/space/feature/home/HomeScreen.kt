@@ -166,6 +166,7 @@ fun HomeScreen(
     var localAvatarZoom by remember { mutableStateOf(false) }
     val avatarZoomActive = if (onOpenAvatarZoom != null) isAvatarZoomOpen else localAvatarZoom
     var showHealthQuickSheet by remember { mutableStateOf(false) }
+    var showNowPlayingQuickSheet by remember { mutableStateOf(false) }
     var showTravelPlanSheet by rememberSaveable { mutableStateOf(false) }
     var showPrivacyPreviewSheet by remember { mutableStateOf(false) }
     var showPlacesSheet by rememberSaveable { mutableStateOf(false) }
@@ -257,8 +258,15 @@ fun HomeScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                if (state.authState.connectionState == ConnectionState.UNPAIRED ||
-                    state.authState.connectionState == ConnectionState.AUTH_EXPIRED ||
+                if (state.authState.connectionState == ConnectionState.UNPAIRED) {
+                    item(key = "first_launch_welcome") {
+                        FirstLaunchWelcomeCard(
+                            effectiveMapEnabled = effectiveMapEnabled,
+                            onOpenPairing = onOpenPairing,
+                            onTryOfflineJournal = { onOpenNoteEditor(-1L) },
+                        )
+                    }
+                } else if (state.authState.connectionState == ConnectionState.AUTH_EXPIRED ||
                     state.authState.connectionState == ConnectionState.KEYSTORE_RETRY ||
                     state.authState.connectionState == ConnectionState.OFFLINE
                 ) {
@@ -270,6 +278,19 @@ fun HomeScreen(
                             onOpenPairing = onOpenPairing,
                             onRetryConnection = viewModel::retryConnection,
                             onOpenSettings = onOpenSettingsTab,
+                        )
+                    }
+                }
+
+                state.serverClockSkewSeconds?.takeIf { isPaired && kotlin.math.abs(it) >= 300L }?.let { skew ->
+                    item(key = "clock_skew_banner") {
+                        ClockSkewWarningCard(
+                            skewSeconds = skew,
+                            onOpenDateSettings = {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS))
+                                }.onFailure { onOpenSettingsTab() }
+                            },
                         )
                     }
                 }
@@ -384,15 +405,7 @@ fun HomeScreen(
                                 enabled = state.settings.nowPlayingEnabled,
                                 hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
                                 nowPlaying = state.nowPlaying,
-                                onClick = {
-                                    if (state.settings.nowPlayingEnabled && !state.permissions.hasNotificationListenerPermission) {
-                                        runCatching {
-                                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                        }.onFailure { onOpenSettingsTab() }
-                                    } else {
-                                        onOpenSettingsTab()
-                                    }
-                                },
+                                onClick = { showNowPlayingQuickSheet = true },
                                 modifier = cell,
                             )
                             HealthSummaryStatusCard(
@@ -409,7 +422,7 @@ fun HomeScreen(
                     OfflineJournalCard(
                         roleName = if (isPaired) state.displayRoleName else "伙伴",
                         entries = state.diaryEntries,
-                        compactForMomentsTab = !effectiveMapEnabled,
+                        compactForMomentsTab = true,
                         onOpenNotebook = onOpenNotebook,
                         onAddEntryClick = { onOpenNoteEditor(-1L) },
                         onOpenEntry = { entry -> onOpenNoteEditor(entry.id) },
@@ -531,6 +544,22 @@ fun HomeScreen(
             onPermissionHint = viewModel::showFeedbackMessage,
             onOpenFullSettings = onOpenSettingsTab,
             onDismiss = { showHealthQuickSheet = false },
+        )
+    }
+
+    if (showNowPlayingQuickSheet) {
+        NowPlayingQuickSheet(
+            enabled = state.settings.nowPlayingEnabled,
+            hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
+            nowPlaying = state.nowPlaying,
+            onToggleEnabled = viewModel::setNowPlayingEnabled,
+            onOpenNotificationListenerSettings = {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }.onFailure { onOpenSettingsTab() }
+            },
+            onOpenFullSettings = onOpenSettingsTab,
+            onDismiss = { showNowPlayingQuickSheet = false },
         )
     }
 
