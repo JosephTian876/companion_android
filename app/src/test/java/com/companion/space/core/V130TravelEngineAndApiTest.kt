@@ -645,8 +645,16 @@ class V130TravelEngineAndApiTest {
         val bareIconButtonRegex = Regex("(?<![A-Za-z])IconButton\\(")
         val sceneStageBlock = mapSrc.substringAfter("private fun NativeSceneStageContent(")
             .substringBefore("private fun IndoorStageContent(")
-        assertTrue("NativeSceneStageContent must use CompactCircleIconButton", sceneStageBlock.contains("CompactCircleIconButton(onClick = onRefreshScene)"))
+        val mapCreativeSrc = File(mainDir, "com/companion/space/feature/map/MapCreativeComponents.kt").readText()
+        val windowCardBlock = mapCreativeSrc.substringAfter("internal fun WindowPeerAtmosphereCard(")
+            .substringBefore("internal fun MapStoryArcStrip(")
+        assertTrue(
+            "NativeSceneStageContent / WindowPeerAtmosphereCard must use CompactCircleIconButton",
+            sceneStageBlock.contains("CompactCircleIconButton(onClick = onRefreshScene)") ||
+                windowCardBlock.contains("CompactCircleIconButton(onClick = onRefreshScene)"),
+        )
         assertFalse("NativeSceneStageContent must NOT use bare IconButton", bareIconButtonRegex.containsMatchIn(sceneStageBlock))
+        assertFalse("WindowPeerAtmosphereCard must NOT use bare IconButton", bareIconButtonRegex.containsMatchIn(windowCardBlock))
 
         val indoorStageBlock = mapSrc.substringAfter("private fun IndoorStageContent(")
             .substringBefore("private fun SceneChatHistoryCard(")

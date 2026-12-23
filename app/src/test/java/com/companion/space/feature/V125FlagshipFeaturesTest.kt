@@ -317,7 +317,10 @@ class V125FlagshipFeaturesTest {
         assertEquals(19, actualGames.size)
         assertEquals(expected19, actualGames.map { it.canonicalKind }.toSet())
         assertEquals(expected19, GameEmblemCatalog.BESPOKE_EMBLEM_KINDS)
-        assertEquals(listOf("全部", "棋类", "策略", "推理", "派对"), GameCategory.entries.map { it.label })
+        assertEquals(
+            listOf("全部", "棋类", "策略桌游", "扑克派对", "街机竞技", "推理合作", "日常互动"),
+            GameCategory.entries.map { it.label },
+        )
 
         actualGames.forEach { item ->
             assertTrue("Missing title for ${item.gameType}", item.title.isNotBlank())
@@ -329,8 +332,9 @@ class V125FlagshipFeaturesTest {
         val catSum = listOf(
             GameCategory.BOARD,
             GameCategory.STRATEGY,
-            GameCategory.DEDUCTION,
-            GameCategory.PARTY,
+            GameCategory.CARD_PARTY,
+            GameCategory.ARCADE,
+            GameCategory.DEDUCTION_COOP,
         ).sumOf { cat ->
             vm.selectCategory(cat)
             advanceUntilIdle()

@@ -139,11 +139,13 @@ class Wave2BFlagshipIdeasTest {
             isPaired = true,
         )
 
-        assertEquals(6, radar.size)
+        assertEquals(5, radar.size)
         assertTrue(radar.all { it.isReady })
         assertTrue(radar.first { it.id == "core_v2" }.detail.contains("v2.7"))
-        assertTrue(radar.first { it.id == "builtin_games" }.detail.contains("2 款"))
-        assertTrue(radar.first { it.id == "external_games" }.detail.contains("62 款"))
+        val gamesRow = radar.first { it.id == "interactive_games" }
+        assertTrue(gamesRow.detail.contains("64 款"))
+        assertTrue(gamesRow.detail.contains("星光游戏伴侣"))
+        assertTrue(radar.none { it.id == "builtin_games" })
         assertTrue(radar.first { it.id == "map_extension" }.isReady)
     }
 
@@ -173,9 +175,8 @@ class Wave2BFlagshipIdeasTest {
         assertTrue(radar.first { it.id == "core_v2" }.isReady)
         assertFalse(radar.first { it.id == "room_proxy" }.isReady)
         assertEquals("电脑端统一房间端口未开启", radar.first { it.id == "room_proxy" }.blockerHint)
-        assertFalse(radar.first { it.id == "builtin_games" }.isReady)
-        assertEquals("内置小游戏开关已关闭", radar.first { it.id == "builtin_games" }.blockerHint)
-        assertFalse(radar.first { it.id == "external_games" }.isReady)
+        assertFalse(radar.first { it.id == "interactive_games" }.isReady)
+        assertEquals("内置小游戏开关已关闭", radar.first { it.id == "interactive_games" }.blockerHint)
         assertFalse(radar.first { it.id == "map_extension" }.isReady)
         assertEquals("未安装地图插件", radar.first { it.id == "map_extension" }.blockerHint)
     }

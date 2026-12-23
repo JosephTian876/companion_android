@@ -56,10 +56,10 @@ class Beta5MapHardeningTest {
 
     @Test
     fun versionBump_matchesCurrentReleaseBuild() {
-        assertEquals(10008, BuildConfig.VERSION_CODE)
+        assertEquals(10100, BuildConfig.VERSION_CODE)
         assertTrue(
-            "Expected versionName starting with 1.0.0, got ${BuildConfig.VERSION_NAME}",
-            BuildConfig.VERSION_NAME.startsWith("1.0.0"),
+            "Expected versionName starting with 1.1.0, got ${BuildConfig.VERSION_NAME}",
+            BuildConfig.VERSION_NAME.startsWith("1.1.0"),
         )
     }
 

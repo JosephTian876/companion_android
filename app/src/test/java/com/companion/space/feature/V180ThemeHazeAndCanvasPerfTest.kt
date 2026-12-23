@@ -177,16 +177,26 @@ class V180ThemeHazeAndCanvasPerfTest {
     @Test
     fun floatingNavIsland_supportsGolden4TabAnd5TabLayouts_andGpuTranslationMath() {
         assertEquals(
-            listOf(MainTab.HOME, MainTab.TOGETHER, MainTab.MOMENTS, MainTab.SETTINGS),
+            listOf(MainTab.HOME, MainTab.TOGETHER, MainTab.GAMES, MainTab.SETTINGS),
             MainTab.PURE_COMPANION_TABS,
         )
-        assertEquals(listOf("陪伴", "一起", "时光", "设置"), MainTab.PURE_COMPANION_TABS.map { it.label })
+        assertEquals(listOf("陪伴", "一起", "游戏", "设置"), MainTab.PURE_COMPANION_TABS.map { it.label })
         assertEquals(
-            listOf(MainTab.HOME, MainTab.TOGETHER, MainTab.MOMENTS, MainTab.MAP, MainTab.SETTINGS),
+            listOf(MainTab.HOME, MainTab.TOGETHER, MainTab.GAMES, MainTab.MAP, MainTab.SETTINGS),
             MainTab.FULL_MAP_TABS,
         )
-        assertEquals(MainTab.PURE_COMPANION_TABS, MainTab.tabsForMapMode(mapEnabled = false))
-        assertEquals(MainTab.FULL_MAP_TABS, MainTab.tabsForMapMode(mapEnabled = true))
+        assertEquals(
+            listOf(MainTab.HOME, MainTab.TOGETHER, MainTab.MAP, MainTab.SETTINGS),
+            MainTab.MAP_NO_GAMES_TABS,
+        )
+        assertEquals(
+            listOf(MainTab.HOME, MainTab.TOGETHER, MainTab.SETTINGS),
+            MainTab.MINIMAL_TABS,
+        )
+        assertEquals(MainTab.PURE_COMPANION_TABS, MainTab.tabsForMapMode(mapEnabled = false, gamesEnabled = true))
+        assertEquals(MainTab.FULL_MAP_TABS, MainTab.tabsForMapMode(mapEnabled = true, gamesEnabled = true))
+        assertEquals(MainTab.MAP_NO_GAMES_TABS, MainTab.tabsForMapMode(mapEnabled = true, gamesEnabled = false))
+        assertEquals(MainTab.MINIMAL_TABS, MainTab.tabsForMapMode(mapEnabled = false, gamesEnabled = false))
 
         // 360dp compact screen 4-Tab slot must be spacious (~80.5dp, zero truncation)
         val compact4 = FloatingNavIslandMetrics.compute(screenWidthDp = 360f, tabCount = 4)

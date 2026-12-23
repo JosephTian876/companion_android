@@ -310,7 +310,7 @@ class V100Beta3FlagshipSuiteTest {
             ).category,
         )
         assertEquals(
-            GameCategory.PARTY,
+            GameCategory.CARD_PARTY,
             GameCatalogMetadataResolver.resolve(
                 GameDescriptor(gameType = "bingo", label = "宾果", category = "party", enabled = true),
                 stats = null,
@@ -343,16 +343,22 @@ class V100Beta3FlagshipSuiteTest {
         onClearedMethod.invoke(vm)
         assertFalse("GamesViewModel.onCleared() must cancel cleanupScope", vm.isCleanupScopeActiveForTest())
 
-        // GoldenNavIsland SSOT guard: Games are always hosted inside TOGETHER -> legacy GAMES route redirects to TOGETHER,
-        // while MOMENTS ("时光") stays visible even when map=true!
+        // GoldenNavIsland SSOT guard: independent GAMES tab visible whenever effectiveGamesEnabled=true,
+        // and legacy MOMENTS_TAB safely redirects to HOME!
         val visibleMapOffGamesOn = CompanionNavTab.visibleTabs(effectiveMapEnabled = false, effectiveGamesEnabled = true)
-        assertFalse(CompanionNavTab.GAMES in visibleMapOffGamesOn)
-        assertTrue(CompanionNavTab.MOMENTS in visibleMapOffGamesOn)
-        assertEquals(
-            MainTab.TOGETHER.route,
+        assertTrue(CompanionNavTab.GAMES in visibleMapOffGamesOn)
+        assertFalse(CompanionNavTab.MOMENTS in visibleMapOffGamesOn)
+        assertNull(
             CompanionNavTab.resolveGuardRedirectRoute(
                 currentRoute = MainTab.GAMES.route,
                 effectiveMapEnabled = false,
+                effectiveGamesEnabled = true,
+            ),
+        )
+        assertNull(
+            CompanionNavTab.resolveGuardRedirectRoute(
+                currentRoute = MainTab.GAMES.route,
+                effectiveMapEnabled = true,
                 effectiveGamesEnabled = true,
             ),
         )
@@ -361,10 +367,11 @@ class V100Beta3FlagshipSuiteTest {
             CompanionNavTab.resolveGuardRedirectRoute(
                 currentRoute = MainTab.GAMES.route,
                 effectiveMapEnabled = true,
-                effectiveGamesEnabled = true,
+                effectiveGamesEnabled = false,
             ),
         )
-        assertNull(
+        assertEquals(
+            MainTab.HOME.route,
             CompanionNavTab.resolveGuardRedirectRoute(
                 currentRoute = AppDestination.MOMENTS_TAB,
                 effectiveMapEnabled = true,

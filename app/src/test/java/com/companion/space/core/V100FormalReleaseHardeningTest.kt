@@ -439,14 +439,14 @@ class V100FormalReleaseHardeningTest {
     fun unifiedNavigationSearchRoutes_andPrivacyBackupExclusions_holdForFormalV100() {
         val momentsEntry = SettingSearchRegistry.entries.single { it.id == "nav_moments_notebook" }
         val momentsDest = momentsEntry.destination as SearchDestination.AppRoute
-        assertEquals(AppDestination.MOMENTS_TAB, momentsDest.routeResolver(false))
-        assertEquals(AppDestination.MOMENTS_TAB, momentsDest.routeResolver(true))
+        assertEquals(AppDestination.NOTEBOOK, momentsDest.routeResolver(false))
+        assertEquals(AppDestination.NOTEBOOK, momentsDest.routeResolver(true))
 
         val gamesEntry = SettingSearchRegistry.entries.single { it.id == "nav_games_hub" }
         val gamesDest = gamesEntry.destination as SearchDestination.AppRoute
-        assertEquals(MainTab.TOGETHER.route, gamesDest.routeResolver(false))
-        assertEquals(MainTab.TOGETHER.route, gamesDest.routeResolver(true))
-        assertTrue(gamesDest.openTogetherGamesSegment)
+        assertEquals(MainTab.GAMES.route, gamesDest.routeResolver(false))
+        assertEquals(MainTab.GAMES.route, gamesDest.routeResolver(true))
+        assertFalse(gamesDest.openTogetherGamesSegment)
 
         val repoRoot = listOf(java.io.File("."), java.io.File("..")).first { java.io.File(it, "app/build.gradle.kts").isFile }
         val dataExtraction = java.io.File(repoRoot, "app/src/main/res/xml/data_extraction_rules.xml").readText()

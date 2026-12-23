@@ -121,37 +121,53 @@ class V180Golden4TabHomeAndNotebookTest {
 
     @Test
     fun golden4Tab_switchesCleanlyBetweenPureCompanionAndFullMap_withSafeGuards() {
-        // Pure Companion Mode -> Golden 4-Tab: 陪伴 · 一起 · 时光 · 设置
-        val pureTabs = CompanionNavTab.visibleTabs(effectiveMapEnabled = false)
+        // Pure Companion + Games Mode -> Golden 4-Tab: 陪伴 · 一起 · 游戏 · 设置
+        val pureTabs = CompanionNavTab.visibleTabs(effectiveMapEnabled = false, effectiveGamesEnabled = true)
         assertEquals(4, pureTabs.size)
-        assertEquals(listOf("陪伴", "一起", "时光", "设置"), pureTabs.map { it.label })
+        assertEquals(listOf("陪伴", "一起", "游戏", "设置"), pureTabs.map { it.label })
         assertFalse(pureTabs.contains(CompanionNavTab.MAP))
-        assertFalse(pureTabs.contains(CompanionNavTab.GAMES))
+        assertTrue(pureTabs.contains(CompanionNavTab.GAMES))
+        assertFalse(pureTabs.contains(CompanionNavTab.MOMENTS))
 
-        // Full Map Mode -> Unified 5-Tab keeping「时光」always visible: 陪伴 · 一起 · 时光 · 位置 · 设置
-        val fullTabs = CompanionNavTab.visibleTabs(effectiveMapEnabled = true)
+        // Full Map + Games Mode -> Balanced 5-Tab: 陪伴 · 一起 · 游戏 · 位置 · 设置
+        val fullTabs = CompanionNavTab.visibleTabs(effectiveMapEnabled = true, effectiveGamesEnabled = true)
         assertEquals(5, fullTabs.size)
-        assertEquals(listOf("陪伴", "一起", "时光", "位置", "设置"), fullTabs.map { it.label })
+        assertEquals(listOf("陪伴", "一起", "游戏", "位置", "设置"), fullTabs.map { it.label })
 
-        // MOMENTS_TAB is a primary tab route, while pushed NOTEBOOK stays non-main-tab
-        assertTrue(AppDestination.isMainTabRoute(AppDestination.MOMENTS_TAB))
+        // Map Only (no Games) -> 4-Tab: 陪伴 · 一起 · 位置 · 设置
+        val mapOnlyTabs = CompanionNavTab.visibleTabs(effectiveMapEnabled = true, effectiveGamesEnabled = false)
+        assertEquals(4, mapOnlyTabs.size)
+        assertEquals(listOf("陪伴", "一起", "位置", "设置"), mapOnlyTabs.map { it.label })
+
+        // Minimal (no Map, no Games) -> 3-Tab: 陪伴 · 一起 · 设置
+        val minimalTabs = CompanionNavTab.visibleTabs(effectiveMapEnabled = false, effectiveGamesEnabled = false)
+        assertEquals(3, minimalTabs.size)
+        assertEquals(listOf("陪伴", "一起", "设置"), minimalTabs.map { it.label })
+
+        // MOMENTS_TAB is retired from bottom nav (hot-upgrade redirect -> HOME -> NOTEBOOK); NOTEBOOK is pushed full-screen
+        assertFalse(AppDestination.isMainTabRoute(AppDestination.MOMENTS_TAB))
         assertFalse(AppDestination.isMainTabRoute(AppDestination.NOTEBOOK))
+        assertTrue(AppDestination.isMainTabRoute(MainTab.GAMES.route))
 
-        // Legacy GAMES alias resolves to TOGETHER tab in all modes
+        // GAMES tab resolves to GAMES when enabled, and falls back safely to TOGETHER when hidden
         assertEquals(
-            CompanionNavTab.TOGETHER,
-            CompanionNavTab.resolveSelectedTab(MainTab.GAMES.route, effectiveMapEnabled = false),
+            CompanionNavTab.GAMES,
+            CompanionNavTab.resolveSelectedTab(MainTab.GAMES.route, effectiveMapEnabled = false, effectiveGamesEnabled = true),
+        )
+        assertEquals(
+            CompanionNavTab.GAMES,
+            CompanionNavTab.resolveSelectedTab(MainTab.GAMES.route, effectiveMapEnabled = true, effectiveGamesEnabled = true),
         )
         assertEquals(
             CompanionNavTab.TOGETHER,
-            CompanionNavTab.resolveSelectedTab(MainTab.GAMES.route, effectiveMapEnabled = true),
+            CompanionNavTab.resolveSelectedTab(MainTab.GAMES.route, effectiveMapEnabled = false, effectiveGamesEnabled = false),
         )
         assertEquals(
             listOf("影音伴读", "一起玩"),
             TogetherHubSegment.entries.map { it.label },
         )
 
-        // Guard redirects off MAP when map switches OFF (zero black screen!), and NEVER hides MOMENTS_TAB
+        // Guard redirects off MAP when map switches OFF, off GAMES when games off, and redirects legacy MOMENTS_TAB to HOME
         assertEquals(
             MainTab.HOME.route,
             CompanionNavTab.resolveGuardRedirectRoute(MainTab.MAP.route, effectiveMapEnabled = false),
@@ -159,7 +175,8 @@ class V180Golden4TabHomeAndNotebookTest {
         assertNull(
             CompanionNavTab.resolveGuardRedirectRoute(MainTab.HOME.route, effectiveMapEnabled = false),
         )
-        assertNull(
+        assertEquals(
+            MainTab.HOME.route,
             CompanionNavTab.resolveGuardRedirectRoute(AppDestination.MOMENTS_TAB, effectiveMapEnabled = true),
         )
 

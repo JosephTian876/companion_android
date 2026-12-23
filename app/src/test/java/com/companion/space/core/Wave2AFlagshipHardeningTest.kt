@@ -565,8 +565,8 @@ class Wave2AFlagshipHardeningTest {
             )
             assertFalse(gate.currentEffectiveGamesEnabled())
             val mapOnlyTabs = CompanionNavTab.visibleTabs(effectiveMapEnabled = true, effectiveGamesEnabled = false)
-            assertEquals(5, mapOnlyTabs.size)
-            assertTrue("Map mode must keep MOMENTS tab visible", mapOnlyTabs.contains(CompanionNavTab.MOMENTS))
+            assertEquals(4, mapOnlyTabs.size)
+            assertEquals(listOf("陪伴", "一起", "位置", "设置"), mapOnlyTabs.map { it.label })
             assertFalse("Map-only mode without games must NOT show dead GAMES tab", mapOnlyTabs.contains(CompanionNavTab.GAMES))
             assertEquals(
                 MainTab.TOGETHER.route,
@@ -641,11 +641,11 @@ class Wave2AFlagshipHardeningTest {
             // Verify both native_v2:gomoku and external gomoku coexist cleanly
             assertTrue(resolved62.any { it.gameType == "native_v2:gomoku" })
             assertTrue(resolved62.any { it.gameType == "gomoku" })
-            // Verify games spread across all 4 concrete categories (not dumped into PARTY!)
+            // Verify games spread across all concrete categories (not dumped into CARD_PARTY!)
             assertTrue(resolved62.count { it.category == GameCategory.BOARD } >= 10)
             assertTrue(resolved62.count { it.category == GameCategory.STRATEGY } >= 10)
-            assertTrue(resolved62.count { it.category == GameCategory.DEDUCTION } >= 10)
-            assertTrue(resolved62.count { it.category == GameCategory.PARTY } >= 10)
+            assertTrue(resolved62.count { it.category == GameCategory.DEDUCTION_COOP } >= 10)
+            assertTrue(resolved62.count { it.category == GameCategory.CARD_PARTY } >= 10)
 
             // Instant pinyin initials search over 62 games (must be fast & accurate)
             val t0 = System.nanoTime()

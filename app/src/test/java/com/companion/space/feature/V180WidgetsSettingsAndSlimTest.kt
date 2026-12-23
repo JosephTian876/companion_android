@@ -48,6 +48,7 @@ import com.companion.space.widget.BotanicalGlanceThemeResolver
 import com.companion.space.widget.CompanionDashboardWidgetReceiver
 import com.companion.space.widget.CompanionDualCityWidgetReceiver
 import com.companion.space.widget.CompanionMiniWidgetReceiver
+import com.companion.space.widget.CompanionPostcardWidgetReceiver
 import com.companion.space.widget.WidgetActionRouting
 import com.companion.space.widget.WidgetDisplaySnapshot
 import com.companion.space.widget.WidgetStateStore
@@ -98,16 +99,16 @@ class V180WidgetsSettingsAndSlimTest {
 
     @Test
     fun appVersionAndSlimReleaseLiteConfig_meetV180InPlaceUpgradeStandards() {
-        assertEquals(10008, BuildConfig.VERSION_CODE)
+        assertEquals(10100, BuildConfig.VERSION_CODE)
         assertTrue(
-            "Expected versionName starting with 1.0.0 but got ${BuildConfig.VERSION_NAME}",
-            BuildConfig.VERSION_NAME.startsWith("1.0.0"),
+            "Expected versionName starting with 1.1.0 but got ${BuildConfig.VERSION_NAME}",
+            BuildConfig.VERSION_NAME.startsWith("1.1.0"),
         )
 
         val appDir = resolveAppDir()
         val buildGradle = File(appDir, "build.gradle.kts").readText()
-        assertTrue(buildGradle.contains("versionCode = 10008"))
-        assertTrue(buildGradle.contains("versionName = \"1.0.0\""))
+        assertTrue(buildGradle.contains("versionCode = 10100"))
+        assertTrue(buildGradle.contains("versionName = \"1.1.0\""))
         assertTrue(buildGradle.contains("localeFilters += listOf(\"zh\", \"zh-rCN\", \"zh-rTW\", \"en\")"))
         assertTrue(buildGradle.contains("create(\"releaseLite\")"))
         assertTrue(buildGradle.contains("keystore.properties"))
@@ -153,11 +154,16 @@ class V180WidgetsSettingsAndSlimTest {
             "com.companion.space.widget.CompanionDashboardWidgetReceiver",
             CompanionDashboardWidgetReceiver::class.java.name,
         )
+        assertEquals(
+            "com.companion.space.widget.CompanionPostcardWidgetReceiver",
+            CompanionPostcardWidgetReceiver::class.java.name,
+        )
 
         val manifestText = File(resolveAppDir(), "src/main/AndroidManifest.xml").readText()
         assertTrue(manifestText.contains("android:name=\".widget.CompanionMiniWidgetReceiver\""))
         assertTrue(manifestText.contains("android:name=\".widget.CompanionDualCityWidgetReceiver\""))
         assertTrue(manifestText.contains("android:name=\".widget.CompanionDashboardWidgetReceiver\""))
+        assertTrue(manifestText.contains("android:name=\".widget.CompanionPostcardWidgetReceiver\""))
 
         // Pure companion mode disables the two redundant location tiles while preserving Moment Snap tile
         val locShareBlock = manifestText.substringAfter(".tile.LocationShareTileService").substringBefore("</service>")
