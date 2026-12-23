@@ -23,10 +23,23 @@ import com.companion.space.core.network.TogetherSocketClient
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.executeWithAutoAuthRetry
 import com.companion.space.data.repository.TogetherRepository
+import com.companion.space.di.ApplicationIoScope
+import com.companion.space.feature.games.GameRoomBridge
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 import java.util.UUID
@@ -102,6 +115,7 @@ class TogetherRepositoryImpl(
     private val localBookDao: LocalBookDao,
     private val gameStatsDao: GameStatsDao,
     private val requestStore: IdempotentRequestStore,
+    private val teardownScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : TogetherRepository {
 
     @Inject
@@ -114,6 +128,7 @@ class TogetherRepositoryImpl(
         watchResumeDao: WatchResumeDao,
         localBookDao: LocalBookDao,
         gameStatsDao: GameStatsDao,
+        @ApplicationIoScope teardownScope: CoroutineScope,
     ) : this(
         authRepository = authRepository,
         apiClient = apiClient,
@@ -125,6 +140,7 @@ class TogetherRepositoryImpl(
         requestStore = PrefsIdempotentRequestStore(
             context.getSharedPreferences(PREFS_ROOM_REQUESTS, Context.MODE_PRIVATE),
         ),
+        teardownScope = teardownScope,
     )
 
     override val lastWatched: Flow<WatchResumeRecord?> =
@@ -243,31 +259,95 @@ class TogetherRepositoryImpl(
         requestStore.clearAllWithPrefix(GAME_REQUEST_KEY_PREFIX, exceptKey = keepKey)
     }
 
-    override suspend fun endGameRoom(roomUrl: String): GatewayResult<Boolean> {
+    override suspend fun endGameRoom(roomUrl: String): GatewayResult<Boolean> =
+        endGameRoom(roomUrl = roomUrl, roomId = "", visitorToken = null)
+
+    override suspend fun endGameRoom(
+        roomUrl: String,
+        roomId: String,
+        visitorToken: String?,
+    ): GatewayResult<Boolean> {
         val cleanUrl = roomUrl.trim()
-        if (cleanUrl.isBlank()) return GatewayResult.Success(true)
+        val cleanRoomId = roomId.trim()
+        if (cleanUrl.isBlank() && cleanRoomId.isBlank()) return GatewayResult.Success(true)
+
+        val effectiveVisitorToken = visitorToken?.trim()?.takeIf { it.isNotEmpty() }
+            ?: GameRoomBridge.extractVisitorToken(cleanUrl)
         val baseUrl = runCatching { authRepository.getGatewayBaseUrl() }.getOrDefault("")
-        val baseHost = runCatching { URI(baseUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
-        val resolvedUrl = when {
-            cleanUrl.startsWith("/") -> rewriteLoopbackRoomUrl(baseUrl, cleanUrl)
-            baseHost.isNotBlank() && baseHost !in LOOPBACK_HOSTS -> rewriteLoopbackRoomUrl(baseUrl, cleanUrl)
-            else -> cleanUrl
-        }
         val rawToken = runCatching { authRepository.getActiveSessionToken() }.getOrNull()
-        val scopedToken = if (
-            SafeWebViewOriginGuard.isSameOrigin(
-                SafeWebViewOriginGuard.extractOrigin(baseUrl),
-                resolvedUrl,
-            )
-        ) {
-            rawToken
-        } else {
-            null
-        }
+
         return withTimeoutOrNull(END_GAME_ROOM_TIMEOUT_MS) {
-            runCatching { apiClient.closeNativeGameRoom(resolvedUrl, scopedToken) }
-                .getOrElse { GatewayResult.Success(true) }
+            coroutineScope {
+                val directDeferred = if (cleanUrl.isNotBlank()) {
+                    async {
+                        val baseHost = runCatching { URI(baseUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+                        val resolvedUrl = when {
+                            cleanUrl.startsWith("/") -> rewriteLoopbackRoomUrl(baseUrl, cleanUrl)
+                            baseHost.isNotBlank() && baseHost !in LOOPBACK_HOSTS -> rewriteLoopbackRoomUrl(baseUrl, cleanUrl)
+                            else -> cleanUrl
+                        }
+                        val scopedToken = if (
+                            SafeWebViewOriginGuard.isSameOrigin(
+                                SafeWebViewOriginGuard.extractOrigin(baseUrl),
+                                resolvedUrl,
+                            )
+                        ) {
+                            rawToken
+                        } else {
+                            null
+                        }
+                        runCatching { apiClient.closeNativeGameRoom(resolvedUrl, scopedToken, effectiveVisitorToken) }
+                            .getOrElse { GatewayResult.Error(it.message ?: "room teardown failed") }
+                    }
+                } else {
+                    null
+                }
+
+                val gatewayDeferred = if (cleanRoomId.isNotBlank() && baseUrl.isNotBlank() && !rawToken.isNullOrBlank()) {
+                    async {
+                        runCatching {
+                            apiClient.leaveGameRoom(
+                                baseUrl = baseUrl,
+                                sessionToken = rawToken,
+                                roomId = cleanRoomId,
+                                visitorToken = effectiveVisitorToken,
+                            )
+                        }.getOrElse { GatewayResult.Error(it.message ?: "gateway leave failed") }
+                    }
+                } else {
+                    null
+                }
+
+                val directRes = directDeferred?.await()
+                val gatewayRes = gatewayDeferred?.await()
+                when {
+                    directRes is GatewayResult.Success || gatewayRes is GatewayResult.Success ->
+                        GatewayResult.Success(true)
+                    directRes != null -> directRes
+                    gatewayRes != null -> gatewayRes
+                    else -> GatewayResult.Success(true)
+                }
+            }
         } ?: GatewayResult.Success(true)
+    }
+
+    override fun fireAndForgetEndGameRoom(
+        roomUrl: String,
+        roomId: String,
+        visitorToken: String?,
+    ): Job {
+        val cleanUrl = roomUrl.trim()
+        val cleanRoomId = roomId.trim()
+        if (cleanUrl.isBlank() && cleanRoomId.isBlank()) {
+            return CompletableDeferred(Unit)
+        }
+        return teardownScope.launch(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(END_GAME_ROOM_TIMEOUT_MS) {
+                    runCatching { endGameRoom(cleanUrl, cleanRoomId, visitorToken) }
+                }
+            }
+        }
     }
 
     override suspend fun inviteRoom(

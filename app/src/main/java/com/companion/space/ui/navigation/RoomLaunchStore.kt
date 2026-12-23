@@ -10,6 +10,7 @@ internal data class RoomLaunch(
     val mediaUrl: String? = null,
     val gameType: String = "",
     val title: String = "",
+    val roomId: String = "",
 )
 
 internal class RoomLaunchStore : ViewModel() {

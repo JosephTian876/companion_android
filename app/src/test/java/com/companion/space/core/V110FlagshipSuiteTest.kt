@@ -199,12 +199,12 @@ class V110FlagshipSuiteTest {
         assertEquals("", parsed.activity?.nowPlaying?.title)
         assertEquals("", json.decodeFromString(NowPlayingInfo.serializer(), "{}").title)
 
-        // Bug G4: visitor_token forwarded in JSON body & query string on /api/room/<token>/leave
+        // Bug G4 + v1.1.1: visitor_token & explicit release=true forwarded on /api/room/<token>/leave
         val urlWithToken = "http://192.168.1.20:6322/room/rm_99?visitor_token=vt_secret_77&embed=1"
         val teardown = GameRoomBridge.resolveRoomTeardownEndpoints(urlWithToken)
         assertEquals(1, teardown.size)
         assertTrue(teardown[0].first.contains("/api/room/rm_99/leave?visitor_token=vt_secret_77"))
-        assertEquals("""{"visitor_token":"vt_secret_77"}""", teardown[0].second)
+        assertEquals("""{"visitor_token":"vt_secret_77","release":true}""", teardown[0].second)
 
         // Optional side & difficulty serialized only when present
         val withSide = json.encodeToString(GameRoomCreateRequest("gomoku", "req_1", side = "human_white", difficulty = "hard"))

@@ -80,7 +80,7 @@ fun TogetherHubScreen(
     onOpenRead: (Long?) -> Unit,
     onOpenWorkRoom: (String) -> Unit,
     showMergedGamesSegment: Boolean = false,
-    onOpenGameRoom: (gameType: String, title: String, roomUrl: String) -> Unit = { _, _, _ -> },
+    onOpenGameRoom: (gameType: String, title: String, roomUrl: String, roomId: String) -> Unit = { _, _, _, _ -> },
     initialSegment: TogetherHubSegment = TogetherHubSegment.MEDIA_STUDY,
     selectSegmentSignal: Pair<Int, TogetherHubSegment>? = null,
     onConsumeSelectSegment: () -> Unit = {},

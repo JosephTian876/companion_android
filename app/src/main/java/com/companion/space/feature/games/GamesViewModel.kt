@@ -18,12 +18,7 @@ import com.companion.space.data.repository.LocalJournalRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.data.repository.TogetherRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -39,8 +34,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
@@ -105,6 +100,7 @@ data class PendingGameLaunch(
     val lobbyVisit: Long = 0L,
     val pairing: String = "",
     val expiresAt: Double? = null,
+    val roomId: String = "",
 )
 
 data class GamesUiState(
@@ -189,6 +185,7 @@ private data class GamesInternalState(
 
 internal data class MatchRecordState(
     val roomUrl: String = "",
+    val roomId: String = "",
     val identity: String = "",
     val result: AutoGameMatchResult? = null,
     val writing: Boolean = false,
@@ -270,15 +267,19 @@ class GamesViewModel private constructor(
     private val _roamedGatewayBaseUrl = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val roamedGatewayBaseUrl: SharedFlow<String> = _roamedGatewayBaseUrl.asSharedFlow()
 
-    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var createRoomJob: Job? = null
     private var elapsedTickerJob: Job? = null
     private var rematchJob: Job? = null
     private var lastCancelledGameType: String? = null
     private var lastCancelledAtMs: Long = 0L
     private val matchDeduplicator = GameMatchResultDeduplicator()
+    private val tornDownRoomKeys = Collections.synchronizedSet(mutableSetOf<String>())
     private val match = MutableStateFlow(MatchRecordState())
     internal val matchState: StateFlow<MatchRecordState> = match
+
+    @Volatile
+    internal var lastTeardownJobForTest: Job? = null
+        private set
 
     private val onlineFlow: StateFlow<Boolean> = networkReconnectMonitor?.isOnline ?: MutableStateFlow(true)
 
@@ -658,6 +659,7 @@ class GamesViewModel private constructor(
                             lobbyVisit = visit,
                             pairing = pairing,
                             expiresAt = res.data.expiresAt,
+                            roomId = res.data.roomId,
                         )
                         internal.update {
                             it.copy(
@@ -724,7 +726,8 @@ class GamesViewModel private constructor(
         gameTitle: String,
         roomId: String = "",
         side: String? = null,
-        onRoomReady: (newRoomUrl: String) -> Unit,
+        onRoomReadyWithId: ((newRoomUrl: String, newRoomId: String) -> Unit)? = null,
+        onRoomReady: (newRoomUrl: String) -> Unit = {},
     ) {
         if (internal.value.isCreatingRematch) return
         rematchJob?.cancel()
@@ -751,6 +754,7 @@ class GamesViewModel private constructor(
                     togetherRepository.clearPendingGameRequestId(gameType)
                     hapticEngine.perform(HapticEmotion.CALL_CONNECT)
                     internal.update { it.copy(isCreatingRematch = false, rematchError = null) }
+                    onRoomReadyWithId?.invoke(res.data.resolvedUrl, res.data.roomId)
                     onRoomReady(res.data.resolvedUrl)
                 }
                 is GatewayResult.Error -> {
@@ -784,13 +788,17 @@ class GamesViewModel private constructor(
      * Ironclad unconditional exit from an active game room:
      * 1. Synchronously cancels rematch & clears `pendingLaunch` + `request_id` for `gameType`
      *    so `GamesScreen` can NEVER bounce the user back into `GameRoomScreen`.
-     * 2. Fire-and-forgets `togetherRepository.endGameRoom(roomUrl)` on an independent
-     *    `NonCancellable` coroutine bounded to 5s, swallowing all errors cleanly.
+     * 2. Fire-and-forgets `togetherRepository.fireAndForgetEndGameRoom(...)` on the `@Singleton`
+     *    application/repository IO scope (`CoroutineStart.ATOMIC` + `NonCancellable`), decoupled
+     *    from `GamesViewModel.onCleared()` so popping `NavBackStackEntry` can NEVER cancel `/leave`.
+     *    Deduplicated strictly once per room so double-exit (`onExited` + `DisposableEffect`)
+     *    cannot fire duplicate `/leave` requests.
      * 3. Invokes [onExited] synchronously & unconditionally so exit NEVER blocks or traps the user!
      */
     fun exitActiveRoom(
         gameType: String,
         roomUrl: String,
+        roomId: String = "",
         onExited: () -> Unit,
     ) {
         rematchJob?.cancel()
@@ -805,24 +813,73 @@ class GamesViewModel private constructor(
         if (gameType.isNotBlank()) {
             togetherRepository.clearPendingGameRequestId(gameType)
         }
-        if (roomUrl.isNotBlank()) {
-            cleanupScope.launch {
-                withContext(NonCancellable) {
-                    withTimeoutOrNull(EXIT_ROOM_NOTIFY_TIMEOUT_MS) {
-                        runCatching { togetherRepository.endGameRoom(roomUrl) }
-                    }
-                }
-            }
-        }
+        val resolvedRoomId = roomId.trim().ifBlank { match.value.roomId.trim() }
+        dispatchRoomTeardownOnce(roomUrl = roomUrl, roomId = resolvedRoomId)
         onExited()
+    }
+
+    /**
+     * Idempotent teardown hook invoked when `GameRoomScreen` leaves composition via any non-exit
+     * navigation path (such as tapping `已存时光 · 查看` -> `onOpenNoteEditor`, tab replacement,
+     * or external `popBackStack`). Strictly deduplicated against [exitActiveRoom].
+     */
+    fun notifyRoomDisposed(
+        gameType: String,
+        roomUrl: String,
+        roomId: String = "",
+    ): Boolean {
+        rematchJob?.cancel()
+        rematchJob = null
+        internal.update {
+            it.copy(
+                pendingLaunch = null,
+                isCreatingRematch = false,
+                rematchError = null,
+            )
+        }
+        if (gameType.isNotBlank()) {
+            togetherRepository.clearPendingGameRequestId(gameType)
+        }
+        val resolvedRoomId = roomId.trim().ifBlank { match.value.roomId.trim() }
+        return dispatchRoomTeardownOnce(roomUrl = roomUrl, roomId = resolvedRoomId)
+    }
+
+    private fun dispatchRoomTeardownOnce(
+        roomUrl: String,
+        roomId: String,
+        visitorToken: String? = null,
+    ): Boolean {
+        val cleanUrl = roomUrl.trim()
+        val cleanRoomId = roomId.trim()
+        if (cleanUrl.isBlank() && cleanRoomId.isBlank()) return false
+        val dedupKey = cleanRoomId.ifBlank { cleanUrl }
+        if (!tornDownRoomKeys.add(dedupKey)) return false
+        val resolvedVisitor = visitorToken?.trim()?.takeIf { it.isNotEmpty() }
+            ?: GameRoomBridge.extractVisitorToken(cleanUrl)
+        lastTeardownJobForTest = togetherRepository.fireAndForgetEndGameRoom(
+            roomUrl = cleanUrl,
+            roomId = cleanRoomId,
+            visitorToken = resolvedVisitor,
+        )
+        return true
     }
 
     /**
      * Automatically records a match outcome strictly ONCE per `roomId` (deduplicated).
      * Returns the canonical outcome (`"win"` | `"loss"` | `"draw"`) if newly recorded, else `null`.
      */
-    fun changeActiveRoom(url: String, sameRound: Boolean) {
-        match.update { if (sameRound) it.copy(roomUrl = url) else MatchRecordState(roomUrl = url) }
+    fun changeActiveRoom(url: String, sameRound: Boolean, roomId: String = "") {
+        match.update { prev ->
+            val resolvedId = roomId.trim().ifBlank { if (sameRound) prev.roomId else "" }
+            if (sameRound) {
+                prev.copy(roomUrl = url, roomId = resolvedId)
+            } else {
+                if (resolvedId.isNotBlank()) tornDownRoomKeys.remove(resolvedId)
+                val cleanUrl = url.trim()
+                if (cleanUrl.isNotBlank()) tornDownRoomKeys.remove(cleanUrl)
+                MatchRecordState(roomUrl = url, roomId = resolvedId)
+            }
+        }
     }
 
     private fun roundIdentity(roomId: String, gameType: String): String {
@@ -986,11 +1043,13 @@ class GamesViewModel private constructor(
         createRoomJob?.cancel()
         elapsedTickerJob?.cancel()
         rematchJob?.cancel()
-        cleanupScope.cancel()
         super.onCleared()
     }
 
-    internal fun isCleanupScopeActiveForTest(): Boolean = cleanupScope.isActive
+    internal fun hasActiveViewModelJobsForTest(): Boolean =
+        createRoomJob?.isActive == true ||
+            elapsedTickerJob?.isActive == true ||
+            rematchJob?.isActive == true
 
     companion object {
         /** Aligned with GatewayApiClient.LONG_REQUEST_READ_TIMEOUT_SEC (90s) and 60s tunnel cold-start. */

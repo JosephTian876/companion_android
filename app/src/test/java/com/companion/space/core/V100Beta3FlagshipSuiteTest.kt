@@ -337,11 +337,10 @@ class V100Beta3FlagshipSuiteTest {
             privacySettingsRepository = mockk(relaxed = true),
             hapticEngine = object : HapticFeedbackEngine { override fun perform(emotion: HapticEmotion) = Unit },
         )
-        assertTrue(vm.isCleanupScopeActiveForTest())
         val onClearedMethod = GamesViewModel::class.java.getDeclaredMethod("onCleared")
         onClearedMethod.isAccessible = true
         onClearedMethod.invoke(vm)
-        assertFalse("GamesViewModel.onCleared() must cancel cleanupScope", vm.isCleanupScopeActiveForTest())
+        assertFalse("GamesViewModel.onCleared() must leave no active ViewModel jobs", vm.hasActiveViewModelJobsForTest())
 
         // GoldenNavIsland SSOT guard: independent GAMES tab visible whenever effectiveGamesEnabled=true,
         // and legacy MOMENTS_TAB safely redirects to HOME!

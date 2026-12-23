@@ -72,7 +72,7 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun GamesScreen(
-    onOpenGameRoom: (gameType: String, title: String, roomUrl: String) -> Unit,
+    onOpenGameRoom: (gameType: String, title: String, roomUrl: String, roomId: String) -> Unit,
     embeddedInTogether: Boolean = false,
     focusGameIdSignal: Pair<Int, String>? = null,
     onConsumeFocusGameId: () -> Unit = {},
@@ -107,7 +107,7 @@ fun GamesScreen(
         viewModel.launchEvents.collect { launch ->
             if (lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED &&
                 viewModel.claimPendingLaunch(launch, automatic = true)
-            ) onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl)
+            ) onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl, launch.roomId)
         }
     }
 
@@ -192,7 +192,7 @@ fun GamesScreen(
                     Row {
                         TextButton(onClick = {
                             if (viewModel.claimPendingLaunch(launch)) {
-                                onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl)
+                                onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl, launch.roomId)
                             }
                         }) { Text("进入") }
                         TextButton(onClick = viewModel::consumePendingLaunch) { Text("取消") }

@@ -29,6 +29,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import kotlin.coroutines.resume
 
 /**
@@ -136,13 +138,14 @@ class TogetherGatewayApi internal constructor(
 
     /**
      * Best-effort non-blocking close/leave notification for both V2 native game rooms
-     * (`/native/<token>` -> `POST /api/native/<token>/action`) and upstream v0.5.1 rooms
-     * (`/room/<token>` -> `POST /api/room/<token>/leave`), freeing `max_private_rooms: 1` immediately.
-     * Never throws; uses `fastProbeClient` so room teardown stays lightweight.
+     * (`/native/<token>` -> `POST /api/native/<token>/action`) and upstream v0.5.1+ / v0.20.0 rooms
+     * (`/room/<token>` -> `POST /api/room/<token>/leave` with `"release": true`), freeing
+     * `max_private_rooms: 1` immediately. Never throws; uses `fastProbeClient`.
      */
     suspend fun closeNativeGameRoom(
         roomUrl: String,
         sessionToken: String? = null,
+        visitorToken: String? = null,
     ): GatewayResult<Boolean> = withContext(executor.ioDispatcher) {
         with(executor) {
             val trimmed = roomUrl.trim()
@@ -153,7 +156,7 @@ class TogetherGatewayApi internal constructor(
             val authority = uri.rawAuthority?.takeIf { it.isNotBlank() }
                 ?: return@withContext GatewayResult.Success(true)
             val origin = "$scheme://$authority"
-            val endpoints = GameRoomBridge.resolveRoomTeardownEndpoints(trimmed)
+            val endpoints = GameRoomBridge.resolveRoomTeardownEndpoints(trimmed, visitorToken)
             if (endpoints.isEmpty()) return@withContext GatewayResult.Success(true)
 
             var lastResult: GatewayResult<Boolean> = GatewayResult.Success(true)
@@ -178,6 +181,44 @@ class TogetherGatewayApi internal constructor(
             }
             lastResult
         }
+    }
+
+    /**
+     * Belt-and-suspenders authenticated gateway room teardown (`POST /game/room/{room_id}/leave`).
+     * Notifies the companion gateway directly so `activity.interaction` (`phase="end"`) is emitted
+     * immediately even if the direct room proxy `/api/room/{token}/leave` fails or routes externally.
+     * Uses `fastProbeClient` and never throws.
+     */
+    suspend fun leaveGameRoom(
+        baseUrl: String,
+        sessionToken: String,
+        roomId: String,
+        visitorToken: String? = null,
+        reason: String = "mobile_exit",
+    ): GatewayResult<Boolean> = with(executor) {
+        val cleanBase = baseUrl.trim()
+        val cleanToken = sessionToken.trim()
+        val cleanRoomId = roomId.trim()
+        if (cleanBase.isBlank() || cleanToken.isBlank() || cleanRoomId.isBlank()) {
+            return@with GatewayResult.Success(true)
+        }
+        val encodedRoomId = URLEncoder.encode(cleanRoomId, StandardCharsets.UTF_8.name())
+            .replace("+", "%20")
+        val bodyObj = buildJsonObject {
+            put("room_id", cleanRoomId)
+            put("release", true)
+            if (reason.isNotBlank()) put("reason", reason.trim())
+            visitorToken?.trim()?.takeIf { it.isNotEmpty() }?.let { put("visitor_token", it) }
+        }
+        val raw = executeJson(
+            baseUrl = cleanBase,
+            path = "/game/room/$encodedRoomId/leave",
+            method = "POST",
+            authToken = cleanToken,
+            bodyJson = bodyObj.toString(),
+            clientOverride = fastProbeClient,
+        )
+        raw.decodeOkBoolean()
     }
 
     suspend fun inviteRoom(

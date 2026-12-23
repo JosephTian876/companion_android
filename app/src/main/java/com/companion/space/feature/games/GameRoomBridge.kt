@@ -5,12 +5,42 @@ import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AutoGameMatchResult(
     val roomId: String,
     val outcome: String, // "win" | "loss" | "draw"
     val summary: String = "",
 )
+
+/**
+ * Thread-safe, strictly idempotent exit teardown guard shared between explicit UI exit paths
+ * (`performUnconditionalExit`, `onOpenNoteEditor`) and Compose `DisposableEffect.onDispose`.
+ * Guarantees `/leave` teardown fires AT MOST ONCE per room screen lifecycle, while skipping
+ * teardown during Android configuration changes (`isChangingConfigurations == true`).
+ */
+internal class GameRoomTeardownGuard(
+    private val alreadyNotified: AtomicBoolean = AtomicBoolean(false),
+) {
+    val isNotified: Boolean
+        get() = alreadyNotified.get()
+
+    fun triggerExplicitExit(onTeardown: () -> Unit): Boolean {
+        if (!alreadyNotified.compareAndSet(false, true)) return false
+        onTeardown()
+        return true
+    }
+
+    fun triggerOnDispose(
+        isChangingConfigurations: Boolean,
+        onTeardown: () -> Unit,
+    ): Boolean {
+        if (isChangingConfigurations) return false
+        if (!alreadyNotified.compareAndSet(false, true)) return false
+        onTeardown()
+        return true
+    }
+}
 
 /**
  * Deduplicates automatic match-result recording strictly per `roomId` so a single match is
@@ -132,8 +162,8 @@ object GameRoomBridge {
         val lower = rawOutcome.trim().lowercase()
         if (lower.isEmpty()) return null
         return when (lower) {
-            "win", "user", "player", "human", "self", "me", "victory", "player_win", "you_win", "user_win" -> "win"
-            "loss", "lose", "companion", "ai", "bot", "assistant", "partner", "npc", "defeat", "bot_win", "ai_win", "companion_win" -> "loss"
+            "win", "user", "player", "human", "self", "me", "victory", "player_win", "you_win", "user_win", "human_win", "team" -> "win"
+            "loss", "lose", "companion", "ai", "bot", "assistant", "partner", "npc", "role", "defeat", "bot_win", "ai_win", "companion_win", "role_win" -> "loss"
             "draw", "tie", "even", "push" -> "draw"
             else -> null
         }
@@ -174,9 +204,13 @@ object GameRoomBridge {
      * Resolves best-effort HTTP teardown endpoint(s) for an active game room URL on explicit exit
      * so `max_private_rooms: 1` frees immediately across both legacy `/native/<token>` and
      * upstream v0.5.1+ / v0.20.0 `/room/<token>` endpoints.
-     * Forwards `visitor_token` in JSON body (and query param) whenever present in [rawUrl]!
+     * Always includes `"release":true` and forwards `visitor_token` in JSON body (and query param)
+     * whenever present in [rawUrl] or supplied via [visitorTokenOverride].
      */
-    fun resolveRoomTeardownEndpoints(rawUrl: String): List<Pair<String, String>> {
+    fun resolveRoomTeardownEndpoints(
+        rawUrl: String,
+        visitorTokenOverride: String? = null,
+    ): List<Pair<String, String>> {
         val trimmed = rawUrl.trim()
         if (trimmed.isBlank()) return emptyList()
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return emptyList()
@@ -184,14 +218,15 @@ object GameRoomBridge {
         val authority = uri.rawAuthority?.takeIf { it.isNotBlank() } ?: return emptyList()
         val origin = "$scheme://$authority"
         val segments = uri.rawPath.orEmpty().split('/').filter { it.isNotBlank() }
-        val visitorToken = extractVisitorToken(trimmed)
+        val visitorToken = visitorTokenOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: extractVisitorToken(trimmed)
         val escapedVisitor = visitorToken
             ?.replace("\\", "\\\\")
             ?.replace("\"", "\\\"")
         val leaveBody = if (!escapedVisitor.isNullOrBlank()) {
-            """{"visitor_token":"$escapedVisitor"}"""
+            """{"visitor_token":"$escapedVisitor","release":true}"""
         } else {
-            """{}"""
+            """{"release":true}"""
         }
         val leaveQuerySuffix = if (!visitorToken.isNullOrBlank()) {
             "?visitor_token=${URLEncoder.encode(visitorToken, StandardCharsets.UTF_8.name())}"

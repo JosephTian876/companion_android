@@ -39,10 +39,20 @@ import com.companion.space.core.network.CompanionPushEvent
 import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.preferences.MapFeatureMode
 import com.companion.space.core.preferences.ServerCapabilities
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 interface PrivacySettingsRepository {
     val settings: Flow<PrivacySettings>
@@ -293,6 +303,36 @@ interface TogetherRepository {
     fun clearPendingGameRequestId(gameType: String) {}
     fun clearAllPendingGameRequestIds(exceptGameType: String? = null) {}
     suspend fun endGameRoom(roomUrl: String): GatewayResult<Boolean> = GatewayResult.Success(true)
+    suspend fun endGameRoom(
+        roomUrl: String,
+        roomId: String = "",
+        visitorToken: String? = null,
+    ): GatewayResult<Boolean> = endGameRoom(roomUrl)
+
+    /**
+     * Dispatches game room `/leave` teardown on an application/repository-lifetime IO scope
+     * with [CoroutineStart.ATOMIC] + [NonCancellable] so `ViewModel.onCleared()` popping a
+     * `NavBackStackEntry` can NEVER cancel the outbound teardown request.
+     */
+    fun fireAndForgetEndGameRoom(
+        roomUrl: String,
+        roomId: String = "",
+        visitorToken: String? = null,
+    ): Job {
+        val cleanUrl = roomUrl.trim()
+        val cleanRoomId = roomId.trim()
+        if (cleanUrl.isBlank() && cleanRoomId.isBlank()) {
+            return CompletableDeferred(Unit)
+        }
+        return fallbackApplicationTeardownScope.launch(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(DEFAULT_END_GAME_ROOM_TIMEOUT_MS) {
+                    runCatching { endGameRoom(cleanUrl, cleanRoomId, visitorToken) }
+                }
+            }
+        }
+    }
+
     suspend fun inviteRoom(mode: String, title: String = "", roomUrl: String = ""): GatewayResult<RoomInviteResult> =
         GatewayResult.Error("当前版本暂不支持房间邀请")
     suspend fun joinRoomInvitation(invitationId: String): GatewayResult<RoomCreateResult> =
@@ -309,6 +349,11 @@ interface TogetherRepository {
     suspend fun uploadBookToTogether(roomId: String, resumeToken: String, fileName: String, bytes: ByteArray): GatewayResult<String>
     suspend fun importBookToTogetherRoom(roomUrl: String, fileName: String, bytes: ByteArray): GatewayResult<String>
     suspend fun markBookSynced(book: LocalBookRecord, pairing: String, remoteId: String): Boolean = false
+
+    companion object {
+        const val DEFAULT_END_GAME_ROOM_TIMEOUT_MS = 5_000L
+        private val fallbackApplicationTeardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
 }
 
 interface LocalJournalRepository {

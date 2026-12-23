@@ -369,11 +369,11 @@ class V125FlagshipFeaturesTest {
         assertEquals("draw", GameRoomBridge.normalizeOutcome("push"))
         assertEquals(null, GameRoomBridge.normalizeOutcome("任意中文文案不再硬猜"))
 
-        // Teardown endpoint resolver: v0.5.1 `/room/{token}` fires `POST /api/room/{token}/leave`
+        // Teardown endpoint resolver: v0.5.1+ `/room/{token}` fires `POST /api/room/{token}/leave` with release=true
         val v051Endpoints = GameRoomBridge.resolveRoomTeardownEndpoints("http://192.168.1.20:6322/games/room/tok_abc?theme=light")
         assertEquals(1, v051Endpoints.size)
         assertEquals("http://192.168.1.20:6322/games/api/room/tok_abc/leave", v051Endpoints[0].first)
-        assertEquals("{}", v051Endpoints[0].second)
+        assertEquals("""{"release":true}""", v051Endpoints[0].second)
 
         // End-to-end MockWebServer verification of POST /api/room/{token}/leave
         val server = MockWebServer()
@@ -392,7 +392,7 @@ class V125FlagshipFeaturesTest {
             assertNotNull(req)
             assertEquals("POST", req!!.method)
             assertEquals("/api/room/private_room_99/leave", req.path)
-            assertEquals("{}", req.body.readUtf8())
+            assertEquals("""{"release":true}""", req.body.readUtf8())
             assertEquals(base, req.getHeader("Origin"))
         } finally {
             server.shutdown()

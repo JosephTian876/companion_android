@@ -1,7 +1,9 @@
 package com.companion.space.feature.games
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
@@ -79,6 +81,7 @@ fun GameRoomScreen(
     roomUrl: String,
     onExitRoom: () -> Unit,
     onOpenNoteEditor: ((Long) -> Unit)? = null,
+    roomId: String = "",
     viewModel: GamesViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -89,10 +92,13 @@ fun GameRoomScreen(
     var webRefreshKey by remember { mutableIntStateOf(0) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var hasExited by remember { mutableStateOf(false) }
-    val activeRoomId = remember(activeRoomUrl) { GameRoomBridge.extractRoomId(activeRoomUrl) }
+    val activeRoomId = remember(currentMatch.roomId, roomId, activeRoomUrl) {
+        currentMatch.roomId.ifBlank { roomId }.ifBlank { GameRoomBridge.extractRoomId(activeRoomUrl) }
+    }
     val finishedResult = currentMatch.result?.takeIf { it.roomId == activeRoomId }
     val savedJournalNoteId = currentMatch.noteId
     var roamingNotice by remember { mutableStateOf<String?>(null) }
+    val teardownGuard = remember { GameRoomTeardownGuard() }
     var liteUiMode by remember {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -109,6 +115,25 @@ fun GameRoomScreen(
     }
 
     val latestActiveRoomUrl by rememberUpdatedState(activeRoomUrl)
+    val latestActiveRoomId by rememberUpdatedState(activeRoomId)
+    val latestGameType by rememberUpdatedState(gameType)
+
+    // Idempotent AtomicBoolean-guarded teardown safety net: guarantees ANY exit path
+    // (system Back, topbar Back, onOpenNoteEditor "存进时光", return to lobby, or nav replacement)
+    // fires `/leave` strictly ONCE while skipping teardown on configuration changes (rotation/theme).
+    DisposableEffect(Unit) {
+        onDispose {
+            val isConfigChange = context.findActivity()?.isChangingConfigurations == true
+            teardownGuard.triggerOnDispose(isChangingConfigurations = isConfigChange) {
+                viewModel.notifyRoomDisposed(
+                    gameType = latestGameType,
+                    roomUrl = latestActiveRoomUrl,
+                    roomId = latestActiveRoomId,
+                )
+            }
+        }
+    }
+
     LaunchedEffect(viewModel) {
         viewModel.roamedGatewayBaseUrl.collect { healthyBaseUrl ->
             val rewritten = GameRoomBridge.rewriteRoomUrlForNewOrigin(
@@ -158,10 +183,12 @@ fun GameRoomScreen(
 
             @JavascriptInterface
             fun onGameFinished(winner: String, summary: String): Boolean {
-                if (!activeDocument.get() || GameRoomBridge.normalizeOutcome(winner) == null) return false
+                if (!activeDocument.get() || teardownGuard.isNotified || GameRoomBridge.normalizeOutcome(winner) == null) {
+                    return false
+                }
                 return mainHandler.post {
-                    if (activeDocument.get() && !hasExited) {
-                        viewModel.recordAutomaticMatchResult(activeRoomId, gameType, gameTitle, winner, summary)
+                    if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
+                        viewModel.recordAutomaticMatchResult(latestActiveRoomId, gameType, gameTitle, winner, summary)
                     }
                 }
             }
@@ -171,14 +198,21 @@ fun GameRoomScreen(
     val isCanvasDragGame = remember(gameType) { GameRoomBridge.isCanvasDragGame(gameType) }
 
     fun performUnconditionalExit() {
-        if (hasExited) return
-        hasExited = true
-        showExitConfirm = false
-        viewModel.exitActiveRoom(
-            gameType = gameType,
-            roomUrl = activeRoomUrl,
-            onExited = onExitRoom,
-        )
+        val claimed = teardownGuard.triggerExplicitExit {
+            hasExited = true
+            showExitConfirm = false
+            viewModel.exitActiveRoom(
+                gameType = latestGameType,
+                roomUrl = latestActiveRoomUrl,
+                roomId = latestActiveRoomId,
+                onExited = onExitRoom,
+            )
+        }
+        if (!claimed && !hasExited) {
+            hasExited = true
+            showExitConfirm = false
+            onExitRoom()
+        }
     }
 
     fun startRematch() {
@@ -186,8 +220,8 @@ fun GameRoomScreen(
             gameType = gameType,
             gameTitle = gameTitle,
             roomId = activeRoomId,
-            onRoomReady = { newUrl ->
-                viewModel.changeActiveRoom(newUrl, sameRound = false)
+            onRoomReadyWithId = { newUrl, newRoomId ->
+                viewModel.changeActiveRoom(newUrl, sameRound = false, roomId = newRoomId)
                 webRefreshKey++
             },
         )
@@ -446,6 +480,13 @@ fun GameRoomScreen(
                                 enabled = !currentMatch.savingNote && !currentMatch.writing,
                                 onClick = {
                                     if (savedNoteId != null) {
+                                        teardownGuard.triggerExplicitExit {
+                                            viewModel.notifyRoomDisposed(
+                                                gameType = latestGameType,
+                                                roomUrl = latestActiveRoomUrl,
+                                                roomId = latestActiveRoomId,
+                                            )
+                                        }
                                         onOpenNoteEditor?.invoke(savedNoteId)
                                     } else {
                                         viewModel.saveMatchResultToJournal(
@@ -572,4 +613,10 @@ fun GameRoomScreen(
             },
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

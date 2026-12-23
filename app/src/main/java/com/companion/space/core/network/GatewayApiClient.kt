@@ -329,7 +329,16 @@ class GatewayApiClient(
     suspend fun closeNativeGameRoom(
         roomUrl: String,
         sessionToken: String? = null,
-    ): GatewayResult<Boolean> = together.closeNativeGameRoom(roomUrl, sessionToken)
+        visitorToken: String? = null,
+    ): GatewayResult<Boolean> = together.closeNativeGameRoom(roomUrl, sessionToken, visitorToken)
+
+    suspend fun leaveGameRoom(
+        baseUrl: String,
+        sessionToken: String,
+        roomId: String,
+        visitorToken: String? = null,
+        reason: String = "mobile_exit",
+    ): GatewayResult<Boolean> = together.leaveGameRoom(baseUrl, sessionToken, roomId, visitorToken, reason)
 
     suspend fun inviteRoom(
         baseUrl: String,
