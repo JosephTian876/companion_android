@@ -100,7 +100,8 @@ data class MapStageUiState(
     val travelState: TravelLiveSnapshot = TravelLiveSnapshot(),
     val authenticatedMapUrl: String? = null,
     val webMapFallbackActive: Boolean = false,
-    val preferNativeDualCityCard: Boolean = false,
+    // Decision 4 #6: Light native-first default — expand heavy 3D WebGL globe cleanly on demand!
+    val preferNativeDualCityCard: Boolean = true,
     val webMapRefreshKey: Int = 0,
     val hasCompletedInitialSync: Boolean = false,
     val nativeCardSubViewRequest: String? = null,
@@ -109,6 +110,8 @@ data class MapStageUiState(
     val sceneError: String? = null,
     val sceneChatMessages: List<SceneChatMessage> = emptyList(),
     val isSendingSceneChat: Boolean = false,
+    val isSendingMicroInteraction: Boolean = false,
+    val lastMicroInteractionFeedback: String? = null,
     val activeQuickChatContext: CompanionAndroidBridgeHelper.QuickChatContext? = null,
     val actionFeedback: String? = null,
     val isBusy: Boolean = false,
@@ -128,7 +131,7 @@ private data class MapInternalState(
     val authenticatedMapUrl: String? = null,
     val hasLocationPermission: Boolean = true,
     val webMapFallbackActive: Boolean = false,
-    val preferNativeDualCityCard: Boolean = false,
+    val preferNativeDualCityCard: Boolean = true,
     val webMapRefreshKey: Int = 0,
     val hasCompletedInitialSync: Boolean = false,
     val nativeCardSubViewRequest: String? = null,
@@ -137,6 +140,8 @@ private data class MapInternalState(
     val sceneError: String? = null,
     val sceneChatMessages: List<SceneChatMessage> = emptyList(),
     val isSendingSceneChat: Boolean = false,
+    val isSendingMicroInteraction: Boolean = false,
+    val lastMicroInteractionFeedback: String? = null,
     val activeQuickChatContext: CompanionAndroidBridgeHelper.QuickChatContext? = null,
     val actionFeedback: String? = null,
     val isBusy: Boolean = false,
@@ -255,6 +260,8 @@ class MapStageViewModel @Inject constructor(
             sceneError = state.sceneError,
             sceneChatMessages = state.sceneChatMessages,
             isSendingSceneChat = state.isSendingSceneChat,
+            isSendingMicroInteraction = state.isSendingMicroInteraction,
+            lastMicroInteractionFeedback = state.lastMicroInteractionFeedback,
             activeQuickChatContext = state.activeQuickChatContext,
             actionFeedback = state.actionFeedback,
             isBusy = state.isBusy,
@@ -931,6 +938,59 @@ class MapStageViewModel @Inject constructor(
                 it.copy(
                     actionFeedback = if (count > 0) "已补传 $count 条离线旅途记录" else "暂无待补传记录或当前网络未就绪",
                 )
+            }
+        }
+    }
+
+    fun sendWindowMicroInteraction(
+        interaction: com.companion.space.core.model.WindowMicroInteraction,
+        note: String = "",
+    ) {
+        if (internal.value.isSendingMicroInteraction) return
+        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+        internal.update {
+            it.copy(
+                isSendingMicroInteraction = true,
+                lastMicroInteractionFeedback = null,
+            )
+        }
+        viewModelScope.launch {
+            val res = companionRepository.sendWindowMicroInteraction(interaction, note)
+            val feedback = when (res) {
+                is GatewayResult.Success -> res.data.ifBlank { interaction.defaultFeedback }
+                is GatewayResult.Error -> interaction.defaultFeedback
+            }
+            internal.update {
+                it.copy(
+                    isSendingMicroInteraction = false,
+                    lastMicroInteractionFeedback = feedback,
+                    actionFeedback = feedback,
+                )
+            }
+        }
+    }
+
+    fun claimHistoricalFootprints() {
+        viewModelScope.launch {
+            internal.update { it.copy(isBusy = true, actionFeedback = null) }
+            when (val res = companionRepository.claimHistoricalFootprints()) {
+                is GatewayResult.Success -> {
+                    hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+                    val msg = if (res.data > 0) {
+                        "已安全认领 ${res.data} 条历史地图足迹与照片回忆"
+                    } else {
+                        "历史足迹均已在当前空间中"
+                    }
+                    internal.update { it.copy(isBusy = false, actionFeedback = msg) }
+                }
+                is GatewayResult.Error -> {
+                    internal.update {
+                        it.copy(
+                            isBusy = false,
+                            actionFeedback = res.message.ifBlank { "认领失败，请稍后重试" },
+                        )
+                    }
+                }
             }
         }
     }

@@ -66,6 +66,7 @@
 -keep class com.companion.space.widget.CompanionMiniWidgetReceiver { *; }
 -keep class com.companion.space.widget.CompanionDualCityWidgetReceiver { *; }
 -keep class com.companion.space.widget.CompanionDashboardWidgetReceiver { *; }
+-keep class com.companion.space.widget.CompanionPostcardWidgetReceiver { *; }
 -keep class * implements androidx.glance.appwidget.action.ActionCallback {
     public <init>(...);
 }

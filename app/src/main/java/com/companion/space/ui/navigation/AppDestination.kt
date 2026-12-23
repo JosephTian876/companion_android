@@ -35,14 +35,19 @@ object AppDestination {
         "note_editor?noteId=$noteId"
 
     fun isMainTabRoute(route: String?): Boolean =
-        route == MOMENTS_TAB || MainTab.entries.any { it.route == route }
+        route != null &&
+            route != MOMENTS_TAB &&
+            MainTab.entries.any { it != MainTab.MOMENTS && it.route == route }
 }
 
 sealed interface IncomingAppAction {
     data object OpenLocationPrivacy : IncomingAppAction
     data object OpenMomentSnap : IncomingAppAction
     data object OpenMapTab : IncomingAppAction
+    data object OpenMapScene : IncomingAppAction
+    data class OpenPostcard(val pinId: String = "") : IncomingAppAction
     data object OpenNotebook : IncomingAppAction
+    data object OpenGamesTab : IncomingAppAction
     data object OpenCall : IncomingAppAction
     data object OpenSettingsTab : IncomingAppAction
     data class OpenPairingQr(val rawUri: String) : IncomingAppAction
@@ -62,7 +67,10 @@ fun parseIntentToAppAction(intent: Intent?): IncomingAppAction? {
             "pair" -> IncomingAppAction.OpenPairingQr(data.toString())
             "moment" -> IncomingAppAction.OpenMomentSnap
             "notebook", "moments", "journal" -> IncomingAppAction.OpenNotebook
+            "games", "game" -> IncomingAppAction.OpenGamesTab
             "map" -> IncomingAppAction.OpenMapTab
+            "window", "scene" -> IncomingAppAction.OpenMapScene
+            "postcard" -> IncomingAppAction.OpenPostcard(data.getQueryParameter("pin_id").orEmpty())
             "call" -> IncomingAppAction.OpenCall
             "settings" -> IncomingAppAction.OpenSettingsTab
             else -> null
@@ -94,6 +102,15 @@ fun parseIntentToAppAction(intent: Intent?): IncomingAppAction? {
 
         "open_notebook", "open_moments", "action_open_notebook", "com.companion.space.action_open_notebook" ->
             IncomingAppAction.OpenNotebook
+
+        "open_games", "action_open_games" ->
+            IncomingAppAction.OpenGamesTab
+
+        "open_map_scene", "action_open_map_scene" ->
+            IncomingAppAction.OpenMapScene
+
+        "open_postcard", "action_open_postcard", "com.companion.space.action_open_postcard" ->
+            IncomingAppAction.OpenPostcard(intent.getStringExtra("postcard_pin_id").orEmpty())
 
         "open_call", "action_open_call" ->
             IncomingAppAction.OpenCall

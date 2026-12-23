@@ -83,6 +83,12 @@ data class WidgetDisplaySnapshot(
     val cottageScheduleEndEpochMs: Long? = null,
     val cottageScheduleIsExplicit: Boolean = false,
     val cottageScheduleStatus: String = "",
+    // Decision 4 #4: Latest Polaroid postcard snapshot for the 4th 4x2 Glance widget
+    val latestPostcardCaption: String = "",
+    val latestPostcardCity: String = "",
+    val latestPostcardWeather: String = "",
+    val latestPostcardPinId: String = "",
+    val latestPostcardUpdatedMs: Long = 0L,
 ) {
     data class EffectiveScheduleCapsule(
         val title: String,
@@ -135,6 +141,23 @@ data class WidgetDisplaySnapshot(
         val uTemp = userTempC ?: return null
         val diff = kotlin.math.abs(cTemp - uTemp).toInt()
         return if (diff >= 3) "温差 ${diff}°C" else null
+    }
+
+    /** Decision 4 #3: Co-Rain / Co-Snow objective resonance badge for Dual-City Glance widget. */
+    fun formattedWeatherResonanceBadge(): String? {
+        val res = com.companion.space.core.model.DualCityResonanceResolver.resolveWeatherResonance(
+            userWeatherCode = userWeatherCode,
+            userWeatherCondition = userWeatherCondition,
+            userTempC = userTempC,
+            companionWeather = com.companion.space.core.model.CompanionWeather(
+                condition = companionWeatherCondition,
+                label = companionWeatherLabel,
+                temperatureC = companionTempC,
+                isNight = companionIsNight,
+                weatherCode = companionWeatherCode,
+            ),
+        )
+        return res?.compactText
     }
 
     fun formattedAnniversaryBadge(): String? {
@@ -662,6 +685,25 @@ object WidgetStateStore {
         persistAndRefresh(context, updated)
     }
 
+    suspend fun updateLatestPostcard(
+        context: Context,
+        caption: String,
+        city: String = "",
+        pinId: String = "",
+        weatherLabel: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ) = updateWidget {
+        val current = readSnapshot(context)
+        val updated = current.copy(
+            latestPostcardCaption = caption.trim(),
+            latestPostcardCity = city.trim(),
+            latestPostcardPinId = pinId.trim(),
+            latestPostcardWeather = weatherLabel.trim(),
+            latestPostcardUpdatedMs = nowMs,
+        )
+        persistAndRefresh(context, updated)
+    }
+
     private suspend fun persistAndRefresh(context: Context, snapshot: WidgetDisplaySnapshot): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_SNAPSHOT, json.encodeToString(snapshot)).apply()
@@ -675,7 +717,12 @@ object WidgetStateStore {
     suspend fun refreshAll(context: Context): Boolean = withContext(Dispatchers.IO) {
         changes.update { it + 1 }
         var refreshed = true
-        for (widget in listOf(CompanionMiniWidget(), CompanionDualCityWidget(), CompanionDashboardWidget())) {
+        for (widget in listOf(
+            CompanionMiniWidget(),
+            CompanionDualCityWidget(),
+            CompanionDashboardWidget(),
+            CompanionPostcardWidget(),
+        )) {
             try {
                 widget.updateAll(context)
             } catch (cancelled: CancellationException) {

@@ -21,9 +21,12 @@ import com.companion.space.ui.components.FloatingNavIsland
 import com.companion.space.ui.components.MainTab
 
 /**
- * Adaptive top-level navigation destinations supporting both:
- * - Pure Companion Golden 4-Tab (`陪伴 · 一起 · 时光 · 设置`)
- * - Full Map 5-Tab (`陪伴 · 一起 · 游戏 · 位置 · 设置`)
+ * Adaptive top-level navigation destinations supporting the clean 2x2 layout matrix:
+ * - Pure + Games: 4-Tab (`陪伴 · 一起 · 游戏 · 设置`)
+ * - Full Map + Games: 5-Tab (`陪伴 · 一起 · 游戏 · 位置 · 设置`)
+ * - Map Only: 4-Tab (`陪伴 · 一起 · 位置 · 设置`)
+ * - Minimal: 3-Tab (`陪伴 · 一起 · 设置`)
+ * (「时光手记」lives stably on Home as a zero-loss full-screen destination.)
  */
 enum class CompanionNavTab(
     val route: String,
@@ -76,17 +79,22 @@ enum class CompanionNavTab(
     );
 
     companion object {
+        val MINIMAL_THREE_TABS: List<CompanionNavTab> = listOf(
+            HOME,
+            TOGETHER,
+            SETTINGS,
+        )
+
         val GOLDEN_FOUR_TABS: List<CompanionNavTab> = listOf(
             HOME,
             TOGETHER,
-            MOMENTS,
+            GAMES,
             SETTINGS,
         )
 
         val MAP_NO_GAMES_FOUR_TABS: List<CompanionNavTab> = listOf(
             HOME,
             TOGETHER,
-            MOMENTS,
             MAP,
             SETTINGS,
         )
@@ -94,7 +102,7 @@ enum class CompanionNavTab(
         val FULL_MAP_FIVE_TABS: List<CompanionNavTab> = listOf(
             HOME,
             TOGETHER,
-            MOMENTS,
+            GAMES,
             MAP,
             SETTINGS,
         )
@@ -102,7 +110,12 @@ enum class CompanionNavTab(
         fun visibleTabs(
             effectiveMapEnabled: Boolean,
             effectiveGamesEnabled: Boolean = true,
-        ): List<CompanionNavTab> = if (effectiveMapEnabled) FULL_MAP_FIVE_TABS else GOLDEN_FOUR_TABS
+        ): List<CompanionNavTab> = when {
+            effectiveMapEnabled && effectiveGamesEnabled -> FULL_MAP_FIVE_TABS
+            effectiveMapEnabled -> MAP_NO_GAMES_FOUR_TABS
+            effectiveGamesEnabled -> GOLDEN_FOUR_TABS
+            else -> MINIMAL_THREE_TABS
+        }
 
         fun isTabVisible(
             tab: CompanionNavTab,
@@ -119,6 +132,9 @@ enum class CompanionNavTab(
             if (currentRoute == MainTab.GAMES.route && GAMES !in visible) {
                 return TOGETHER
             }
+            if (currentRoute == AppDestination.MOMENTS_TAB) {
+                return HOME
+            }
             return visible.firstOrNull { it.route == currentRoute } ?: HOME
         }
 
@@ -126,7 +142,7 @@ enum class CompanionNavTab(
          * Single-source-of-truth route guard backed directly by [visibleTabs]:
          * returns a safe fallback route whenever [currentRoute] is a primary tab route that is
          * currently hidden in the active `(effectiveMapEnabled, effectiveGamesEnabled)` layout
-         * (including `tab_games` when `map=false, games=true`, preventing unhighlighted ghost tabs!).
+         * (including legacy `tab_moments` after v1.0.0 -> v1.1.0 hot-upgrade).
          */
         fun resolveGuardRedirectRoute(
             currentRoute: String?,

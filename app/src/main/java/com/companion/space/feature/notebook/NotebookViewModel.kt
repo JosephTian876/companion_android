@@ -13,6 +13,7 @@ import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.MomentHistoryRecord
 import com.companion.space.core.model.NoteSyncStatus
+import com.companion.space.core.model.PostcardMemoryItem
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.LocalJournalRepository
@@ -56,6 +57,7 @@ data class NotebookUiState(
     val nearestAnniversary: AnniversaryCountdown? = null,
     val today: LocalDate = LocalDate.now(),
     val recentMoments: List<MomentHistoryRecord> = emptyList(),
+    val mapPostcards: List<PostcardMemoryItem> = emptyList(),
     val memorySummary: CompanionMemorySummary? = null,
     val pendingSyncCount: Int = 0,
     val isBatchSyncing: Boolean = false,
@@ -72,6 +74,7 @@ private data class NotebookFilterState(
     val showPendingOnly: Boolean = false,
     val isBatchSyncing: Boolean = false,
     val feedbackMessage: String? = null,
+    val mapPostcards: List<PostcardMemoryItem> = emptyList(),
 )
 
 private data class NotebookOwner(
@@ -195,6 +198,24 @@ class NotebookViewModel private constructor(
         viewModelScope.launch {
             runCatching { companionRepository.refreshMemorySummary() }
         }
+        viewModelScope.launch {
+            runCatching {
+                val res = companionRepository.fetchMapPostcards()
+                if (res is GatewayResult.Success && res.data.isNotEmpty()) {
+                    filterState.update { it.copy(mapPostcards = res.data) }
+                    appContext?.let { ctx ->
+                        val top = res.data.first()
+                        WidgetStateStore.updateLatestPostcard(
+                            context = ctx,
+                            caption = top.caption.ifBlank { top.title },
+                            city = top.city.ifBlank { top.locationLabel },
+                            pinId = top.pinId,
+                            weatherLabel = top.weatherLabel,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     val uiState: StateFlow<NotebookUiState> = combine(
@@ -230,6 +251,7 @@ class NotebookViewModel private constructor(
             nearestAnniversary = ctx.schedule.nearest,
             today = ctx.schedule.today,
             recentMoments = ctx.recentMoments,
+            mapPostcards = filter.mapPostcards,
             memorySummary = ctx.memorySummary,
             pendingSyncCount = ctx.pendingCount,
             isBatchSyncing = filter.isBatchSyncing,

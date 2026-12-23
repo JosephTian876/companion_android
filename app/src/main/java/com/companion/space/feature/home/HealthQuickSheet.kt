@@ -25,10 +25,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Sync
@@ -39,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -66,6 +70,8 @@ import com.companion.space.core.model.NowPlayingInfo
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.model.StepsSource
 import com.companion.space.core.model.SystemPermissionSnapshot
+import com.companion.space.core.model.TourFogProgressCalculator
+import com.companion.space.core.model.TourFogProgressSummary
 import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.theme.BotanicalTheme
 import java.text.NumberFormat
@@ -146,6 +152,9 @@ fun HealthQuickSheet(
     onPermissionHint: (String) -> Unit,
     onOpenFullSettings: () -> Unit,
     onDismiss: () -> Unit,
+    effectiveMapEnabled: Boolean = false,
+    tourFogProgress: TourFogProgressSummary? = null,
+    onOpenMapTab: () -> Unit = {},
 ) {
     val colors = BotanicalTheme.colors
     val context = LocalContext.current
@@ -344,6 +353,121 @@ fun HealthQuickSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+
+            // Decision 4 #2: Step-Unlocked Tour Fog Milestones (0 new permissions!)
+            if (effectiveMapEnabled && settings.healthConnectEnabled) {
+                val fog = remember(tourFogProgress, summary.todaySteps) {
+                    tourFogProgress ?: TourFogProgressCalculator.compute(summary.todaySteps)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.accentBorder, MaterialTheme.shapes.medium)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Explore,
+                                contentDescription = null,
+                                tint = colors.accentPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "双城步数同行 · 巡演迷雾",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                            )
+                        }
+                        Text(
+                            text = "${fog.unlockedCount}/${fog.milestones.size} 已点亮",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accentPrimary,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { fog.progressToNext.coerceIn(0.04f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape),
+                        color = colors.accentPrimary,
+                        trackColor = colors.accentSoft,
+                    )
+                    Text(
+                        text = fog.nextMilestone?.let { next ->
+                            "再走 ${NumberFormat.getIntegerInstance(Locale.US).format(fog.remainingStepsToNext)} 步即可拨开「${next.city} · ${next.name}」的迷雾"
+                        } ?: "今日步数已点亮全部巡演地标，去地图看看纪念明信片吧！",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        fog.milestones.forEach { stop ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(if (stop.unlocked) colors.accentSoft else colors.frostedCard)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (stop.unlocked) Icons.Rounded.CheckCircle else Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = if (stop.unlocked) colors.accentPrimary else colors.textTertiary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${stop.emoji} ${stop.city} · ${stop.name}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (stop.unlocked) colors.textPrimary else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (stop.teaser.isNotBlank()) {
+                                        Text(
+                                            text = stop.teaser,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textTertiary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${stop.requiredSteps / 1000}k 步",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = if (stop.unlocked) colors.accentPrimary else colors.textTertiary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenMapTab()
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    ) {
+                        Text("去陪伴地图看巡演足迹", color = colors.accentPrimary)
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.accentPrimary, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
 

@@ -122,19 +122,27 @@ enum class MainTab(
     );
 
     companion object {
-        /** Golden 4-Tab Pure Companion layout (`陪伴 · 一起 · 时光 · 设置`, ~81–94dp spacious slots). */
-        val PURE_COMPANION_TABS: List<MainTab> = listOf(HOME, TOGETHER, MOMENTS, SETTINGS)
+        /** Minimal 3-Tab Pure Companion layout (`陪伴 · 一起 · 设置`) when both Map & Games are off. */
+        val MINIMAL_TABS: List<MainTab> = listOf(HOME, TOGETHER, SETTINGS)
 
-        /** 5-Tab Map layout preserving「时光」first-class entry even when Map is active (Games live inside「一起」). */
-        val MAP_NO_GAMES_TABS: List<MainTab> = listOf(HOME, TOGETHER, MOMENTS, MAP, SETTINGS)
+        /** Golden 4-Tab Pure Companion + Games layout (`陪伴 · 一起 · 游戏 · 设置`, ~80.5dp+ spacious slots). */
+        val PURE_COMPANION_TABS: List<MainTab> = listOf(HOME, TOGETHER, GAMES, SETTINGS)
 
-        /** Full 5-Tab Map layout (`陪伴 · 一起 · 时光 · 位置 · 设置`): enabling Map never hides「时光」. */
-        val FULL_MAP_TABS: List<MainTab> = listOf(HOME, TOGETHER, MOMENTS, MAP, SETTINGS)
+        /** 4-Tab Map-only layout (`陪伴 · 一起 · 位置 · 设置`) when Map is active and Games are hidden. */
+        val MAP_NO_GAMES_TABS: List<MainTab> = listOf(HOME, TOGETHER, MAP, SETTINGS)
+
+        /** Balanced 5-Tab Full layout (`陪伴 · 一起 · 游戏 · 位置 · 设置`): 5 orthogonal top-level hubs. */
+        val FULL_MAP_TABS: List<MainTab> = listOf(HOME, TOGETHER, GAMES, MAP, SETTINGS)
 
         fun tabsForMapMode(
             mapEnabled: Boolean,
             gamesEnabled: Boolean = true,
-        ): List<MainTab> = if (mapEnabled) FULL_MAP_TABS else PURE_COMPANION_TABS
+        ): List<MainTab> = when {
+            mapEnabled && gamesEnabled -> FULL_MAP_TABS
+            mapEnabled -> MAP_NO_GAMES_TABS
+            gamesEnabled -> PURE_COMPANION_TABS
+            else -> MINIMAL_TABS
+        }
     }
 }
 
@@ -248,7 +256,7 @@ fun FloatingNavIsland(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 480.dp)
+                .widthIn(max = if (activeTabs.size <= 3) 336.dp else 480.dp)
                 .height(islandHeight)
                 .botanicalFrostedGlassBackdrop(
                     cornerRadius = islandCornerRadius,

@@ -40,6 +40,7 @@ fun DistancePill(
     modifier: Modifier = Modifier,
     isPaired: Boolean = true,
     isOnline: Boolean = isPaired,
+    resonanceBadge: String? = null,
 ) {
     val colors = BotanicalTheme.colors
     val shape = CircleShape
@@ -102,9 +103,11 @@ fun DistancePill(
         }
 
         Text(
-            text = label,
+            text = if (isPaired && !resonanceBadge.isNullOrBlank()) "$label · $resonanceBadge" else label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
             color = colors.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
 

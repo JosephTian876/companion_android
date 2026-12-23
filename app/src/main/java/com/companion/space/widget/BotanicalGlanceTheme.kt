@@ -114,12 +114,28 @@ object WidgetActionRouting {
     const val ACTION_OPEN_CALL = "open_call"
     const val ACTION_OPEN_NOTEBOOK = "open_notebook"
     const val ACTION_OPEN_MAP = "open_map"
+    const val ACTION_OPEN_POSTCARD = "open_postcard"
 
     const val ROUTE_HOME = "home"
     const val ROUTE_MOMENT = "moment"
     const val ROUTE_CALL = "call"
     const val ROUTE_NOTEBOOK = "notebook"
     const val ROUTE_MAP = "map"
+    const val ROUTE_POSTCARD = "postcard"
+
+    fun resolvePostcardPrimaryAction(mapEnabled: Boolean): WidgetQuickActionSpec = if (mapEnabled) {
+        WidgetQuickActionSpec(
+            label = "飞掠足迹",
+            quickAction = ACTION_OPEN_POSTCARD,
+            targetRoute = ROUTE_POSTCARD,
+        )
+    } else {
+        WidgetQuickActionSpec(
+            label = "翻看时光",
+            quickAction = ACTION_OPEN_NOTEBOOK,
+            targetRoute = ROUTE_NOTEBOOK,
+        )
+    }
 
     fun resolveDashboardThirdAction(mapEnabled: Boolean): WidgetQuickActionSpec = if (mapEnabled) {
         WidgetQuickActionSpec(

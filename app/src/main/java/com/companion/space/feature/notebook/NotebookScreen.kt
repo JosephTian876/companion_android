@@ -3,6 +3,7 @@ package com.companion.space.feature.notebook
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,8 +42,11 @@ import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.FlipCameraAndroid
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Smartphone
@@ -58,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,8 +72,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,11 +88,17 @@ import com.companion.space.core.model.CompanionMemorySummary
 import com.companion.space.core.model.DiaryEntry
 import com.companion.space.core.model.MomentHistoryRecord
 import com.companion.space.core.model.NoteSyncStatus
+import com.companion.space.core.model.PostcardMemoryItem
 import com.companion.space.feature.home.AnniversaryCountdownMath
 import com.companion.space.feature.home.AnniversaryManagerSheet
 import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.GlassCard
+import com.companion.space.ui.theme.BotanicalMotion
 import com.companion.space.ui.theme.BotanicalTheme
+import com.companion.space.ui.theme.CompanionPredictiveBackHandler
+import com.companion.space.ui.theme.predictiveBackGraphics
+import com.companion.space.ui.theme.rememberPredictiveBackState
+import com.companion.space.ui.theme.rememberPredictiveBackTransform
 import java.io.File
 import java.text.SimpleDateFormat
 import java.time.LocalDate
@@ -111,9 +124,15 @@ fun NotebookScreen(
     val colors = BotanicalTheme.colors
     var pendingDeleteEntry by remember { mutableStateOf<DiaryEntry?>(null) }
 
-    // Scaffold already accounts for bottom navigation bar insets on the FAB.
-    // Avoiding redundant bottom nav bar inset padding eliminates excessive elevation;
-    // when rendered as the primary「时光」Tab we add exact clearance above the 64dp GoldenNavIsland.
+    val backVisualState = rememberPredictiveBackState()
+    val backTransform = rememberPredictiveBackTransform(backVisualState)
+    CompanionPredictiveBackHandler(
+        enabled = !isPrimaryTab,
+        state = backVisualState,
+        onBack = onNavigateBack,
+    )
+
+    // Full-screen pushed「时光手记」frees +72dp viewport over bottom-nav placement.
     val fabModifier = if (isPrimaryTab) {
         Modifier.padding(bottom = 82.dp)
     } else {
@@ -123,6 +142,7 @@ fun NotebookScreen(
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
+            .then(if (!isPrimaryTab) Modifier.predictiveBackGraphics(backTransform) else Modifier)
             .imePadding(),
         containerColor = Color.Transparent,
         floatingActionButton = {
@@ -180,7 +200,7 @@ fun NotebookScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isPrimaryTab) "时光" else "陪伴手记",
+                        text = "时光手记",
                         style = if (isPrimaryTab) {
                             MaterialTheme.typography.headlineMedium
                         } else {
@@ -190,27 +210,21 @@ fun NotebookScreen(
                         maxLines = 1,
                     )
                     Text(
-                        text = if (isPrimaryTab) {
-                            "共 ${state.allEntries.size} 篇手记 · ${state.anniversaries.size} 个纪念日 · 私密保存在本机"
-                        } else {
-                            "共 ${state.allEntries.size} 篇 · 本地私密保存，随时分享给${state.roleName}"
-                        },
+                        text = "共 ${state.allEntries.size} 篇手记 · ${state.anniversaries.size} 个纪念日 · 私密保存在本机",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (isPrimaryTab) {
-                    CompactActionPill(
-                        text = "此刻",
-                        leadingIcon = Icons.Rounded.CameraAlt,
-                        onClick = onOpenMomentSnap,
-                        containerColor = colors.warmLampSoft,
-                        borderColor = colors.warmLampBorder,
-                        contentColor = colors.warmLamp,
-                    )
-                }
+                CompactActionPill(
+                    text = "此刻",
+                    leadingIcon = Icons.Rounded.CameraAlt,
+                    onClick = onOpenMomentSnap,
+                    containerColor = colors.warmLampSoft,
+                    borderColor = colors.warmLampBorder,
+                    contentColor = colors.warmLamp,
+                )
                 if (state.pendingSyncCount > 0) {
                     Surface(
                         onClick = viewModel::syncAllPending,
@@ -362,34 +376,33 @@ fun NotebookScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Primary「时光」Tab integrates Anniversaries + Moments Wall
-                if (isPrimaryTab) {
-                    item(key = "moments_anniversary_strip") {
-                        AnniversaryStripSection(
-                            anniversaries = state.anniversaries,
-                            today = state.today,
-                            onAddAnniversary = { viewModel.anniversaryEditor.open() },
-                            onEditAnniversary = viewModel.anniversaryEditor::open,
+                // Full「时光手记」experience always includes Anniversaries + Postcard/Moments Wall + Memory Summary
+                item(key = "moments_anniversary_strip") {
+                    AnniversaryStripSection(
+                        anniversaries = state.anniversaries,
+                        today = state.today,
+                        onAddAnniversary = { viewModel.anniversaryEditor.open() },
+                        onEditAnniversary = viewModel.anniversaryEditor::open,
+                    )
+                }
+
+                if (state.recentMoments.isNotEmpty() || state.mapPostcards.isNotEmpty()) {
+                    item(key = "moments_replay_wall") {
+                        MomentReplayWallSection(
+                            roleName = state.roleName,
+                            moments = state.recentMoments,
+                            postcards = state.mapPostcards,
+                            onOpenMomentSnap = onOpenMomentSnap,
                         )
                     }
+                }
 
-                    if (state.recentMoments.isNotEmpty()) {
-                        item(key = "moments_replay_wall") {
-                            MomentReplayWallSection(
-                                roleName = state.roleName,
-                                moments = state.recentMoments,
-                                onOpenMomentSnap = onOpenMomentSnap,
-                            )
-                        }
-                    }
-
-                    state.memorySummary?.takeIf { it.hasVisibleContent }?.let { memSummary ->
-                        item(key = "companion_memory_summary") {
-                            CompanionMemorySummaryCard(
-                                roleName = state.roleName,
-                                summary = memSummary,
-                            )
-                        }
+                state.memorySummary?.takeIf { it.hasVisibleContent }?.let { memSummary ->
+                    item(key = "companion_memory_summary") {
+                        CompanionMemorySummaryCard(
+                            roleName = state.roleName,
+                            summary = memSummary,
+                        )
                     }
                 }
 
@@ -760,14 +773,95 @@ private fun CompanionMemorySummaryCard(
     }
 }
 
+/**
+ * Decision 4 #4: Botanical Warm Paper Audio Postcard 3D Flip-Wall inside「时光手记」
+ * uniting local Moment snaps (photo/voice/note) and claimed Map Postcards into tactile Polaroid cards.
+ */
 @Composable
 private fun MomentReplayWallSection(
     roleName: String,
     moments: List<MomentHistoryRecord>,
+    postcards: List<PostcardMemoryItem> = emptyList(),
     onOpenMomentSnap: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
     val formatter = remember { SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()) }
+    val unifiedCards = remember(moments, postcards) {
+        val fromPostcards = postcards.map { pc ->
+            pc.copy(
+                id = pc.id.ifBlank { "pc_${pc.pinId}_${pc.createdAtMs}" },
+            )
+        }
+        val fromMoments = moments.map { rec ->
+            PostcardMemoryItem(
+                id = "mom_${rec.id}_${rec.momentId}",
+                pinId = rec.momentId,
+                title = when (rec.kind.lowercase()) {
+                    "voice", "audio" -> "语音瞬间"
+                    "photo", "image" -> "此刻留影"
+                    else -> "轻语片段"
+                },
+                caption = rec.caption,
+                city = rec.locationLabel.substringBefore('·').trim(),
+                locationLabel = rec.locationLabel,
+                weatherLabel = "",
+                imageUrl = "",
+                audioUrl = "",
+                createdAtMs = rec.createdAtMs,
+                kind = rec.kind,
+                pinnedToMap = rec.pinnedToMap,
+            )
+        }
+        (fromPostcards + fromMoments).sortedByDescending { it.createdAtMs }.take(16)
+    }
+
+    var playingCardId by remember { mutableStateOf<String?>(null) }
+    var activePlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { activePlayer?.stop() }
+            runCatching { activePlayer?.release() }
+            activePlayer = null
+        }
+    }
+
+    fun toggleAudio(card: PostcardMemoryItem) {
+        val url = card.audioUrl.trim()
+        if (url.isBlank()) return
+        if (playingCardId == card.id) {
+            runCatching { activePlayer?.stop() }
+            runCatching { activePlayer?.release() }
+            activePlayer = null
+            playingCardId = null
+            return
+        }
+        runCatching { activePlayer?.stop() }
+        runCatching { activePlayer?.release() }
+        activePlayer = null
+        runCatching {
+            val mp = android.media.MediaPlayer().apply {
+                setDataSource(url)
+                setOnPreparedListener { it.start() }
+                setOnCompletionListener {
+                    playingCardId = null
+                    runCatching { it.release() }
+                    activePlayer = null
+                }
+                setOnErrorListener { player, _, _ ->
+                    playingCardId = null
+                    runCatching { player.release() }
+                    activePlayer = null
+                    true
+                }
+                prepareAsync()
+            }
+            activePlayer = mp
+            playingCardId = card.id
+        }.onFailure {
+            playingCardId = null
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -786,12 +880,12 @@ private fun MomentReplayWallSection(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "此刻留影与语音墙",
+                    text = "有声明信片与此刻墙",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "· ${moments.size}",
+                    text = "· ${unifiedCards.size}",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textTertiary,
                 )
@@ -809,74 +903,235 @@ private fun MomentReplayWallSection(
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(moments.take(12), key = { "mom_${it.id}_${it.momentId}" }) { rec ->
-                val kindIcon = when (rec.kind.lowercase()) {
-                    "voice", "audio" -> Icons.Rounded.Mic
-                    "photo", "image" -> Icons.Rounded.CameraAlt
-                    else -> Icons.Rounded.AutoStories
-                }
-                val kindLabel = when (rec.kind.lowercase()) {
-                    "voice", "audio" -> "语音瞬间"
-                    "photo", "image" -> "此刻留影"
-                    else -> "轻语片段"
-                }
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = colors.frostedCard,
-                    border = BorderStroke(1.dp, colors.hairlineRim),
-                    modifier = Modifier.width(206.dp),
+            items(unifiedCards, key = { it.id }) { card ->
+                AudioPostcardFlipCard(
+                    card = card,
+                    roleName = roleName,
+                    formattedDate = if (card.createdAtMs > 0L) formatter.format(Date(card.createdAtMs)) else "近期留影",
+                    isPlayingAudio = playingCardId == card.id,
+                    onToggleAudio = { toggleAudio(card) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioPostcardFlipCard(
+    card: PostcardMemoryItem,
+    roleName: String,
+    formattedDate: String,
+    isPlayingAudio: Boolean,
+    onToggleAudio: () -> Unit,
+) {
+    val colors = BotanicalTheme.colors
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
+    var flipped by remember(card.id) { mutableStateOf(false) }
+    val rotation by animateFloatAsState(
+        targetValue = if (flipped) 180f else 0f,
+        animationSpec = BotanicalMotion.spatialDefault(),
+        label = "postcard_flip_${card.id}",
+    )
+    val showBack = rotation > 90f
+    val kindIcon = when (card.kind.lowercase()) {
+        "voice", "audio" -> Icons.Rounded.Mic
+        "photo", "image", "postcard" -> Icons.Rounded.CameraAlt
+        else -> Icons.Rounded.AutoStories
+    }
+    val stampLabel = card.city.ifBlank { card.locationLabel }.ifBlank { "陪伴时光" }
+
+    Box(
+        modifier = Modifier
+            .width(224.dp)
+            .graphicsLayer {
+                rotationY = rotation
+                cameraDistance = 12f * density
+            },
+    ) {
+        if (!showBack) {
+            // Polaroid Front Face
+            Surface(
+                onClick = { flipped = true },
+                shape = MaterialTheme.shapes.medium,
+                color = colors.frostedCardStrong,
+                border = BorderStroke(1.dp, colors.hairlineRim),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                    if (card.imageUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(card.imageUrl)
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = card.title.ifBlank { "时光明信片" },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(98.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .background(colors.surfaceElevated),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(64.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .background(colors.warmLampSoft)
+                                .border(0.75.dp, colors.warmLampBorder, MaterialTheme.shapes.small)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
                                     imageVector = kindIcon,
                                     contentDescription = null,
+                                    tint = colors.warmLamp,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = card.title.ifBlank { "时光明信片" },
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = stampLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.warmLamp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = listOf(stampLabel, card.weatherLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accentPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.FlipCameraAndroid,
+                            contentDescription = "翻看明信片背面",
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = card.caption.ifBlank { "分享给${roleName}的一段温柔瞬间" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "$formattedDate · 轻点翻面",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textTertiary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        } else {
+            // Polaroid Back Face (Handwritten note + cached audio voice playback)
+            Surface(
+                onClick = { flipped = false },
+                shape = MaterialTheme.shapes.medium,
+                color = colors.surfaceElevated,
+                border = BorderStroke(1.dp, colors.accentBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { rotationY = 180f },
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "📮 邮戳 · $stampLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accentPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = formattedDate,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textTertiary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Text(
+                        text = card.caption.ifBlank { "那一刻的光线与微风，都被悄悄夹进了这页暖纸明信片里。" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textPrimary,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (card.audioUrl.isNotBlank()) {
+                        Surface(
+                            onClick = onToggleAudio,
+                            shape = CircleShape,
+                            color = colors.accentSoft,
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlayingAudio) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlayingAudio) "暂停语音便签" else "播放语音便签",
                                     tint = colors.accentPrimary,
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(15.dp),
                                 )
                                 Text(
-                                    text = kindLabel,
+                                    text = if (isPlayingAudio) "正在轻声播放…" else "听听她的语音便签",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.accentPrimary,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
                             }
-                            Text(
-                                text = formatter.format(Date(rec.createdAtMs)),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textTertiary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
                         }
+                    }
+                    if (card.pinnedToMap) {
                         Text(
-                            text = rec.caption.ifBlank { "分享给${roleName}的一段${kindLabel}" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary,
-                            maxLines = 2,
+                            text = "已归档至陪伴地图足迹 · 轻点翻回正面",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textTertiary,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (rec.locationLabel.isNotBlank()) {
-                            Text(
-                                text = rec.locationLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textTertiary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                     }
                 }
             }

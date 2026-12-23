@@ -124,9 +124,11 @@ class CompanionDualCityWidget : GlanceAppWidget() {
                 Spacer(modifier = GlanceModifier.width(8.dp))
 
                 Column(modifier = GlanceModifier.defaultWeight()) {
+                    val resonance = snapshot.formattedWeatherResonanceBadge()
                     val badgeSummary = listOfNotNull(
+                        resonance,
                         if (snapshot.mapEnabled) snapshot.formattedDistanceBadge() else snapshot.formattedAnniversaryBadge(),
-                        snapshot.formattedTempDeltaBadge(),
+                        if (resonance == null) snapshot.formattedTempDeltaBadge() else null,
                     ).joinToString(" · ").ifBlank { snapshot.moodLabel }
                     Text(
                         text = "${snapshot.moodEmoji} ${snapshot.roleName}",

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -178,7 +179,7 @@ internal fun UnifiedLocationHeaderBar(
                     .wrapContentSize(),
             )
 
-            // Trailing compact Earth/Card toggle icon (tap toggles, long-press opens Refresh menu)
+            // Decision 4 #6: Sleek `···` drawer button tucking GIS/Earth/Travel/Places controls neatly away
             Box {
                 val toggleBg = if (isLiveEarthActive) colors.accentSoft else colors.surfaceElevated
                 val toggleBorder = if (isLiveEarthActive) colors.accentBorder else colors.hairlineRim
@@ -188,9 +189,9 @@ internal fun UnifiedLocationHeaderBar(
                         .size(48.dp)
                         .combinedClickable(
                             role = Role.Button,
-                            onClick = if (canUseLiveEarth) onToggleEarthCard else onOpenEarthMenu,
-                            onLongClickLabel = "打开地图菜单",
-                            onLongClick = onOpenEarthMenu,
+                            onClick = onOpenEarthMenu,
+                            onLongClickLabel = "切换实景地球与轻简视图",
+                            onLongClick = if (canUseLiveEarth) onToggleEarthCard else onOpenEarthMenu,
                         )
                         .padding(7.dp)
                         .clip(MaterialTheme.shapes.extraSmall)
@@ -199,58 +200,10 @@ internal fun UnifiedLocationHeaderBar(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = if (isLiveEarthActive) Icons.Rounded.Map else Icons.Rounded.Public,
-                        contentDescription = when {
-                            !canUseLiveEarth -> "打开地图菜单"
-                            isLiveEarthActive -> "切换为轻简卡片"
-                            else -> "切换为实景地球"
-                        },
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "打开地图工具抽屉",
                         tint = toggleTint,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = showEarthMenu,
-                    onDismissRequest = onDismissEarthMenu,
-                ) {
-                    if (canUseLiveEarth) {
-                        DropdownMenuItem(
-                            text = { Text(if (isLiveEarthActive) "切到轻简卡片" else "切到实景地球") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (isLiveEarthActive) Icons.Rounded.Map else Icons.Rounded.Public,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = {
-                                onDismissEarthMenu()
-                                onToggleEarthCard()
-                            },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("出行与旅途陪伴") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.FlightTakeoff,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        onClick = onOpenTravelPlanSheet,
-                    )
-                    DropdownMenuItem(
-                        text = { Text("刷新实景地球") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        onClick = onForceRefreshEarth,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }

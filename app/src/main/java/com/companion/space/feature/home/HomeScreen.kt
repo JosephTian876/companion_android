@@ -44,9 +44,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LinkOff
@@ -98,12 +100,14 @@ import com.companion.space.core.model.AccentPalettePreset
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.ConnectionState
 import com.companion.space.core.model.DiaryEntry
+import com.companion.space.core.model.DualCityResonanceResolver
 import com.companion.space.core.model.HandoffOffer
 import com.companion.space.core.model.HealthSummarySnapshot
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.NoteSyncStatus
 import com.companion.space.core.model.NowPlayingInfo
 import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.TourFogProgressCalculator
 import com.companion.space.core.model.TravelLiveSnapshot
 import com.companion.space.core.search.HomeQuickSignal
 import com.companion.space.feature.map.PlacesSheet
@@ -148,6 +152,7 @@ fun HomeScreen(
     onOpenNotebook: () -> Unit = {},
     onOpenNoteEditor: (Long) -> Unit = {},
     onOpenGlobalSearch: () -> Unit = {},
+    onOpenMapScene: () -> Unit = onOpenMapTab,
     effectiveMapEnabledOverride: Boolean? = null,
     openPrivacySheetSignal: Int = 0,
     onConsumeOpenPrivacySheet: () -> Unit = {},
@@ -237,6 +242,39 @@ fun HomeScreen(
     }
 
     val primaryRhythmHighlight = state.todayRhythmItems.firstOrNull()?.let { "${it.emoji} ${it.title}" }
+    val tourFogProgress = remember(effectiveMapEnabled, state.settings.healthConnectEnabled, state.healthSummary.todaySteps) {
+        if (effectiveMapEnabled && state.settings.healthConnectEnabled) {
+            TourFogProgressCalculator.compute(state.healthSummary.todaySteps)
+        } else {
+            null
+        }
+    }
+    val homecomingBadge = remember(state.travelState.phase, state.travelState.isActivelyTraveling, state.systemContext.wifi.matchedAnchor) {
+        DualCityResonanceResolver.resolveHomecomingLight(
+            travelPhase = state.travelState.phase,
+            isActivelyTraveling = state.travelState.isActivelyTraveling,
+            wifiAnchor = state.systemContext.wifi.matchedAnchor,
+        )
+    }
+    val weatherResonanceBadge = remember(state.presence.weather, state.activeLifeCards, state.todayRhythmItems) {
+        val userWeatherCondition = state.activeLifeCards
+            .firstOrNull { card ->
+                val text = "${card.category} ${card.kind} ${card.summary.orEmpty()}"
+                card.category.contains("weather", ignoreCase = true) ||
+                    text.contains("雨") || text.contains("雪")
+            }
+            ?.let { it.summary.orEmpty().ifBlank { "${it.category} ${it.stage}" }.trim() }
+            ?: state.todayRhythmItems
+                .firstOrNull { it.kind == RhythmItemKind.LIFE_CARD && (it.title.contains("雨") || it.title.contains("雪") || it.subtitle.contains("雨") || it.subtitle.contains("雪")) }
+                ?.let { "${it.title} ${it.subtitle}".trim() }
+                .orEmpty()
+        DualCityResonanceResolver.resolveWeatherResonance(
+            userWeatherCode = null,
+            userWeatherCondition = userWeatherCondition,
+            userTempC = null,
+            companionWeather = state.presence.weather,
+        )
+    }
 
     HomeBackdrop(wallpaperFile?.takeIf { it.path == wallpaperPath }) {
 
@@ -311,6 +349,8 @@ fun HomeScreen(
                         nearestAnniversary = state.nearestAnniversary,
                         nowPlaying = state.nowPlaying,
                         rhythmHighlight = primaryRhythmHighlight,
+                        distanceResonanceBadge = weatherResonanceBadge?.compactText,
+                        homecomingHint = homecomingBadge?.compactText,
                         showAvatarInHero = !avatarZoomActive,
                         sharedTransitionScope = sharedTransitionScope,
                         onAvatarClick = {
@@ -384,8 +424,10 @@ fun HomeScreen(
                             isUploadingLocation = state.isUploadingLocation,
                             hasLocationPermission = state.permissions.hasLocationPermission,
                             travelState = state.travelState,
+                            homecomingHint = homecomingBadge?.compactText,
                             onUploadLocationNow = { requestLocation(LocationAction.UploadOnce) },
                             onOpenTravelSheet = { showTravelPlanSheet = true },
+                            onOpenMapScene = onOpenMapScene,
                             onClick = onOpenMapTab,
                         )
                     }
@@ -411,6 +453,7 @@ fun HomeScreen(
                             HealthSummaryStatusCard(
                                 enabled = state.settings.healthConnectEnabled,
                                 summary = state.healthSummary,
+                                tourFogProgress = tourFogProgress,
                                 onClick = { showHealthQuickSheet = true },
                                 modifier = cell,
                             )
@@ -419,10 +462,16 @@ fun HomeScreen(
                 }
 
                 item(key = "offline_journal") {
+                    val pendingSyncCount = remember(state.diaryEntries, state.authState.pairingId) {
+                        state.diaryEntries.count { it.pendingFor(state.authState.pairingId) }
+                    }
                     OfflineJournalCard(
                         roleName = if (isPaired) state.displayRoleName else "伙伴",
                         entries = state.diaryEntries,
-                        compactForMomentsTab = true,
+                        compactForMomentsTab = effectiveMapEnabled,
+                        nearestAnniversary = state.nearestAnniversary,
+                        pendingSyncCount = pendingSyncCount,
+                        onOpenAnniversaries = { viewModel.anniversaryEditor.open() },
                         onOpenNotebook = onOpenNotebook,
                         onAddEntryClick = { onOpenNoteEditor(-1L) },
                         onOpenEntry = { entry -> onOpenNoteEditor(entry.id) },
@@ -544,6 +593,9 @@ fun HomeScreen(
             onPermissionHint = viewModel::showFeedbackMessage,
             onOpenFullSettings = onOpenSettingsTab,
             onDismiss = { showHealthQuickSheet = false },
+            effectiveMapEnabled = effectiveMapEnabled,
+            tourFogProgress = tourFogProgress,
+            onOpenMapTab = onOpenMapTab,
         )
     }
 
@@ -625,6 +677,8 @@ private fun LivingCharacterHeroCard(
     nearestAnniversary: AnniversaryCountdown?,
     nowPlaying: NowPlayingInfo?,
     rhythmHighlight: String?,
+    distanceResonanceBadge: String? = null,
+    homecomingHint: String? = null,
     showAvatarInHero: Boolean,
     sharedTransitionScope: SharedTransitionScope?,
     onAvatarClick: () -> Unit,
@@ -855,6 +909,7 @@ private fun LivingCharacterHeroCard(
                             capsule = scheduleCapsule,
                             preferDark = colors.isDark,
                             isOnline = isOnline,
+                            homecomingHint = homecomingHint,
                         )
                     } else {
                         val roomAndActivity = listOf(presence.room, presence.activity)
@@ -924,6 +979,7 @@ private fun LivingCharacterHeroCard(
                         distanceKm = presence.distanceKm,
                         isPaired = isPaired,
                         isOnline = isOnline,
+                        resonanceBadge = distanceResonanceBadge,
                         onClick = onDistanceClick,
                     )
                 }
@@ -937,6 +993,7 @@ private fun CottageScheduleCapsuleBar(
     capsule: CottageScheduleCapsuleState,
     preferDark: Boolean,
     isOnline: Boolean,
+    homecomingHint: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = remember(capsule.canonicalThemeId, preferDark) {
@@ -945,7 +1002,11 @@ private fun CottageScheduleCapsuleBar(
             preferDark = preferDark,
         )
     }
-    val metaLine = remember(capsule) { capsule.formattedMetadataLine() }
+    val metaLine = remember(capsule, homecomingHint) {
+        listOf(capsule.formattedMetadataLine(), homecomingHint.orEmpty())
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
+    }
     val shape = MaterialTheme.shapes.medium
 
     Surface(
@@ -1112,18 +1173,22 @@ private fun NowPlayingStatusCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OfflineJournalCard(
     roleName: String,
     entries: List<DiaryEntry>,
     compactForMomentsTab: Boolean,
+    nearestAnniversary: AnniversaryCountdown? = null,
+    pendingSyncCount: Int = 0,
+    onOpenAnniversaries: () -> Unit = {},
     onOpenNotebook: () -> Unit,
     onAddEntryClick: () -> Unit,
     onOpenEntry: (DiaryEntry) -> Unit,
 ) {
     val colors = BotanicalTheme.colors
     val formatter = remember { SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()) }
-    val previewLimit = if (compactForMomentsTab) 1 else 3
+    val previewLimit = if (compactForMomentsTab) 1 else 2
 
     GlassCard {
         Row(
@@ -1146,7 +1211,7 @@ private fun OfflineJournalCard(
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = if (compactForMomentsTab) "最近手记" else "陪伴手记",
+                    text = "时光手记",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.textPrimary,
                 )
@@ -1164,6 +1229,76 @@ private fun OfflineJournalCard(
                 onClick = onAddEntryClick,
             )
         }
+        if (nearestAnniversary != null || pendingSyncCount > 0) {
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                nearestAnniversary?.let { ann ->
+                    val label = if (ann.isToday) {
+                        "${ann.item.title} · 就在今天"
+                    } else {
+                        "${ann.item.title} · 还有 ${ann.daysUntil} 天"
+                    }
+                    Surface(
+                        onClick = onOpenAnniversaries,
+                        shape = CircleShape,
+                        color = colors.accentSoft,
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cake,
+                                contentDescription = null,
+                                tint = colors.accentPrimary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.accentPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (pendingSyncCount > 0) {
+                    Surface(
+                        onClick = onOpenNotebook,
+                        shape = CircleShape,
+                        color = colors.warmLampSoft,
+                        border = BorderStroke(1.dp, colors.warmLampBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudUpload,
+                                contentDescription = null,
+                                tint = colors.warmLamp,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "待同步 $pendingSyncCount",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.warmLamp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(CardHeaderRhythmSpec.HeaderToBodySpacing))
         if (entries.isEmpty()) {
             Column(
@@ -1174,7 +1309,7 @@ private fun OfflineJournalCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "哪怕在飞行模式下，也可以随时记下想和${roleName}分享的小事、照片或语音，保存在本机空间。",
+                    text = "记录日常心情、照片语音、重要纪念日与此刻留影，本机私密保存，随时分享给${roleName}。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -1183,7 +1318,7 @@ private fun OfflineJournalCard(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = if (compactForMomentsTab) "进入「时光」手记" else "打开陪伴手记本",
+                        text = "打开时光手记",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.accentPrimary,
                     )
@@ -1259,11 +1394,7 @@ private fun OfflineJournalCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (compactForMomentsTab) {
-                            "在「时光」查看全部 ${entries.size} 篇"
-                        } else {
-                            "查看全部 ${entries.size} 篇手记"
-                        },
+                        text = "打开时光手记",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.accentPrimary,
                     )

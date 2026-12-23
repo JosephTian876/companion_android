@@ -1415,7 +1415,7 @@ object SettingSearchRegistry {
             groupLabel = "陪伴功能",
             bucket = SearchResultBucket.FEATURES_AND_GAMES,
             synonyms = listOf("手记", "时光", "笔记本", "日记本", "回忆", "历史记录", "sj"),
-            destination = SearchDestination.AppRoute({ AppDestination.MOMENTS_TAB }),
+            destination = SearchDestination.AppRoute({ AppDestination.NOTEBOOK }),
             priorityBoost = 65,
         ),
         SearchCatalogEntry(
@@ -1490,13 +1490,13 @@ object SettingSearchRegistry {
         SearchCatalogEntry(
             id = "nav_games_hub",
             title = "双人互动小游戏大厅",
-            subtitle = "挑选棋类、策略、推理或派对小游戏，随时默契开局",
+            subtitle = "挑选棋类、策略、推理、街机或日常互动游戏，随时默契开局",
             groupLabel = "小游戏",
             bucket = SearchResultBucket.FEATURES_AND_GAMES,
             synonyms = listOf("游戏", "小游戏", "游戏大厅", "一起玩", "桌游", "下棋", "派对游戏"),
             destination = SearchDestination.AppRoute(
-                routeResolver = { MainTab.TOGETHER.route },
-                openTogetherGamesSegment = true,
+                routeResolver = { MainTab.GAMES.route },
+                openTogetherGamesSegment = false,
             ),
             priorityBoost = 70,
         ),

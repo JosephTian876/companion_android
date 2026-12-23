@@ -61,11 +61,13 @@ import com.companion.space.core.search.rememberSettingsFocusCoordinator
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.TogetherRepository
 import com.companion.space.feature.games.GameRoomScreen
+import com.companion.space.feature.games.GamesScreen
 import com.companion.space.feature.home.AvatarZoomOverlay
 import com.companion.space.feature.home.AvatarZoomPayload
 import com.companion.space.feature.home.HomeScreen
 import com.companion.space.feature.map.LocalRetainedMapWebViewHost
 import com.companion.space.feature.map.MapStageScreen
+import com.companion.space.feature.map.MapTopSegment
 import com.companion.space.feature.moment.MomentSnapSheet
 import com.companion.space.feature.notebook.NoteEditorScreen
 import com.companion.space.feature.notebook.NotebookScreen
@@ -129,6 +131,7 @@ fun CompanionNavHost(
     var homeQuickSignal by remember { mutableStateOf<Pair<Int, HomeQuickSignal>?>(null) }
     var togetherSegmentSignal by remember { mutableStateOf<Pair<Int, TogetherHubSegment>?>(null) }
     var focusGameIdSignal by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var mapSegmentSignal by remember { mutableStateOf<Pair<Int, MapTopSegment>?>(null) }
     var aboutFocusSignal by remember { mutableStateOf<Pair<Int, AboutFocusTarget>?>(null) }
     val settingsFocusCoordinator = rememberSettingsFocusCoordinator()
     val navScope = rememberCoroutineScope()
@@ -293,8 +296,36 @@ fun CompanionNavHost(
                 }
             }
 
+            is IncomingAppAction.OpenMapScene -> {
+                if (effectiveMapEnabled) {
+                    signalSeq++
+                    mapSegmentSignal = signalSeq to MapTopSegment.SCENE
+                    navigateToTab(MainTab.MAP)
+                } else {
+                    navigateToTab(MainTab.HOME)
+                }
+            }
+
+            is IncomingAppAction.OpenPostcard -> {
+                if (effectiveMapEnabled && action.pinId.isNotBlank()) {
+                    navigateToTab(MainTab.MAP)
+                } else {
+                    navigateToTab(MainTab.HOME)
+                    navigateSingleTop(AppDestination.NOTEBOOK)
+                }
+            }
+
             is IncomingAppAction.OpenNotebook -> {
-                navigateToTabRoute(AppDestination.MOMENTS_TAB)
+                navigateToTab(MainTab.HOME)
+                navigateSingleTop(AppDestination.NOTEBOOK)
+            }
+
+            is IncomingAppAction.OpenGamesTab -> {
+                if (effectiveGamesEnabled) {
+                    navigateToTab(MainTab.GAMES)
+                } else {
+                    navigateToTab(MainTab.TOGETHER)
+                }
             }
 
             is IncomingAppAction.OpenCall -> {
@@ -346,9 +377,10 @@ fun CompanionNavHost(
                     settingsFocusCoordinator.requestFocus(SettingAnchorKey.CONN_MAP_FEATURE_MODE)
                     return
                 }
-                if (destination.openTogetherGamesSegment && effectiveGamesEnabled) {
-                    signalSeq++
-                    togetherSegmentSignal = signalSeq to TogetherHubSegment.PLAY_GAMES
+                if (!effectiveGamesEnabled && resolvedRoute == MainTab.GAMES.route) {
+                    navigateToTab(MainTab.SETTINGS)
+                    settingsFocusCoordinator.requestFocus(SettingAnchorKey.CONN_GAME_FEATURE_MODE)
+                    return
                 }
                 destination.aboutTarget?.let { target ->
                     signalSeq++
@@ -379,9 +411,7 @@ fun CompanionNavHost(
                 }
                 signalSeq++
                 focusGameIdSignal = signalSeq to destination.gameId
-                signalSeq++
-                togetherSegmentSignal = signalSeq to TogetherHubSegment.PLAY_GAMES
-                navigateToTab(MainTab.TOGETHER)
+                navigateToTab(MainTab.GAMES)
             }
 
             is SearchDestination.OfflineMoment -> historyItem = destination.record
@@ -480,12 +510,21 @@ fun CompanionNavHost(
                                 openHomePrivacySheetSignal++
                             }
                         },
+                        onOpenMapScene = {
+                            if (effectiveMapEnabled) {
+                                signalSeq++
+                                mapSegmentSignal = signalSeq to MapTopSegment.SCENE
+                                navigateToTab(MainTab.MAP)
+                            } else {
+                                openHomePrivacySheetSignal++
+                            }
+                        },
                         onOpenSettingsTab = { navigateToTab(MainTab.SETTINGS) },
                         onOpenPairing = { navController.navigate(AppDestination.pairing()) },
                         onAcceptHandoff = ::handleHandoff,
                         showGameHandoffs = effectiveGamesEnabled,
                         onOpenNotebook = {
-                            navigateToTabRoute(AppDestination.MOMENTS_TAB)
+                            navigateSingleTop(AppDestination.NOTEBOOK)
                         },
                         onOpenNoteEditor = { noteId -> navigateSingleTop(AppDestination.noteEditor(noteId)) },
                         onOpenGlobalSearch = ::openGlobalSearch,
@@ -515,7 +554,7 @@ fun CompanionNavHost(
                             val id = roomStore.hold(RoomLaunch(pairingId, url))
                             navigateSingleTop(AppDestination.workRoom(id))
                         },
-                        showMergedGamesSegment = effectiveGamesEnabled,
+                        showMergedGamesSegment = false,
                         onOpenGameRoom = { type, title, url ->
                             launchGame(type, title, url)
                         },
@@ -526,26 +565,30 @@ fun CompanionNavHost(
                     )
                 }
 
-                // Golden 4-Tab first-class「时光」Tab (Notebook + Anniversaries + Moments Wall)
+                // Hot-upgrade compatibility route for v1.0.0 users previously parked on `tab_moments`:
+                // smoothly redirects to HOME -> pushed full-screen「时光手记」(`NOTEBOOK`).
                 composable(AppDestination.MOMENTS_TAB) {
-                    NotebookScreen(
-                        onNavigateBack = { navigateToTab(MainTab.HOME) },
-                        onOpenNoteEditor = { noteId -> navigateSingleTop(AppDestination.noteEditor(noteId)) },
-                        isPrimaryTab = true,
-                        onOpenMomentSnap = { showMomentSnapSheet = true },
-                        sharedTransitionScope = sharedScope,
-                        animatedVisibilityScope = this,
-                    )
+                    LaunchedEffect(Unit) {
+                        navigateToTab(MainTab.HOME)
+                        navigateSingleTop(AppDestination.NOTEBOOK)
+                    }
                 }
 
-                // Preserved route alias for legacy shortcuts: redirect cleanly into「一起 → 一起玩」
+                // Independent first-class「游戏」Bottom-Nav Tab (107-game Botanical Hub)
                 composable(MainTab.GAMES.route) {
-                    LaunchedEffect(effectiveGamesEnabled) {
-                        if (effectiveGamesEnabled) {
-                            signalSeq++
-                            togetherSegmentSignal = signalSeq to TogetherHubSegment.PLAY_GAMES
+                    if (effectiveGamesEnabled) {
+                        GamesScreen(
+                            onOpenGameRoom = { type, title, url ->
+                                launchGame(type, title, url)
+                            },
+                            embeddedInTogether = false,
+                            focusGameIdSignal = focusGameIdSignal,
+                            onConsumeFocusGameId = { focusGameIdSignal = null },
+                        )
+                    } else {
+                        LaunchedEffect(Unit) {
+                            navigateToTab(MainTab.TOGETHER)
                         }
-                        navigateToTab(MainTab.TOGETHER)
                     }
                 }
 
@@ -553,6 +596,8 @@ fun CompanionNavHost(
                     if (effectiveMapEnabled) {
                         MapStageScreen(
                             useNavigationRail = useMapRail,
+                            initialSegmentSignal = mapSegmentSignal,
+                            onConsumeInitialSegment = { mapSegmentSignal = null },
                             onNavigateToCottage = { navigateToTab(MainTab.HOME) },
                             onCloseMapView = { navigateToTab(MainTab.HOME) },
                         )
@@ -688,7 +733,7 @@ fun CompanionNavHost(
                     val type = target.gameType
                     val title = target.title
                     val url = target.roomUrl.orEmpty()
-                    val gameFallbackRoute = MainTab.TOGETHER.route
+                    val gameFallbackRoute = if (effectiveGamesEnabled) MainTab.GAMES.route else MainTab.TOGETHER.route
                     GameRoomScreen(
                         gameType = type,
                         gameTitle = title,

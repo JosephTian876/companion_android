@@ -158,6 +158,8 @@ import androidx.compose.foundation.shape.CircleShape
 fun MapStageScreen(
     onNavigateToCottage: () -> Unit = {},
     onCloseMapView: () -> Unit = {},
+    initialSegmentSignal: Pair<Int, MapTopSegment>? = null,
+    onConsumeInitialSegment: () -> Unit = {},
     viewModel: MapStageViewModel = hiltViewModel(),
     useNavigationRail: Boolean = false,
 ) {
@@ -332,6 +334,15 @@ fun MapStageScreen(
 
     LaunchedEffect(Unit) {
         viewModel.onMapScreenVisible()
+    }
+
+    LaunchedEffect(initialSegmentSignal) {
+        val target = initialSegmentSignal?.second ?: return@LaunchedEffect
+        if (target == MapTopSegment.SCENE) {
+            viewModel.switchToNativeDualCityCard()
+        }
+        viewModel.selectTopSegment(target, isLiveWebViewActive = false)
+        onConsumeInitialSegment()
     }
 
     LaunchedEffect(viewModel) {
@@ -937,6 +948,13 @@ fun MapStageScreen(
                                 }
                             }
 
+                            item(key = "story_arc_strip_map") {
+                                MapStoryArcStrip(
+                                    scene = state.sceneState,
+                                    presence = state.presence,
+                                )
+                            }
+
                             item(key = "dual_city_fallback") {
                                 DualCityFallbackCanvas(
                                     roleName = state.roleName,
@@ -980,6 +998,7 @@ fun MapStageScreen(
                             onOpenIndoor = {
                                 viewModel.selectTopSegment(MapTopSegment.INDOOR, isLiveWebViewActive = false)
                             },
+                            onSendMicroInteraction = viewModel::sendWindowMicroInteraction,
                             onTriggerAction = viewModel::triggerSceneAction,
                             onSendChat = viewModel::sendSceneChat,
                         )
@@ -1136,6 +1155,31 @@ fun MapStageScreen(
         }
     }
 
+    if (showEarthMenu) {
+        MapToolsDrawerSheet(
+            isLiveEarthActive = showLiveGlobeLayer,
+            canUseLiveEarth = retainedWebHost != null && state.isMapWebAvailable && !retainedWebState.isWebGlUnsupported,
+            unclaimedFootprintCount = state.sceneState?.unclaimedFootprintCount ?: 0,
+            onToggleEarthCard = {
+                collapseGpsOverlay(GpsOverlayCollapseTrigger.EXIT_LIVE_GLOBE)
+                if (showLiveGlobeLayer) {
+                    viewModel.switchToNativeDualCityCard()
+                } else {
+                    openEarth()
+                }
+            },
+            onOpenPrivacySheet = {
+                collapseGpsOverlay(GpsOverlayCollapseTrigger.OPEN_PRIVACY_SHEET)
+                viewModel.openPrivacySheet()
+            },
+            onOpenPlacesSheet = { showPlacesSheet = true },
+            onOpenTravelPlanSheet = { showTravelPlanSheet = true },
+            onClaimHistoricalFootprints = viewModel::claimHistoricalFootprints,
+            onForceRefreshEarth = ::forceRefreshLiveEarth,
+            onDismiss = { showEarthMenu = false },
+        )
+    }
+
     if (showPlacesSheet) {
         PlacesSheet(
             places = state.savedPlaces,
@@ -1170,6 +1214,7 @@ private fun NativeSceneStageContent(
     bottomClearance: androidx.compose.ui.unit.Dp,
     onRefreshScene: () -> Unit,
     onOpenIndoor: () -> Unit,
+    onSendMicroInteraction: (com.companion.space.core.model.WindowMicroInteraction) -> Unit,
     onTriggerAction: (com.companion.space.core.model.SceneAction) -> Unit,
     onSendChat: (String) -> Unit,
 ) {
@@ -1190,85 +1235,31 @@ private fun NativeSceneStageContent(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "native_scene_card") {
-                GlassCard(containerColor = colors.frostedCardStrong) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = colors.warmLamp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "${state.roleName}的此刻场景",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = colors.textPrimary,
-                            )
-                        }
-                        CompactCircleIconButton(onClick = onRefreshScene) {
-                            if (state.isSceneLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.accentPrimary,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "刷新场景",
-                                    tint = colors.accentPrimary,
-                                    modifier = Modifier.size(CardHeaderRhythmSpec.CircleIconGlyphSize),
-                                )
-                            }
-                        }
-                    }
+            item(key = "window_peer_card") {
+                WindowPeerAtmosphereCard(
+                    roleName = state.roleName,
+                    presence = state.presence,
+                    customAvatarPath = state.settings.customAvatarPath,
+                    scene = scene,
+                    isSceneLoading = state.isSceneLoading,
+                    isSendingMicroInteraction = state.isSendingMicroInteraction,
+                    lastMicroInteractionFeedback = state.lastMicroInteractionFeedback,
+                    onRefreshScene = onRefreshScene,
+                    onSendMicroInteraction = onSendMicroInteraction,
+                    onOpenIndoor = onOpenIndoor,
+                )
+            }
 
-                    Spacer(modifier = Modifier.height(CardHeaderRhythmSpec.HeaderToBodySpacing))
+            item(key = "scene_story_arc") {
+                MapStoryArcStrip(
+                    scene = scene,
+                    presence = state.presence,
+                )
+            }
 
-                    val locationPath = listOf(
-                        scene?.worldName.orEmpty(),
-                        scene?.placeName.orEmpty().ifBlank { state.presence.placeName },
-                        scene?.roomName.orEmpty().ifBlank { state.presence.room },
-                    ).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "陪伴空间" }
-
-                    Text(
-                        text = locationPath,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.accentPrimary,
-                    )
-
-                    val atmosphere = listOf(
-                        scene?.timeLabel.orEmpty().ifBlank { state.presence.localTimeDisplay },
-                        scene?.weatherLabel.orEmpty().ifBlank { state.presence.weather.label },
-                        scene?.characterMood.orEmpty().ifBlank { state.presence.moodLabel },
-                    ).filter { it.isNotBlank() }.joinToString(" · ")
-                    if (atmosphere.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = atmosphere,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = scene?.narrative?.ifBlank { null }
-                            ?: state.presence.shortQuote.ifBlank { "光线柔和地落在窗边，${state.roleName}正在安静地等你。" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    val actions = scene?.actions.orEmpty()
+            val actions = scene?.actions.orEmpty()
+            if (actions.isNotEmpty()) {
+                item(key = "scene_extra_actions") {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1281,17 +1272,6 @@ private fun NativeSceneStageContent(
                                 label = { Text(action.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                             )
                         }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedButton(
-                        onClick = onOpenIndoor,
-                        shape = MaterialTheme.shapes.small,
-                        border = BorderStroke(1.dp, colors.accentBorder),
-                    ) {
-                        Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("查看室内平面图", maxLines = 1, softWrap = false)
                     }
                 }
             }

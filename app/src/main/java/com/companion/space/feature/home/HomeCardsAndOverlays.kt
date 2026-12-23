@@ -52,6 +52,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -74,6 +75,7 @@ import com.companion.space.core.model.HandoffOffer
 import com.companion.space.core.model.HealthSummarySnapshot
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.model.TourFogProgressSummary
 import com.companion.space.core.model.TravelLiveSnapshot
 import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.CompanionAvatar
@@ -552,8 +554,10 @@ internal fun LocationStatusCard(
     isUploadingLocation: Boolean,
     hasLocationPermission: Boolean,
     travelState: TravelLiveSnapshot,
+    homecomingHint: String? = null,
     onUploadLocationNow: () -> Unit,
     onOpenTravelSheet: () -> Unit,
+    onOpenMapScene: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
@@ -613,6 +617,23 @@ internal fun LocationStatusCard(
             style = MaterialTheme.typography.bodyMedium,
             color = colors.textPrimary,
         )
+        if (!homecomingHint.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                shape = androidx.compose.foundation.shape.CircleShape,
+                color = colors.warmLampSoft,
+                border = BorderStroke(1.dp, colors.warmLampBorder),
+            ) {
+                Text(
+                    text = homecomingHint,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.warmLamp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(8.dp))
         LiveGpsStatusChip(
             telemetry = telemetry.copy(isUploading = telemetry.isUploading || isUploadingLocation),
@@ -624,15 +645,22 @@ internal fun LocationStatusCard(
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             QuickLocationUploadButton(
                 isUploading = isUploadingLocation || telemetry.isUploading,
                 enabled = !stealth,
                 onClick = onUploadLocationNow,
             )
+            CompactActionPill(
+                text = "推窗看她",
+                leadingIcon = Icons.Rounded.AutoAwesome,
+                onClick = onOpenMapScene,
+                containerColor = colors.warmLampSoft,
+                borderColor = colors.warmLampBorder,
+                contentColor = colors.warmLamp,
+            )
             if (travelState.isActivelyTraveling) {
-                Spacer(modifier = Modifier.width(8.dp))
                 CompactActionPill(
                     text = TravelCardCopy.formatCompactEntryPill(travelState),
                     leadingIcon = TravelCardCopy.iconForMode(
@@ -654,6 +682,7 @@ internal fun HealthSummaryStatusCard(
     summary: HealthSummarySnapshot,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tourFogProgress: TourFogProgressSummary? = null,
 ) {
     val colors = BotanicalTheme.colors
     GlassCard(
@@ -689,6 +718,29 @@ internal fun HealthSummaryStatusCard(
             style = MaterialTheme.typography.bodySmall,
             color = if (enabled) colors.textSecondary else colors.textTertiary,
         )
+        if (enabled && tourFogProgress != null && summary.todaySteps != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            val fogCaption = tourFogProgress.nextMilestone?.let { next ->
+                "同行 · ${next.name} ${tourFogProgress.percentToNext}%"
+            } ?: "同行巡演 · 已全部点亮"
+            Text(
+                text = fogCaption,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.accentPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { tourFogProgress.progressToNext.coerceIn(0.04f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape),
+                color = colors.accentPrimary,
+                trackColor = colors.accentSoft,
+            )
+        }
     }
 }
 
