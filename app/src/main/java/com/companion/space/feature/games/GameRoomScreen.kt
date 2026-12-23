@@ -53,8 +53,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -152,6 +154,9 @@ fun GameRoomScreen(
     val jsBridge = remember(activeDocument) {
         object {
             @JavascriptInterface
+            fun onGameFinished(winner: String): Boolean = onGameFinished(winner, "")
+
+            @JavascriptInterface
             fun onGameFinished(winner: String, summary: String): Boolean {
                 if (!activeDocument.get() || GameRoomBridge.normalizeOutcome(winner) == null) return false
                 return mainHandler.post {
@@ -162,6 +167,8 @@ fun GameRoomScreen(
             }
         }
     }
+
+    val isCanvasDragGame = remember(gameType) { GameRoomBridge.isCanvasDragGame(gameType) }
 
     fun performUnconditionalExit() {
         if (hasExited) return
@@ -366,7 +373,25 @@ fun GameRoomScreen(
             }
         }
 
-        // Seamless Botanical-themed Game Room WebView with automatic match-result bridge
+        // Seamless Botanical-themed Game Room WebView with automatic match-result bridge.
+        // On canvas/drag/arcade games (draw_guess, air_hockey, neon_snake, etc.), exclude the central
+        // vertical gameplay band from edge Predictive Back gestures so strokes never trigger exit!
+        val webViewModifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .then(
+                if (isCanvasDragGame) {
+                    Modifier.systemGestureExclusion { coords ->
+                        val w = coords.size.width.toFloat()
+                        val h = coords.size.height.toFloat()
+                        val top = h * 0.22f
+                        val bottom = h * 0.82f
+                        Rect(left = 0f, top = top, right = w, bottom = bottom)
+                    }
+                } else {
+                    Modifier
+                },
+            )
         androidx.compose.runtime.key(activeDocument) {
             SafeWebView(
                 url = themedUrl,
@@ -374,9 +399,7 @@ fun GameRoomScreen(
                 refreshKey = webRefreshKey,
                 jsBridge = GameRoomBridge.JS_BRIDGE_NAME to jsBridge,
                 onPageFinishedScript = polishScript,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                modifier = webViewModifier,
             )
         }
 

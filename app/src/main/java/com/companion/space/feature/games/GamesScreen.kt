@@ -27,11 +27,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.space.core.search.botanicalPulseHighlight
+import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.CompanionAvatar
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.theme.BotanicalRadius
@@ -80,6 +83,8 @@ fun GamesScreen(
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val listState = rememberLazyListState()
     var highlightedGameId by remember { mutableStateOf<String?>(null) }
+    var showSlotRollerSheet by remember { mutableStateOf(false) }
+    var optionsSheetGame by remember { mutableStateOf<GameCatalogItem?>(null) }
 
     // Strictly at-most-once Channel delivery so popping back from GameRoomScreen can NEVER bounce back!
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -166,9 +171,9 @@ fun GamesScreen(
                         text = if (!state.isOnline) {
                             "当前离线，正在显示上次同步的目录"
                         } else if (state.isGamesServiceReady) {
-                            "选一款喜欢的小游戏，随时默契开局"
+                            "已同步 ${state.games.size} 款房间游戏 + ${state.dailyChatGames.size} 款日常互动，随时开局"
                         } else {
-                            "连接陪伴小屋后，随时开启实时默契对局"
+                            "连接陪伴小屋后，随时开启百款实时默契对局"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
@@ -204,11 +209,13 @@ fun GamesScreen(
                 draws = state.totalDraws,
                 companionWins = state.totalCompanionWins,
                 totalMatches = state.totalMatches,
+                canRollRandom = state.games.isNotEmpty(),
+                onOpenSlotRoller = { showSlotRollerSheet = true },
             )
         }
 
-        // 2b. Compact Pinyin Instant Search Capsule (auto-appears for 13+ game catalogs like 62+ game plugins!)
-        if (state.games.size > 12 || state.searchQuery.isNotBlank()) {
+        // 2b. Compact Pinyin Instant Search Capsule (covers all 107 games: 94 WebUI + 13 Daily Chat)
+        if (state.totalCatalogCount > 12 || state.searchQuery.isNotBlank()) {
             item(key = "games_search_pill") {
                 Surface(
                     shape = CircleShape,
@@ -232,7 +239,7 @@ fun GamesScreen(
                         Box(modifier = Modifier.weight(1f)) {
                             if (state.searchQuery.isBlank()) {
                                 Text(
-                                    text = "搜 ${state.games.size} 款游戏（支持拼音首字母如 lrs / wzq）",
+                                    text = "搜 ${state.totalCatalogCount} 款游戏（拼音首字母如 lrs / wzq / klmg）",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textTertiary,
                                     maxLines = 1,
@@ -290,7 +297,7 @@ fun GamesScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text(text = recent.emoji, fontSize = 15.sp)
+                                    Text(text = recent.safeDisplayEmoji, fontSize = 15.sp)
                                     Text(
                                         text = recent.title,
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
@@ -306,10 +313,12 @@ fun GamesScreen(
             }
         }
 
-        // 3. Clean Pill Category Filter Row (全部 · 棋类 · 策略 · 推理 · 派对)
+        // 3. Silky Scrollable 7-Category Botanical Pills (全部 · 棋类 · 策略桌游 · 扑克派对 · 街机竞技 · 推理合作 · 日常互动)
         item(key = "games_category_filters") {
             GameCategoryFilterRow(
                 selected = state.selectedCategory,
+                games = state.games,
+                dailyChatCount = state.dailyChatGames.size,
                 onSelect = viewModel::selectCategory,
             )
         }
@@ -471,8 +480,9 @@ fun GamesScreen(
             }
         }
 
-        // 6. Refined Game Cards with Bespoke Emblem Badges + Category Tags + Never-Truncated Scores
-        if (state.filteredGames.isEmpty()) {
+        // 6. Refined Game Cards with Bespoke + Procedural Botanical Badges + 13 Native Daily Chat Flip-Cards
+        val hasAnyFilteredResult = state.filteredGames.isNotEmpty() || state.filteredDailyChatGames.isNotEmpty()
+        if (!hasAnyFilteredResult) {
             item(key = "games_empty_state") {
                 GlassCard(
                     containerColor = colors.frostedCard,
@@ -499,13 +509,37 @@ fun GamesScreen(
                             text = if (state.searchQuery.isNotBlank()) {
                                 "试试换个关键词或拼音首字母，或点右侧清除搜索"
                             } else {
-                                "在电脑端开启内置互动游戏或安装游戏扩展后，这里会自动同步全部可玩游戏"
+                                "在电脑端安装并启用星光游戏伴侣后，这里会自动同步全部可玩游戏"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
                     }
                 }
+            }
+        }
+
+        if (state.selectedCategory == GameCategory.DAILY_CHAT && state.filteredDailyChatGames.isNotEmpty()) {
+            item(key = "daily_chat_section_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "日常轻互动翻牌（${state.filteredDailyChatGames.size} 款 · 零加载原生）",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.accentPrimary,
+                    )
+                }
+            }
+            items(state.filteredDailyChatGames, key = { "daily_${it.spec.id}" }) { cardState ->
+                DailyChatFlipCard(
+                    cardState = cardState,
+                    roleName = state.roleName,
+                    onTriggerPlay = { input -> viewModel.triggerDailyChatGame(cardState.spec, userInput = input) },
+                    onHaptic = viewModel::performHaptic,
+                )
             }
         }
 
@@ -531,9 +565,54 @@ fun GamesScreen(
                     draws = draws,
                     isLaunching = isLaunching,
                     onClick = { viewModel.launchGame(game) },
+                    onOpenOptions = if (game.supportsSideChoice) {
+                        { optionsSheetGame = game }
+                    } else {
+                        null
+                    },
                 )
             }
         }
+
+        if (state.selectedCategory == GameCategory.ALL && state.filteredDailyChatGames.isNotEmpty()) {
+            item(key = "daily_chat_all_header") {
+                Text(
+                    text = "日常轻互动（${state.filteredDailyChatGames.size} 款 · 原生暖纸翻牌）",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.warmLamp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            items(state.filteredDailyChatGames, key = { "daily_all_${it.spec.id}" }) { cardState ->
+                DailyChatFlipCard(
+                    cardState = cardState,
+                    roleName = state.roleName,
+                    onTriggerPlay = { input -> viewModel.triggerDailyChatGame(cardState.spec, userInput = input) },
+                    onHaptic = viewModel::performHaptic,
+                )
+            }
+        }
+    }
+
+    if (showSlotRollerSheet) {
+        StarlightSlotRollerSheet(
+            games = state.games,
+            roleName = state.roleName,
+            onHaptic = viewModel::performHaptic,
+            onLaunchGame = { picked -> viewModel.launchGame(picked) },
+            onDismiss = { showSlotRollerSheet = false },
+        )
+    }
+
+    optionsSheetGame?.let { target ->
+        GameLaunchOptionsSheet(
+            game = target,
+            roleName = state.roleName,
+            onConfirmLaunch = { side, difficulty ->
+                viewModel.launchGame(target, side = side, difficulty = difficulty)
+            },
+            onDismiss = { optionsSheetGame = null },
+        )
     }
 }
 
@@ -546,6 +625,8 @@ private fun TotalScoreboardCard(
     draws: Int,
     companionWins: Int,
     totalMatches: Int,
+    canRollRandom: Boolean = false,
+    onOpenSlotRoller: () -> Unit = {},
 ) {
     val colors = BotanicalTheme.colors
     GlassCard(
@@ -635,6 +716,39 @@ private fun TotalScoreboardCard(
                     modifier = Modifier.weight(1f),
                 )
             }
+
+            if (canRollRandom) {
+                Surface(
+                    onClick = onOpenSlotRoller,
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.warmLampSoft,
+                    border = BorderStroke(1.dp, colors.warmLampBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = colors.warmLamp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "✦ 星穹随机摇一局",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.warmLamp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -679,15 +793,23 @@ private fun ScoreboardStatCell(
 @Composable
 private fun GameCategoryFilterRow(
     selected: GameCategory,
+    games: List<GameCatalogItem>,
+    dailyChatCount: Int,
     onSelect: (GameCategory) -> Unit,
 ) {
     val colors = BotanicalTheme.colors
-    Row(
+    LazyRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        GameCategory.entries.forEach { cat ->
+        items(GameCategory.entries, key = { it.name }) { cat ->
             val isSelected = cat == selected
+            val count = when (cat) {
+                GameCategory.ALL -> games.size + dailyChatCount
+                GameCategory.DAILY_CHAT -> dailyChatCount
+                else -> games.count { it.category == cat }
+            }
+            val labelText = if (count > 0 && cat != GameCategory.ALL) "${cat.label} $count" else cat.label
             Surface(
                 onClick = { onSelect(cat) },
                 shape = CircleShape,
@@ -696,14 +818,13 @@ private fun GameCategoryFilterRow(
                     1.dp,
                     if (isSelected) colors.accentPrimary else colors.hairlineRim,
                 ),
-                modifier = Modifier.weight(1f),
             ) {
                 Box(
-                    modifier = Modifier.padding(vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = cat.label,
+                        text = labelText,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         ),
@@ -726,6 +847,7 @@ private fun GameCatalogCard(
     draws: Int,
     isLaunching: Boolean,
     onClick: () -> Unit,
+    onOpenOptions: (() -> Unit)? = null,
 ) {
     val colors = BotanicalTheme.colors
     GlassCard(
@@ -737,7 +859,11 @@ private fun GameCatalogCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(13.dp),
         ) {
-            GameEmblemBadge(gameKind = game.canonicalKind)
+            GameEmblemBadge(
+                gameKind = game.canonicalKind,
+                category = game.category,
+                emoji = game.safeDisplayEmoji,
+            )
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -783,13 +909,53 @@ private fun GameCatalogCard(
 
                 Spacer(modifier = Modifier.height(1.dp))
 
-                // Never-truncated compact score pill: digits ALWAYS 100% visible!
-                NeverTruncatedScorePill(
-                    userWins = userWins,
-                    partnerName = roleName,
-                    companionWins = companionWins,
-                    draws = draws,
-                )
+                // Never-truncated compact score pill + optional multiplayer/AI-fill micro badge
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NeverTruncatedScorePill(
+                        userWins = userWins,
+                        partnerName = roleName,
+                        companionWins = companionWins,
+                        draws = draws,
+                    )
+                    val modeBadge = when {
+                        game.aiFill && game.maxPlayers > 2 -> "${game.minPlayers}-${game.maxPlayers}人·AI补位"
+                        game.supportsCoop -> "协作"
+                        else -> ""
+                    }
+                    if (modeBadge.isNotBlank()) {
+                        Text(
+                            text = modeBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textTertiary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+
+            if (onOpenOptions != null && !isLaunching) {
+                Surface(
+                    onClick = onOpenOptions,
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.hairlineRim),
+                ) {
+                    Box(
+                        modifier = Modifier.padding(8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "执子与难度选项",
+                            tint = colors.accentPrimary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
             }
 
             // Tactile Emerald Start CTA Pill

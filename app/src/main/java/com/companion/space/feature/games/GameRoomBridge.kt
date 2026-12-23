@@ -140,9 +140,41 @@ object GameRoomBridge {
     }
 
     /**
+     * Returns true for canvas/drag/arcade games where full-edge Predictive Back gestures could
+     * collide with drawing or sliding gameplay, signaling [GameRoomScreen] to narrow the edge zone.
+     */
+    fun isCanvasDragGame(gameType: String): Boolean {
+        val canonical = gameType.substringAfter(':').ifBlank { gameType }.trim().lowercase()
+        return canonical in StarlightGamesCatalog.CANVAS_DRAG_ARCADE_GAMES
+    }
+
+    /**
+     * Extracts `visitor_token` query parameter from a room URL if present (URL-decoded safely).
+     */
+    fun extractVisitorToken(rawUrl: String): String? {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+        val rawQuery = uri.rawQuery ?: return null
+        for (pair in rawQuery.split('&')) {
+            if (pair.isBlank()) continue
+            val idx = pair.indexOf('=')
+            val key = if (idx > 0) pair.substring(0, idx) else pair
+            if (key.equals("visitor_token", ignoreCase = true) && idx > 0) {
+                val rawVal = pair.substring(idx + 1).trim()
+                if (rawVal.isNotEmpty()) {
+                    return runCatching {
+                        java.net.URLDecoder.decode(rawVal, StandardCharsets.UTF_8.name())
+                    }.getOrDefault(rawVal).trim().takeIf { it.isNotEmpty() }
+                }
+            }
+        }
+        return null
+    }
+
+    /**
      * Resolves best-effort HTTP teardown endpoint(s) for an active game room URL on explicit exit
      * so `max_private_rooms: 1` frees immediately across both legacy `/native/<token>` and
-     * upstream v0.5.1 `/room/<token>` endpoints.
+     * upstream v0.5.1+ / v0.20.0 `/room/<token>` endpoints.
+     * Forwards `visitor_token` in JSON body (and query param) whenever present in [rawUrl]!
      */
     fun resolveRoomTeardownEndpoints(rawUrl: String): List<Pair<String, String>> {
         val trimmed = rawUrl.trim()
@@ -152,6 +184,20 @@ object GameRoomBridge {
         val authority = uri.rawAuthority?.takeIf { it.isNotBlank() } ?: return emptyList()
         val origin = "$scheme://$authority"
         val segments = uri.rawPath.orEmpty().split('/').filter { it.isNotBlank() }
+        val visitorToken = extractVisitorToken(trimmed)
+        val escapedVisitor = visitorToken
+            ?.replace("\\", "\\\\")
+            ?.replace("\"", "\\\"")
+        val leaveBody = if (!escapedVisitor.isNullOrBlank()) {
+            """{"visitor_token":"$escapedVisitor"}"""
+        } else {
+            """{}"""
+        }
+        val leaveQuerySuffix = if (!visitorToken.isNullOrBlank()) {
+            "?visitor_token=${URLEncoder.encode(visitorToken, StandardCharsets.UTF_8.name())}"
+        } else {
+            ""
+        }
 
         val nativeIdx = segments.indexOfFirst { it.equals("native", ignoreCase = true) }
         if (nativeIdx >= 0 && nativeIdx + 1 < segments.size) {
@@ -159,7 +205,7 @@ object GameRoomBridge {
             val prefix = if (nativeIdx > 0) "/" + segments.take(nativeIdx).joinToString("/") else ""
             return listOf(
                 "$origin$prefix/api/native/$token/action" to """{"action":"close"}""",
-                "$origin$prefix/api/room/$token/leave" to """{}""",
+                "$origin$prefix/api/room/$token/leave$leaveQuerySuffix" to leaveBody,
             )
         }
 
@@ -172,7 +218,7 @@ object GameRoomBridge {
             val token = segments[roomIdx + 1]
             val prefix = if (roomIdx > 0) "/" + segments.take(roomIdx).joinToString("/") else ""
             return listOf(
-                "$origin$prefix/api/room/$token/leave" to """{}""",
+                "$origin$prefix/api/room/$token/leave$leaveQuerySuffix" to leaveBody,
             )
         }
         return emptyList()
@@ -661,6 +707,7 @@ object GameRoomBridge {
             document.documentElement.setAttribute('data-embed', '1');
             document.documentElement.setAttribute('data-lite-ui', liteUi);
             try { window.localStorage.setItem('game-companion:lite-ui', liteUi); } catch (_) {}
+            try { window.dispatchEvent(new CustomEvent('gc:lite-ui', { detail: { lite: liteUi === '1' } })); } catch (_) {}
             var styleId = 'companion-native-game-theme';
             var v051TrimId = 'companion-v051-embed-trim';
             var hasGcBg = false;
@@ -751,7 +798,7 @@ object GameRoomBridge {
                 if (ev.source !== window || ev.origin !== location.origin) return;
                 var d = ev.data;
                 if (d && (d.type === 'companion_game_finished' || d.type === 'game_companion_finished' || d.type === 'gc:finished')) {
-                  notifyFinished(d.outcome || d.winner || '', d.summary || '');
+                  notifyFinished(d.outcome || d.winner || d.result || '', d.summary || '');
                 }
               });
 

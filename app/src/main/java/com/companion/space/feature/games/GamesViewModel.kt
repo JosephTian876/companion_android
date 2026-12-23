@@ -47,10 +47,23 @@ import javax.inject.Inject
 enum class GameCategory(val label: String) {
     ALL("全部"),
     BOARD("棋类"),
-    STRATEGY("策略"),
-    DEDUCTION("推理"),
-    PARTY("派对"),
+    STRATEGY("策略桌游"),
+    CARD_PARTY("扑克派对"),
+    ARCADE("街机竞技"),
+    DEDUCTION_COOP("推理合作"),
+    DAILY_CHAT("日常互动"),
 }
+
+data class DailyChatCardState(
+    val spec: DailyChatGameSpec,
+    val isLoading: Boolean = false,
+    val resultHeadline: String = "",
+    val resultBadge: String = "",
+    val resultBody: String = "",
+    val resultChips: List<String> = emptyList(),
+    val isLiveServerResult: Boolean = false,
+    val updatedAtMs: Long = 0L,
+)
 
 data class GameCatalogItem(
     val gameType: String,
@@ -61,15 +74,27 @@ data class GameCatalogItem(
     val isServerAvailable: Boolean,
     val category: GameCategory = GameCategory.BOARD,
     val categoryTag: String = "棋类",
+    val lucideIcon: String = "",
     val engine: String = "",
     val source: String = "",
     val tags: List<String> = emptyList(),
     val supportsLiteUi: Boolean = false,
+    val supportsSolo: Boolean = false,
+    val supportsCoop: Boolean = false,
+    val aiFill: Boolean = false,
+    val supportsSideChoice: Boolean = false,
     val minPlayers: Int = 1,
     val maxPlayers: Int = 2,
 ) {
     val canonicalKind: String
         get() = gameType.substringAfter(':').ifBlank { gameType }.lowercase()
+
+    val safeDisplayEmoji: String
+        get() = GameCatalogMetadataResolver.sanitizeEmojiIcon(
+            iconEmoji = emoji,
+            rawIcon = "",
+            fallbackEmoji = StarlightGamesCatalog.webUiById[canonicalKind]?.emoji ?: "🎲",
+        )
 }
 
 data class PendingGameLaunch(
@@ -90,6 +115,7 @@ data class GamesUiState(
     val selectedCategory: GameCategory = GameCategory.ALL,
     val searchQuery: String = "",
     val games: List<GameCatalogItem> = emptyList(),
+    val dailyChatGames: List<DailyChatCardState> = StarlightGamesCatalog.dailyChatGames.map { DailyChatCardState(it) },
     val recentlyPlayedGames: List<GameCatalogItem> = emptyList(),
     val totalUserWins: Int = 0,
     val totalCompanionWins: Int = 0,
@@ -105,11 +131,40 @@ data class GamesUiState(
     val rematchError: String? = null,
 ) {
     val filteredGames: List<GameCatalogItem>
-        get() = games.filter { item ->
-            val categoryMatch = selectedCategory == GameCategory.ALL || item.category == selectedCategory
-            val queryMatch = searchQuery.isBlank() || GameCatalogMetadataResolver.matchesQuery(item, searchQuery)
-            categoryMatch && queryMatch
+        get() = if (selectedCategory == GameCategory.DAILY_CHAT) {
+            emptyList()
+        } else {
+            games.filter { item ->
+                val categoryMatch = selectedCategory == GameCategory.ALL || item.category == selectedCategory
+                val queryMatch = searchQuery.isBlank() || GameCatalogMetadataResolver.matchesQuery(item, searchQuery)
+                categoryMatch && queryMatch
+            }
         }
+
+    val filteredDailyChatGames: List<DailyChatCardState>
+        get() = if (selectedCategory != GameCategory.ALL && selectedCategory != GameCategory.DAILY_CHAT) {
+            emptyList()
+        } else if (searchQuery.isBlank()) {
+            dailyChatGames
+        } else {
+            dailyChatGames.filter { card ->
+                val fake = GameCatalogItem(
+                    gameType = card.spec.id,
+                    title = card.spec.title,
+                    subtitle = card.spec.subtitle,
+                    emoji = card.spec.emoji,
+                    stats = null,
+                    isServerAvailable = true,
+                    category = GameCategory.DAILY_CHAT,
+                    categoryTag = GameCategory.DAILY_CHAT.label,
+                    tags = card.spec.tags,
+                )
+                GameCatalogMetadataResolver.matchesQuery(fake, searchQuery)
+            }
+        }
+
+    val totalCatalogCount: Int
+        get() = games.size + dailyChatGames.size
 
     val totalMatches: Int
         get() = totalUserWins + totalCompanionWins + totalDraws
@@ -125,8 +180,11 @@ private data class GamesInternalState(
     val pendingLaunch: PendingGameLaunch? = null,
     val errorMessage: String? = null,
     val lastFailedGame: GameCatalogItem? = null,
+    val lastFailedSide: String? = null,
+    val lastFailedDifficulty: String? = null,
     val isCreatingRematch: Boolean = false,
     val rematchError: String? = null,
+    val dailyChatStates: Map<String, DailyChatCardState> = emptyMap(),
 )
 
 internal data class MatchRecordState(
@@ -269,6 +327,10 @@ class GamesViewModel private constructor(
         val totalCompanionWins = stats.sumOf { it.companionWins }
         val totalDraws = stats.sumOf { it.draws }
 
+        val dailyCards = StarlightGamesCatalog.dailyChatGames.map { spec ->
+            local.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
+        }
+
         GamesUiState(
             roleName = role,
             avatarUrl = resolvedAvatar,
@@ -277,6 +339,7 @@ class GamesViewModel private constructor(
             selectedCategory = local.selectedCategory,
             searchQuery = local.searchQuery,
             games = dynamicGames,
+            dailyChatGames = dailyCards,
             recentlyPlayedGames = recentlyPlayed,
             totalUserWins = totalUserWins,
             totalCompanionWins = totalCompanionWins,
@@ -342,7 +405,115 @@ class GamesViewModel private constructor(
         internal.update { it.copy(selectedCategory = category) }
     }
 
-    fun launchGame(game: GameCatalogItem) {
+    fun performHaptic(emotion: HapticEmotion) {
+        hapticEngine.perform(emotion)
+    }
+
+    /**
+     * Triggers one of the 13 native Botanical Warm Paper daily chat interactive games via
+     * CEP `POST /ext/game_companion/<action>`, falling back gracefully to a warm local prompt
+     * when offline or when connected to an older plugin version without CEP chat actions.
+     */
+    fun triggerDailyChatGame(
+        spec: DailyChatGameSpec,
+        userInput: String = "",
+        actionOverride: String? = null,
+    ) {
+        hapticEngine.perform(HapticEmotion.TAB_TICK)
+        val current = internal.value.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
+        internal.update { st ->
+            st.copy(
+                dailyChatStates = st.dailyChatStates + (spec.id to current.copy(isLoading = true)),
+            )
+        }
+        viewModelScope.launch {
+            val trimmedInput = userInput.trim()
+            val actionName = actionOverride?.takeIf { it.isNotBlank() }
+                ?: when {
+                    spec.id == "secret_capsule" && trimmedInput.isNotBlank() -> "secret_capsule.seal"
+                    spec.id == "surprise_box" && trimmedInput.isNotBlank() -> "surprise_box.prepare"
+                    else -> spec.cepAction
+                }
+            val payload = kotlinx.serialization.json.buildJsonObject {
+                put("game_id", kotlinx.serialization.json.JsonPrimitive(spec.id))
+                if (trimmedInput.isNotBlank()) {
+                    put("input", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
+                    put("text", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
+                    put("content", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
+                    if (spec.id == "number_bomb" || spec.id == "emoji_charades") {
+                        put("guess", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
+                    }
+                    if (spec.id == "surprise_box") {
+                        put("note", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
+                    }
+                }
+            }
+            val res = companionRepository.invokeExtensionAction(
+                namespace = "game_companion",
+                action = actionName,
+                payload = payload,
+            )
+            val nowMs = clockMs()
+            val updated = when (res) {
+                is GatewayResult.Success -> {
+                    hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+                    val obj = res.data
+                    val cardObj = (obj["card"] as? kotlinx.serialization.json.JsonObject) ?: obj
+                    val headline = listOf("title", "headline", "fortune", "rank", "status_label", "label")
+                        .firstNotNullOfOrNull { k ->
+                            (cardObj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: (obj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+                        } ?: "${spec.title} · 已同步小屋"
+                    val badge = (cardObj["badge"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                    val body = listOf("body", "reply", "message", "text", "content", "summary", "prompt", "description")
+                        .firstNotNullOfOrNull { k ->
+                            (cardObj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: (obj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+                        } ?: obj.toString().take(180)
+                    val chips = (cardObj["chips"] as? kotlinx.serialization.json.JsonArray)
+                        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { c -> c.isNotEmpty() } }
+                        .orEmpty()
+                    current.copy(
+                        isLoading = false,
+                        resultHeadline = headline,
+                        resultBadge = badge,
+                        resultBody = body,
+                        resultChips = chips,
+                        isLiveServerResult = true,
+                        updatedAtMs = nowMs,
+                    )
+                }
+                is GatewayResult.Error -> {
+                    val prompts = spec.localFallbackPrompts
+                    val idx = if (prompts.isNotEmpty()) ((nowMs / 137L).toInt().and(0x7FFFFFFF) % prompts.size) else 0
+                    val fallbackText = prompts.getOrElse(idx) {
+                        "可在聊天中直接发起「${spec.title}」，或更新星光游戏伴侣以解锁 App 实时同步。"
+                    }
+                    val rendered = if (userInput.isNotBlank()) {
+                        "已记下你的互动「${userInput.trim()}」\n$fallbackText"
+                    } else {
+                        fallbackText
+                    }
+                    current.copy(
+                        isLoading = false,
+                        resultHeadline = "${spec.title} · 暖纸体验卡",
+                        resultBody = rendered,
+                        isLiveServerResult = false,
+                        updatedAtMs = nowMs,
+                    )
+                }
+            }
+            internal.update { st ->
+                st.copy(dailyChatStates = st.dailyChatStates + (spec.id to updated))
+            }
+        }
+    }
+
+    fun launchGame(
+        game: GameCatalogItem,
+        side: String? = null,
+        difficulty: String? = null,
+    ) {
         val currentLaunching = internal.value.launchingGameType
         if (currentLaunching != null) {
             if (currentLaunching != game.gameType) {
@@ -377,7 +548,7 @@ class GamesViewModel private constructor(
             togetherRepository.clearPendingGameRequestId(prevFailed.gameType)
         }
         togetherRepository.clearAllPendingGameRequestIds(exceptGameType = game.gameType)
-        startCreateJobForGame(game)
+        startCreateJobForGame(game, side = side, difficulty = difficulty)
     }
 
     /**
@@ -411,10 +582,18 @@ class GamesViewModel private constructor(
         val target = internal.value.lastFailedGame ?: return
         if (internal.value.launchingGameType != null) return
         // Preserves target game's idempotent request_id when server returned uncertain=true
-        startCreateJobForGame(target)
+        startCreateJobForGame(
+            game = target,
+            side = internal.value.lastFailedSide,
+            difficulty = internal.value.lastFailedDifficulty,
+        )
     }
 
-    private fun startCreateJobForGame(game: GameCatalogItem) {
+    private fun startCreateJobForGame(
+        game: GameCatalogItem,
+        side: String? = null,
+        difficulty: String? = null,
+    ) {
         val sequence = launchIdSeq.getAndIncrement()
         activeLaunchId = sequence
         val visit = lobbyVisit
@@ -430,6 +609,8 @@ class GamesViewModel private constructor(
                 busyHintMessage = null,
                 errorMessage = null,
                 lastFailedGame = null,
+                lastFailedSide = side,
+                lastFailedDifficulty = difficulty,
             )
         }
 
@@ -449,7 +630,11 @@ class GamesViewModel private constructor(
         createRoomJob = viewModelScope.launch {
             try {
                 val res = withTimeoutOrNull(ROOM_CREATE_UX_TIMEOUT_MS) {
-                    togetherRepository.createGameRoom(game.gameType)
+                    if (side.isNullOrBlank() && difficulty.isNullOrBlank()) {
+                        togetherRepository.createGameRoom(game.gameType)
+                    } else {
+                        togetherRepository.createGameRoom(game.gameType, side = side, difficulty = difficulty)
+                    }
                 }
                 if (!isActive || activeLaunchId != sequence) return@launch
                 elapsedTickerJob?.cancel()
@@ -538,6 +723,7 @@ class GamesViewModel private constructor(
         gameType: String,
         gameTitle: String,
         roomId: String = "",
+        side: String? = null,
         onRoomReady: (newRoomUrl: String) -> Unit,
     ) {
         if (internal.value.isCreatingRematch) return
@@ -547,9 +733,17 @@ class GamesViewModel private constructor(
             internal.update { it.copy(isCreatingRematch = true, rematchError = null) }
             val res = withTimeoutOrNull(ROOM_CREATE_UX_TIMEOUT_MS) {
                 if (roomId.isNotBlank()) {
-                    togetherRepository.rematchGameRoom(roomId, gameType)
+                    if (side.isNullOrBlank()) {
+                        togetherRepository.rematchGameRoom(roomId, gameType)
+                    } else {
+                        togetherRepository.rematchGameRoom(roomId, gameType, side = side, difficulty = null)
+                    }
                 } else {
-                    togetherRepository.createGameRoom(gameType)
+                    if (side.isNullOrBlank()) {
+                        togetherRepository.createGameRoom(gameType)
+                    } else {
+                        togetherRepository.createGameRoom(gameType, side = side, difficulty = null)
+                    }
                 }
             }
             when (res) {

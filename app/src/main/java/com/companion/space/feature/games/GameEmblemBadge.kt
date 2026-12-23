@@ -59,6 +59,8 @@ object GameEmblemCatalog {
 fun GameEmblemBadge(
     gameKind: String,
     modifier: Modifier = Modifier,
+    category: GameCategory = GameCategory.BOARD,
+    emoji: String = "",
 ) {
     val isDark = BotanicalTheme.colors.isDark
     val kind = gameKind.substringAfter(':').ifBlank { gameKind }.lowercase()
@@ -178,11 +180,7 @@ fun GameEmblemBadge(
             Triple(Color(0xFFFCF3E8), Color(0xFFF7E5D1), Color(0xFFE8CBAE))
         }
 
-        else -> if (isDark) {
-            Triple(Color(0xFF1C3028), Color(0xFF14241E), Color(0xFF2E4E41))
-        } else {
-            Triple(Color(0xFFEAF2EC), Color(0xFFDFECE3), Color(0xFFC5DACB))
-        }
+        else -> proceduralEmblemPalette(category = category, isDark = isDark)
     }
 
     val shape = MaterialTheme.shapes.medium
@@ -214,8 +212,138 @@ fun GameEmblemBadge(
             "turtle_soup" -> TurtleSoupEmblemCanvas(isDark = isDark)
             "blackjack" -> BlackjackEmblemBadge(isDark = isDark)
             "pig_dice" -> DiceEmblemCanvas(isDark = isDark)
-            else -> FallbackGameEmblemCanvas(isDark = isDark)
+            else -> ProceduralBotanicalGameEmblem(
+                kind = kind,
+                category = category,
+                emoji = emoji,
+                isDark = isDark,
+            )
         }
+    }
+}
+
+private fun proceduralEmblemPalette(
+    category: GameCategory,
+    isDark: Boolean,
+): Triple<Color, Color, Color> = when (category) {
+    GameCategory.BOARD -> if (isDark) {
+        Triple(Color(0xFF332B1E), Color(0xFF262016), Color(0xFF56472E))
+    } else {
+        Triple(Color(0xFFF6EED9), Color(0xFFECE0C1), Color(0xFFDBC69E))
+    }
+    GameCategory.STRATEGY -> if (isDark) {
+        Triple(Color(0xFF1A3127), Color(0xFF13241D), Color(0xFF2F5947))
+    } else {
+        Triple(Color(0xFFEAF4EE), Color(0xFFDAEBE0), Color(0xFFBDD8C7))
+    }
+    GameCategory.CARD_PARTY -> if (isDark) {
+        Triple(Color(0xFF36242A), Color(0xFF281A1F), Color(0xFF613E4A))
+    } else {
+        Triple(Color(0xFFFDF0F3), Color(0xFFF6E0E6), Color(0xFFE6C0CA))
+    }
+    GameCategory.ARCADE -> if (isDark) {
+        Triple(Color(0xFF162C36), Color(0xFF0F2028), Color(0xFF2B5364))
+    } else {
+        Triple(Color(0xFFEAF5F8), Color(0xFFD7ECF2), Color(0xFFB5D8E3))
+    }
+    GameCategory.DEDUCTION_COOP -> if (isDark) {
+        Triple(Color(0xFF252338), Color(0xFF1A1829), Color(0xFF474166))
+    } else {
+        Triple(Color(0xFFF2EFFA), Color(0xFFE6E0F5), Color(0xFFCDC2E8))
+    }
+    GameCategory.DAILY_CHAT -> if (isDark) {
+        Triple(Color(0xFF36291D), Color(0xFF281E15), Color(0xFF604933))
+    } else {
+        Triple(Color(0xFFFCF3E6), Color(0xFFF6E5CE), Color(0xFFE5C9A8))
+    }
+    GameCategory.ALL -> if (isDark) {
+        Triple(Color(0xFF1C3028), Color(0xFF14241E), Color(0xFF2E4E41))
+    } else {
+        Triple(Color(0xFFEAF2EC), Color(0xFFDFECE3), Color(0xFFC5DACB))
+    }
+}
+
+/**
+ * Procedural Botanical Warm Paper vector motif + crisp centered emoji glyph for all non-bespoke
+ * games across the 107-game catalog (zero raw ASCII icon strings, deterministic per game ID).
+ */
+@Composable
+private fun ProceduralBotanicalGameEmblem(
+    kind: String,
+    category: GameCategory,
+    emoji: String,
+    isDark: Boolean,
+) {
+    val motifSeed = (kind.hashCode() and 0x7FFFFFFF) % 4
+    val motifColor = when (category) {
+        GameCategory.BOARD -> if (isDark) Color(0x33D8BC84) else Color(0x338C6E3B)
+        GameCategory.STRATEGY -> if (isDark) Color(0x337FD1A5) else Color(0x332D6A4F)
+        GameCategory.CARD_PARTY -> if (isDark) Color(0x33E89AAE) else Color(0x33A8455C)
+        GameCategory.ARCADE -> if (isDark) Color(0x3376CBE0) else Color(0x33246A80)
+        GameCategory.DEDUCTION_COOP -> if (isDark) Color(0x33B0A0EA) else Color(0x335A4896)
+        GameCategory.DAILY_CHAT -> if (isDark) Color(0x33E6B980) else Color(0x339C652A)
+        GameCategory.ALL -> if (isDark) Color(0x337FD1A5) else Color(0x332D6A4F)
+    }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round)
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            when (motifSeed) {
+                0 -> {
+                    // Constellation orbital rings
+                    drawCircle(motifColor, radius = size.minDimension * 0.39f, center = Offset(cx, cy), style = stroke)
+                    drawCircle(motifColor, radius = 2.dp.toPx(), center = Offset(cx + size.width * 0.30f, cy - size.height * 0.25f))
+                }
+                1 -> {
+                    // Harmonic botanical diamond frame
+                    val r = size.minDimension * 0.37f
+                    val diamond = Path().apply {
+                        moveTo(cx, cy - r)
+                        lineTo(cx + r, cy)
+                        lineTo(cx, cy + r)
+                        lineTo(cx - r, cy)
+                        close()
+                    }
+                    drawPath(diamond, motifColor, style = stroke)
+                }
+                2 -> {
+                    // Corner harmonic grid dots
+                    val off = size.minDimension * 0.32f
+                    listOf(
+                        Offset(cx - off, cy - off),
+                        Offset(cx + off, cy - off),
+                        Offset(cx - off, cy + off),
+                        Offset(cx + off, cy + off),
+                    ).forEach { pt ->
+                        drawCircle(motifColor, radius = 2.2.dp.toPx(), center = pt)
+                    }
+                }
+                else -> {
+                    // Soft double diagonal botanical arc
+                    drawRoundRect(
+                        color = motifColor,
+                        topLeft = Offset(size.width * 0.14f, size.height * 0.14f),
+                        size = Size(size.width * 0.72f, size.height * 0.72f),
+                        cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+                        style = stroke,
+                    )
+                }
+            }
+        }
+        val safeGlyph = if (GameCatalogMetadataResolver.isPureEmojiGlyph(emoji)) {
+            emoji
+        } else {
+            StarlightGamesCatalog.webUiById[kind]?.emoji
+                ?: StarlightGamesCatalog.dailyChatById[kind]?.emoji
+                ?: "✦"
+        }
+        Text(
+            text = safeGlyph,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 

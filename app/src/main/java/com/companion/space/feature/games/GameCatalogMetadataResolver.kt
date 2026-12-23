@@ -25,6 +25,30 @@ object GameCatalogMetadataResolver {
         BuiltInGamesCatalog.all.associateBy { it.type.lowercase() }
     }
 
+    private val ASCII_ICON_TOKEN_REGEX = Regex("^[a-zA-Z0-9_.:/-]+$")
+
+    /**
+     * Strictly separates pure Unicode emoji glyphs from Lucide/Material ASCII icon identifiers
+     * such as `"gamepad-2"`, `"chess"`, `"dice-5"`, or `"sparkles"` so literal icon slugs NEVER
+     * leak into visible chip or card text!
+     */
+    fun isPureEmojiGlyph(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return false
+        if (ASCII_ICON_TOKEN_REGEX.matches(clean)) return false
+        return clean.any { it.code > 127 }
+    }
+
+    fun sanitizeEmojiIcon(
+        iconEmoji: String,
+        rawIcon: String,
+        fallbackEmoji: String,
+    ): String = when {
+        isPureEmojiGlyph(iconEmoji) -> iconEmoji.trim()
+        isPureEmojiGlyph(rawIcon) -> rawIcon.trim()
+        else -> fallbackEmoji
+    }
+
     fun resolve(
         descriptor: GameDescriptor,
         stats: GameStatsRecord?,
@@ -33,7 +57,8 @@ object GameCatalogMetadataResolver {
         val rawType = descriptor.resolvedId.trim()
         val canonical = descriptor.canonicalKind
         val builtIn = builtInByCanonical[canonical]
-        val title = descriptor.resolvedTitle.ifBlank { builtIn?.title ?: canonical }
+        val starlightMeta = StarlightGamesCatalog.webUiById[canonical]
+        val title = descriptor.resolvedTitle.ifBlank { starlightMeta?.title ?: builtIn?.title ?: canonical }
         val serverDesc = descriptor.description.trim()
         val subtitle = when {
             serverDesc.isNotBlank() && serverDesc != GENERIC_SERVER_GAME_DESC -> serverDesc
@@ -43,29 +68,39 @@ object GameCatalogMetadataResolver {
         }
 
         val resolvedCategory = resolveCategory(
-            serverCategory = descriptor.category,
+            serverCategory = descriptor.category.ifBlank { descriptor.subCategory },
             tags = descriptor.tags,
             canonicalKind = canonical,
             title = title,
-            builtInFallback = builtIn?.category,
+            builtInFallback = starlightMeta?.category ?: builtIn?.category,
         )
-        val categoryTag = builtIn?.categoryTag?.takeIf { builtIn.category == resolvedCategory }
-            ?: resolvedCategory.label
-        val emoji = descriptor.icon.trim().ifBlank {
-            builtIn?.emoji ?: defaultEmojiForCategory(resolvedCategory)
-        }
+        val categoryTag = resolvedCategory.label
+        val fallbackEmoji = starlightMeta?.emoji
+            ?: builtIn?.emoji
+            ?: defaultEmojiForCategory(resolvedCategory)
+        val emoji = sanitizeEmojiIcon(
+            iconEmoji = descriptor.iconEmoji,
+            rawIcon = descriptor.icon,
+            fallbackEmoji = fallbackEmoji,
+        )
         val normalizedEngine = descriptor.engine.trim().ifBlank {
             if (rawType.startsWith("native_v2:", ignoreCase = true)) "native_v2" else ""
         }
         val normalizedSource = descriptor.source.trim().ifBlank {
             if (normalizedEngine == "native_v2") "builtin" else if (normalizedEngine.isNotBlank()) "plugin" else ""
         }
+        val minP = descriptor.minPlayers.takeIf { it > 0 } ?: starlightMeta?.minPlayers ?: 1
+        val maxP = descriptor.maxPlayers.takeIf { it >= minP }
+            ?: (starlightMeta?.maxPlayers ?: minP).coerceAtLeast(minP)
 
         return GameCatalogItem(
             gameType = rawType,
             title = title,
             subtitle = subtitle,
             emoji = emoji,
+            lucideIcon = descriptor.lucideIcon.trim().ifBlank {
+                if (ASCII_ICON_TOKEN_REGEX.matches(descriptor.icon.trim())) descriptor.icon.trim() else ""
+            },
             stats = stats,
             isServerAvailable = serverReady && descriptor.enabled,
             category = resolvedCategory,
@@ -74,8 +109,12 @@ object GameCatalogMetadataResolver {
             source = normalizedSource,
             tags = descriptor.tags.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
             supportsLiteUi = descriptor.supportsLiteUi,
-            minPlayers = descriptor.minPlayers.coerceAtLeast(1),
-            maxPlayers = descriptor.maxPlayers.coerceAtLeast(descriptor.minPlayers.coerceAtLeast(1)),
+            supportsSolo = descriptor.supportsSolo,
+            supportsCoop = descriptor.supportsCoop || starlightMeta?.supportsCoop == true,
+            aiFill = descriptor.aiFill || starlightMeta?.aiFill == true,
+            supportsSideChoice = descriptor.supportsSideChoice || starlightMeta?.supportsSideChoice == true,
+            minPlayers = minP.coerceAtLeast(1),
+            maxPlayers = maxP.coerceAtLeast(minP.coerceAtLeast(1)),
         )
     }
 
@@ -86,7 +125,7 @@ object GameCatalogMetadataResolver {
         title: String = "",
         builtInFallback: GameCategory? = null,
     ): GameCategory {
-        // Sole authoritative source: explicit server-advertised `category`
+        // Sole authoritative source: explicit server-advertised `category` (ignoring generic `"other"`)
         parseExplicitCategory(serverCategory)?.let { return it }
 
         // Secondary structured server signal: exact canonical category token in `tags`
@@ -94,23 +133,26 @@ object GameCatalogMetadataResolver {
             parseExplicitCategory(tag)?.let { return it }
         }
 
-        // Legacy fallback ONLY for built-in canonical games when older servers omit `category`
+        // Exact canonical ID metadata fallback (ZERO substring heuristics!) when server omits category or sends "other"
         if (builtInFallback != null && builtInFallback != GameCategory.ALL) {
             return builtInFallback
         }
+        StarlightGamesCatalog.webUiById[canonicalKind.trim().lowercase()]?.category?.let { return it }
 
-        // Uncategorized external games default cleanly to PARTY (never substring-guessed!)
-        return GameCategory.PARTY
+        // Uncategorized external games default cleanly to CARD_PARTY (never substring-guessed!)
+        return GameCategory.CARD_PARTY
     }
 
     internal fun parseExplicitCategory(raw: String): GameCategory? {
         val clean = raw.trim().lowercase()
-        if (clean.isEmpty()) return null
+        if (clean.isEmpty() || clean == "other" || clean == "misc") return null
         return when (clean) {
             "board", "chess", "棋类", "棋牌棋类", "对弈" -> GameCategory.BOARD
-            "strategy", "card", "cards", "tabletop", "tactics", "策略", "牌类", "卡牌", "桌游", "策略牌类" -> GameCategory.STRATEGY
-            "deduction", "mystery", "social_deduction", "puzzle", "quiz", "logic", "推理", "解谜", "社交推理", "益智" -> GameCategory.DEDUCTION
-            "party", "casual", "coop", "arcade", "rhythm", "word", "interactive", "派对", "休闲", "互动", "协作", "聚会" -> GameCategory.PARTY
+            "strategy", "tabletop", "duel_tabletop", "tactics", "策略", "桌游", "策略桌游", "策略牌类" -> GameCategory.STRATEGY
+            "card_party", "card", "cards", "party", "casual", "interactive", "扑克派对", "派对", "牌类", "卡牌", "休闲", "聚会" -> GameCategory.CARD_PARTY
+            "arcade", "action", "rhythm", "reflex", "speed", "街机", "街机竞技", "竞技", "音游" -> GameCategory.ARCADE
+            "deduction_coop", "deduction", "coop", "co_op", "mystery", "social_deduction", "puzzle", "puzzle_party", "quiz", "logic", "word", "推理", "推理合作", "合作", "解谜", "社交推理", "益智", "协作" -> GameCategory.DEDUCTION_COOP
+            "daily_chat", "chat", "chat_game", "日常互动", "对话游戏" -> GameCategory.DAILY_CHAT
             else -> null
         }
     }
@@ -118,8 +160,11 @@ object GameCatalogMetadataResolver {
     private fun defaultEmojiForCategory(category: GameCategory): String = when (category) {
         GameCategory.BOARD -> "⚫"
         GameCategory.STRATEGY -> "♟️"
-        GameCategory.DEDUCTION -> "🔍"
-        GameCategory.PARTY, GameCategory.ALL -> "🎲"
+        GameCategory.CARD_PARTY -> "🃏"
+        GameCategory.ARCADE -> "🕹️"
+        GameCategory.DEDUCTION_COOP -> "🔍"
+        GameCategory.DAILY_CHAT -> "🎋"
+        GameCategory.ALL -> "🎲"
     }
 
     /**

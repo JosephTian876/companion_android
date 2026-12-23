@@ -84,7 +84,8 @@ data class ServerCapabilityRadarItem(
 
 /**
  * Pure JVM-testable capability matrix builder translating `/status` and [ServerCapabilities]
- * into 6 plain-Chinese status rows (including built-in vs external game counts & server blockers).
+ * into 5 plain-Chinese status rows (merging obsolete built-in game probes into a single clean
+ *「互动游戏扩展」row displaying active provider names and game counts).
  */
 fun buildServerCapabilityRadar(
     gatewayStatus: GatewayStatusData?,
@@ -96,14 +97,24 @@ fun buildServerCapabilityRadar(
             .ifEmpty { serverCapabilities.availableGames }
         ).filter { it.enabled && it.resolvedId.isNotBlank() }
 
-    val builtinCount = enabledGames.count { desc ->
-        val raw = desc.resolvedId.trim()
-        desc.engine.equals("native_v2", ignoreCase = true) ||
-            desc.source.equals("builtin", ignoreCase = true) ||
-            desc.source.equals("native_v2", ignoreCase = true) ||
-            raw.startsWith("native_v2:", ignoreCase = true)
+    val rawProviders = buildSet {
+        gatewayStatus?.games?.providers.orEmpty().forEach { p ->
+            val clean = p.trim()
+            if (clean.isNotEmpty()) add(clean)
+        }
+        serverCapabilities.gameProviders.forEach { p ->
+            val clean = p.trim()
+            if (clean.isNotEmpty()) add(clean)
+        }
     }
-    val externalCount = (enabledGames.size - builtinCount).coerceAtLeast(0)
+    val providerDisplayNames = rawProviders.mapNotNull { raw ->
+        val low = raw.lowercase()
+        when {
+            low.contains("game_companion") || low == "game:astrbot" || low == "astrbot" || low == "external_plugin" -> "星光游戏伴侣"
+            low == "native_v2" || low == "builtin" -> "内置游戏引擎"
+            else -> raw
+        }
+    }.distinct()
 
     val coreReady = isPaired && (gatewayStatus != null || serverCapabilities.statusProbed)
     val apiVer = gatewayStatus?.apiVersion?.trim().orEmpty()
@@ -127,16 +138,23 @@ fun buildServerCapabilityRadar(
         null
     }
 
-    val builtinReady = builtinCount > 0
-    val builtinDetail = if (builtinReady) "已就绪 $builtinCount 款内置小游戏" else "电脑端未开启内置游戏"
-    val builtinBlocker = if (!builtinReady) {
+    val gamesReady = enabledGames.isNotEmpty() ||
+        gatewayStatus?.games?.ready == true ||
+        serverCapabilities.gamesAvailable
+    val gamesDetail = when {
+        enabledGames.isNotEmpty() && providerDisplayNames.isNotEmpty() -> {
+            val providerLabel = providerDisplayNames.joinToString(" / ")
+            "$providerLabel · 已就绪 ${enabledGames.size} 款房间游戏"
+        }
+        enabledGames.isNotEmpty() -> "已就绪 ${enabledGames.size} 款互动游戏"
+        gamesReady -> "互动游戏扩展已就绪"
+        else -> "未安装或未启用互动游戏扩展（可选）"
+    }
+    val gamesBlocker = if (!gamesReady) {
         gatewayStatus?.games?.blockers?.firstOrNull { it.isNotBlank() }
     } else {
         null
     }
-
-    val externalReady = externalCount > 0
-    val externalDetail = if (externalReady) "已接入 $externalCount 款外部扩展游戏" else "未安装外部游戏插件（可选）"
 
     val mapReady = serverCapabilities.mapAvailable ||
         gatewayStatus?.map?.available == true ||
@@ -170,17 +188,11 @@ fun buildServerCapabilityRadar(
             blockerHint = roomBlocker,
         ),
         ServerCapabilityRadarItem(
-            id = "builtin_games",
-            label = "陪伴内置游戏",
-            isReady = builtinReady,
-            detail = builtinDetail,
-            blockerHint = builtinBlocker,
-        ),
-        ServerCapabilityRadarItem(
-            id = "external_games",
-            label = "外部游戏扩展",
-            isReady = externalReady,
-            detail = externalDetail,
+            id = "interactive_games",
+            label = "互动游戏扩展",
+            isReady = gamesReady,
+            detail = gamesDetail,
+            blockerHint = gamesBlocker,
         ),
         ServerCapabilityRadarItem(
             id = "map_extension",
