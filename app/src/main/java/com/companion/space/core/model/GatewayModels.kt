@@ -221,13 +221,21 @@ data class GameDescriptor(
     val title: String = "",
     val description: String = "",
     val icon: String = "",
+    @SerialName("icon_emoji") val iconEmoji: String = "",
+    @SerialName("lucide_icon") val lucideIcon: String = "",
     val category: String = "",
+    @SerialName("sub_category") val subCategory: String = "",
     val tags: List<String> = emptyList(),
     val engine: String = "",
     val source: String = "",
     @SerialName("min_players") val minPlayers: Int = 1,
     @SerialName("max_players") val maxPlayers: Int = 2,
+    @SerialName("supports_solo") val supportsSolo: Boolean = false,
+    @SerialName("supports_coop") val supportsCoop: Boolean = false,
+    @SerialName("ai_fill") val aiFill: Boolean = false,
+    @SerialName("supports_side_choice") val supportsSideChoice: Boolean = false,
     @SerialName("supports_lite_ui") val supportsLiteUi: Boolean = false,
+    @SerialName("constellation_index") val constellationIndex: Int = 0,
 ) {
     val resolvedId: String get() = gameType.ifBlank { type.ifBlank { id } }
     val resolvedTitle: String get() = label.ifBlank { name.ifBlank { title.ifBlank { resolvedId } } }
@@ -684,7 +692,7 @@ data class DeviceStatusSnapshot(
 
 @Serializable
 data class NowPlayingInfo(
-    val title: String,
+    val title: String = "",
     val artist: String = "",
     val album: String = "",
     val app: String = "",
@@ -1034,6 +1042,8 @@ data class ScreenHeartbeatRequest(
 data class GameRoomCreateRequest(
     @SerialName("game_type") val gameType: String,
     @SerialName("request_id") val requestId: String,
+    val side: String? = null,
+    val difficulty: String? = null,
 )
 
 @Serializable
@@ -1948,6 +1958,10 @@ data class MapSceneState(
     val terrainStyle: String = "coastal",
     val virtualNodes: List<VirtualWorldNode> = emptyList(),
     val virtualRoutes: List<VirtualWorldRoute> = emptyList(),
+    val unclaimedFootprintCount: Int = 0,
+    val storyArc: MapStoryArc? = null,
+    val tourFogMilestones: List<TourFogMilestone> = emptyList(),
+    val recentPostcards: List<PostcardMemoryItem> = emptyList(),
 ) {
     val isVirtualWorld: Boolean
         get() {

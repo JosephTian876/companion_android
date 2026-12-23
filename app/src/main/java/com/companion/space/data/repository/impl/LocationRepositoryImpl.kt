@@ -995,7 +995,13 @@ class LocationRepositoryImpl private constructor(
                         )
                     }
                 }
-                backfillUnresolvedTrailLabels(places, baseUrl)
+                try {
+                    backfillUnresolvedTrailLabels(places, baseUrl)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort background backfill: never crash if DB closes during teardown
+                }
             }
             // Keep local trail rolling over 7 days
             locationTrailDao.pruneOlderThan(System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L)

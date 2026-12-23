@@ -711,6 +711,61 @@ class CompanionRepositoryImpl @Inject constructor(
     override suspend fun validateRoomUrlOnIo(url: String): Result<String> =
         hostValidator.validateUrl(url)
 
+    override suspend fun invokeExtensionAction(
+        namespace: String,
+        action: String,
+        payload: kotlinx.serialization.json.JsonObject,
+    ): GatewayResult<kotlinx.serialization.json.JsonObject> {
+        val pairing = authRepository.authState.value.pairingId
+        val result = authRepository.executeWithAutoAuthRetry(allowEndpointFailover = true) { activeBase, token ->
+            apiClient.invokeExtensionAction(
+                baseUrl = activeBase,
+                sessionToken = token,
+                namespace = namespace,
+                action = action,
+                payload = payload,
+            )
+        }
+        return if (pairingChanged(pairing)) stalePairing() else result
+    }
+
+    override suspend fun sendWindowMicroInteraction(
+        interaction: com.companion.space.core.model.WindowMicroInteraction,
+        note: String,
+    ): GatewayResult<String> {
+        val pairing = authRepository.authState.value.pairingId
+        val scene = _mapSceneState.value
+        val result = authRepository.executeWithAutoAuthRetry(allowEndpointFailover = true) { activeBase, token ->
+            apiClient.sendWindowMicroInteraction(
+                baseUrl = activeBase,
+                sessionToken = token,
+                interaction = interaction,
+                note = note,
+                scene = scene,
+            )
+        }
+        return if (pairingChanged(pairing)) stalePairing() else result
+    }
+
+    override suspend fun fetchMapPostcards(): GatewayResult<List<com.companion.space.core.model.PostcardMemoryItem>> {
+        val pairing = authRepository.authState.value.pairingId
+        val result = authRepository.executeWithAutoAuthRetry(allowEndpointFailover = true) { activeBase, token ->
+            apiClient.fetchMapPostcards(activeBase, token)
+        }
+        return if (pairingChanged(pairing)) stalePairing() else result
+    }
+
+    override suspend fun claimHistoricalFootprints(): GatewayResult<Int> {
+        val pairing = authRepository.authState.value.pairingId
+        val result = authRepository.executeWithAutoAuthRetry(allowEndpointFailover = true) { activeBase, token ->
+            apiClient.claimHistoricalFootprints(activeBase, token)
+        }
+        if (result is GatewayResult.Success && !pairingChanged(pairing)) {
+            _mapSceneState.value = _mapSceneState.value?.copy(unclaimedFootprintCount = 0)
+        }
+        return if (pairingChanged(pairing)) stalePairing() else result
+    }
+
     private suspend fun normalizePresence(baseUrl: String, raw: CompanionPresence): CompanionPresence {
         val pairing = authRepository.authState.value.pairingId
         val settings = privacySettingsStore.currentSettings()

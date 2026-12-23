@@ -279,6 +279,15 @@ class GatewayApiClient(
         key: String,
     ): GatewayResult<MomentUploadResult> = companion.fetchMomentReceipt(baseUrl, sessionToken, key)
 
+    suspend fun invokeExtensionAction(
+        baseUrl: String,
+        sessionToken: String,
+        namespace: String,
+        action: String,
+        payload: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.buildJsonObject {},
+    ): GatewayResult<kotlinx.serialization.json.JsonObject> =
+        companion.invokeExtensionAction(baseUrl, sessionToken, namespace, action, payload)
+
     // endregion
 
     // region Together Rooms & Novel Import
@@ -312,7 +321,10 @@ class GatewayApiClient(
         roomId: String,
         requestId: String,
         gameType: String = "",
-    ): GatewayResult<RoomCreateResult> = together.rematchGameRoom(baseUrl, sessionToken, roomId, requestId, gameType)
+        side: String? = null,
+        difficulty: String? = null,
+    ): GatewayResult<RoomCreateResult> =
+        together.rematchGameRoom(baseUrl, sessionToken, roomId, requestId, gameType, side, difficulty)
 
     suspend fun closeNativeGameRoom(
         roomUrl: String,
@@ -376,6 +388,56 @@ class GatewayApiClient(
         mood: String? = null,
         scene: MapSceneState? = null,
     ): GatewayResult<MapSceneState> = map.triggerMapPresenceAction(baseUrl, sessionToken, action, roomId, placeId, mood, scene)
+
+    suspend fun sendWindowMicroInteraction(
+        baseUrl: String,
+        sessionToken: String,
+        interaction: com.companion.space.core.model.WindowMicroInteraction,
+        note: String = "",
+        scene: MapSceneState? = null,
+    ): GatewayResult<String> = map.sendWindowMicroInteraction(baseUrl, sessionToken, interaction, note, scene)
+
+    suspend fun fetchMapPostcards(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<List<com.companion.space.core.model.PostcardMemoryItem>> = map.fetchMapPostcards(baseUrl, sessionToken)
+
+    suspend fun fetchMapPostcardsWidget(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<com.companion.space.core.model.MapPostcardWidgetPayload> = map.fetchMapPostcardsWidget(baseUrl, sessionToken)
+
+    suspend fun fetchMapWindowNow(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<com.companion.space.core.model.MapWindowNowSnapshot> = map.fetchMapWindowNow(baseUrl, sessionToken)
+
+    suspend fun fetchMapStepsFogProgress(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<com.companion.space.core.model.TourFogProgressSummary?> = map.fetchMapStepsFogProgress(baseUrl, sessionToken)
+
+    suspend fun syncMapSteps(
+        baseUrl: String,
+        sessionToken: String,
+        dailySteps: Int,
+        dateKey: String = "",
+    ): GatewayResult<com.companion.space.core.model.TourFogProgressSummary?> = map.syncMapSteps(baseUrl, sessionToken, dailySteps, dateKey)
+
+    suspend fun fetchDualCityResonance(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<com.companion.space.core.model.DualCityResonanceBadge?> = map.fetchDualCityResonance(baseUrl, sessionToken)
+
+    suspend fun fetchMapStoryArc(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<com.companion.space.core.model.MapStoryArc?> = map.fetchMapStoryArc(baseUrl, sessionToken)
+
+    suspend fun claimHistoricalFootprints(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<Int> = map.claimHistoricalFootprints(baseUrl, sessionToken)
 
     internal fun hasInlineBootstrapGeometry(rawBody: String): Boolean =
         map.decoder.hasInlineBootstrapGeometry(rawBody)

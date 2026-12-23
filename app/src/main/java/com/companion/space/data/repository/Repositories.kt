@@ -194,6 +194,25 @@ interface CompanionRepository {
     /** Null means the probe failed. Only an authenticated legacy 2xx response may return an empty list. */
     suspend fun primeMapSessionCookies(): List<Pair<String, String>>? = null
     suspend fun validateRoomUrlOnIo(url: String): Result<String>
+
+    /** Invokes a CEP v1 mobile extension action (`POST /ext/<namespace>/<action>`). */
+    suspend fun invokeExtensionAction(
+        namespace: String,
+        action: String,
+        payload: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.buildJsonObject {},
+    ): GatewayResult<kotlinx.serialization.json.JsonObject> =
+        GatewayResult.Error("当前连接暂不支持扩展动作", httpCode = 404, errorCode = "extension_action_unsupported")
+
+    suspend fun sendWindowMicroInteraction(
+        interaction: com.companion.space.core.model.WindowMicroInteraction,
+        note: String = "",
+    ): GatewayResult<String> = GatewayResult.Success(interaction.defaultFeedback)
+
+    suspend fun fetchMapPostcards(): GatewayResult<List<com.companion.space.core.model.PostcardMemoryItem>> =
+        GatewayResult.Success(emptyList())
+
+    suspend fun claimHistoricalFootprints(): GatewayResult<Int> =
+        GatewayResult.Success(0)
 }
 
 data class BackgroundLocationResult(
@@ -258,8 +277,19 @@ interface TogetherRepository {
 
     suspend fun createTogetherRoom(mode: String): GatewayResult<RoomCreateResult>
     suspend fun createGameRoom(gameType: String): GatewayResult<RoomCreateResult>
+    suspend fun createGameRoom(
+        gameType: String,
+        side: String?,
+        difficulty: String?,
+    ): GatewayResult<RoomCreateResult> = createGameRoom(gameType)
     suspend fun rematchGameRoom(roomId: String, gameType: String): GatewayResult<RoomCreateResult> =
         createGameRoom(gameType)
+    suspend fun rematchGameRoom(
+        roomId: String,
+        gameType: String,
+        side: String?,
+        difficulty: String?,
+    ): GatewayResult<RoomCreateResult> = rematchGameRoom(roomId, gameType)
     fun clearPendingGameRequestId(gameType: String) {}
     fun clearAllPendingGameRequestIds(exceptGameType: String? = null) {}
     suspend fun endGameRoom(roomUrl: String): GatewayResult<Boolean> = GatewayResult.Success(true)

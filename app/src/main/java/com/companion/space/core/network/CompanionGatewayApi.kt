@@ -793,5 +793,47 @@ class CompanionGatewayApi internal constructor(
         ).decodeEnvelopeData(MomentUploadResult.serializer())
     }
 
+    /**
+     * Invokes a registered CEP v1 mobile extension action (`POST /ext/<namespace>/<action>`),
+     * returning the decoded `data.result` (or `data`) [JsonObject] cleanly.
+     */
+    suspend fun invokeExtensionAction(
+        baseUrl: String,
+        sessionToken: String,
+        namespace: String,
+        action: String,
+        payload: JsonObject = buildJsonObject {},
+    ): GatewayResult<JsonObject> = with(executor) {
+        val ns = URLEncoder.encode(namespace.trim(), Charsets.UTF_8.name())
+        val act = URLEncoder.encode(action.trim(), Charsets.UTF_8.name())
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/ext/$ns/$act",
+            method = "POST",
+            authToken = sessionToken,
+            bodyJson = payload.toString(),
+        )
+        when (raw) {
+            is GatewayHttpExecutor.RawResponse.Failure -> raw.toError()
+            is GatewayHttpExecutor.RawResponse.Http -> {
+                if (raw.code in setOf(404, 405, 501)) {
+                    return@with GatewayResult.Error(
+                        message = "当前电脑端尚未注册该互动动作",
+                        httpCode = raw.code,
+                        errorCode = "extension_action_unsupported",
+                    )
+                }
+                val root = raw.parseJsonObjectOrError()
+                    ?: return@with raw.toHttpError("扩展动作响应格式异常")
+                if (!raw.isEnvelopeOk(root)) {
+                    return@with raw.toEnvelopeError(root)
+                }
+                val dataObj = (root["data"] as? JsonObject) ?: root
+                val resultObj = (dataObj["result"] as? JsonObject) ?: dataObj
+                GatewayResult.Success(resultObj)
+            }
+        }
+    }
+
     // endregion
 }

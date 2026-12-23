@@ -110,6 +110,8 @@ class TogetherGatewayApi internal constructor(
         roomId: String,
         requestId: String,
         gameType: String = "",
+        side: String? = null,
+        difficulty: String? = null,
     ): GatewayResult<RoomCreateResult> = with(executor) {
         val cleanRoomId = roomId.trim()
         if (cleanRoomId.isBlank()) {
@@ -118,6 +120,8 @@ class TogetherGatewayApi internal constructor(
         val bodyObj = buildJsonObject {
             if (requestId.isNotBlank()) put("request_id", requestId)
             if (gameType.isNotBlank()) put("game_type", gameType)
+            if (!side.isNullOrBlank()) put("side", side.trim())
+            if (!difficulty.isNullOrBlank()) put("difficulty", difficulty.trim())
         }
         val raw = executeJson(
             baseUrl = baseUrl,

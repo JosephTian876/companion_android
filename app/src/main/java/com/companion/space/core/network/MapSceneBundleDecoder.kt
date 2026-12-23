@@ -102,8 +102,53 @@ internal class MapSceneBundleDecoder(
                 ?: weatherObj?.intField("wmo_code"),
             weatherAdverseLevel = primaryScene.weatherAdverseLevel
                 ?: weatherObj?.intField("adverse_level"),
+            unclaimedFootprintCount = dataObj.intField("unclaimed_footprint_count")
+                ?: dataObj.intField("unclaimed_legacy_count")
+                ?: dataObj.intField("unclaimed_photo_pins")
+                ?: primaryScene.unclaimedFootprintCount,
+            storyArc = (dataObj["story_arc"] as? JsonObject)?.let { arcObj ->
+                decodeStoryArcObject(arcObj)
+            } ?: primaryScene.storyArc,
         )
         GatewayResult.Success(enriched)
+    }
+
+    internal fun decodeStoryArcObject(arcObj: JsonObject): com.companion.space.core.model.MapStoryArc? = with(executor) {
+        val rawChapters = arcObj["chapters"] as? JsonArray ?: return@with null
+        val curIdx = arcObj.intField("current_chapter_index")
+            ?: arcObj.intField("current_index")
+            ?: 0
+        val chapters = rawChapters.mapIndexedNotNull { idx, el ->
+            val obj = el as? JsonObject ?: return@mapIndexedNotNull null
+            val chIdx = obj.intField("day_index")?.minus(1)?.coerceAtLeast(0)
+                ?: obj.intField("index")
+                ?: idx
+            com.companion.space.core.model.MapStoryChapter(
+                index = chIdx,
+                title = obj.stringField("title").orEmpty(),
+                placeName = firstNonBlank(obj.stringField("place_name"), obj.stringField("placeName")).orEmpty(),
+                vignette = firstNonBlank(
+                    obj.stringField("beat_summary"),
+                    obj.stringField("vignette"),
+                    obj.stringField("summary"),
+                ).orEmpty(),
+                completed = obj.booleanField("completed") ?: (idx < curIdx),
+                current = obj.booleanField("current") ?: (idx == curIdx),
+            )
+        }
+        if (chapters.isEmpty()) return@with null
+        val title = arcObj.stringField("title").orEmpty()
+        val subtitle = firstNonBlank(
+            arcObj.stringField("badge_label"),
+            arcObj.stringField("subtitle"),
+        ).orEmpty()
+        com.companion.space.core.model.MapStoryArc(
+            arcId = firstNonBlank(arcObj.stringField("arc_id"), arcObj.stringField("arcId")).orEmpty(),
+            title = title,
+            subtitle = subtitle,
+            currentIndex = curIdx.coerceIn(0, chapters.lastIndex),
+            chapters = chapters,
+        )
     }
 
     fun extractBundleRevisionEtag(rawBody: String): String? {
