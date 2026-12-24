@@ -279,14 +279,23 @@ class V110FlagshipSuiteTest {
         assertEquals(WidgetActionRouting.ACTION_OPEN_POSTCARD, WidgetActionRouting.resolvePostcardPrimaryAction(true).quickAction)
         assertEquals(WidgetActionRouting.ACTION_OPEN_NOTEBOOK, WidgetActionRouting.resolvePostcardPrimaryAction(false).quickAction)
 
-        // #5 Micro-story arc fallback always yields structured 3+ chapter arc
-        val arc = MapStoryArcResolver.resolveOrFallback(
-            serverArc = null,
-            scene = null,
-            presence = com.companion.space.core.model.CompanionPresence(localCity = "维也纳", placeName = "中央咖啡馆"),
+        // #5 Micro-story arc resolver NEVER fabricates fake local arcs when serverArc is null
+        assertNull(
+            MapStoryArcResolver.resolveOrFallback(
+                serverArc = null,
+                scene = null,
+                presence = com.companion.space.core.model.CompanionPresence(localCity = "维也纳", placeName = "中央咖啡馆"),
+            ),
         )
-        assertTrue(arc.chapters.size >= 3)
-        assertTrue(arc.title.contains("维也纳"))
+        val serverArc = com.companion.space.core.model.MapStoryArc(
+            arcId = "arc_vienna_tokyo",
+            title = "维也纳至东京的琴音之旅",
+            currentIndex = 0,
+            chapters = listOf(
+                com.companion.space.core.model.MapStoryChapter(index = 0, title = "礼堂的告别", placeName = "金色大厅", vignette = "把最后一个和弦留在木质回声里"),
+            ),
+        )
+        assertEquals(serverArc, MapStoryArcResolver.resolve(serverArc))
     }
 
     @Test

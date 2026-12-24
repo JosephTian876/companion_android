@@ -2,6 +2,7 @@ package com.companion.space.feature.map
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,12 +12,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,20 +25,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,10 +51,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,21 +64,20 @@ import androidx.compose.ui.unit.dp
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.MapSceneState
 import com.companion.space.core.model.MapStoryArc
-import com.companion.space.core.model.MapStoryArcResolver
 import com.companion.space.core.model.WindowMicroInteraction
 import com.companion.space.ui.components.CardHeaderRhythmSpec
-import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.CompactCircleIconButton
 import com.companion.space.ui.components.CompanionAvatar
 import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.theme.BotanicalAtmosphereCanvas
+import com.companion.space.ui.theme.BotanicalMotion
 import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 
 /**
  * Decision 4 #1:「推窗见她」Botanical Warm Paper Atmospheric Window with 3 afterglow micro-interactions
- * (`递热饮` / `轻轻碰她` / `寄此刻`), zero heavy WebGL cold start!
+ * (`递热饮` / `轻轻碰她` / `寄此刻`) and on-demand quick-chat trigger, zero heavy WebGL cold start!
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -91,9 +92,9 @@ internal fun WindowPeerAtmosphereCard(
     onRefreshScene: () -> Unit,
     onSendMicroInteraction: (WindowMicroInteraction) -> Unit,
     onOpenIndoor: () -> Unit,
+    onOpenQuickChat: () -> Unit = {},
 ) {
     val colors = BotanicalTheme.colors
-    var ambientSoundOn by remember { mutableStateOf(false) }
     val avatarUrl = customAvatarPath.trim().ifBlank { presence.avatarUrl }
 
     GlassCard(
@@ -102,101 +103,90 @@ internal fun WindowPeerAtmosphereCard(
         contentPadding = PaddingValues(0.dp),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
+            // Soft corner ambient wash only (showParticles = false avoids stray dots over warm paper typography)
             BotanicalAtmosphereCanvas(
                 weather = presence.weather,
                 enabled = true,
                 isOnline = true,
+                showParticles = false,
                 modifier = Modifier.matchParentSize(),
             )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    CompanionAvatar(
+                        avatarUrl = avatarUrl,
+                        roleName = roleName,
+                        isPaired = true,
+                        modifier = Modifier.size(44.dp),
+                    )
+                    Column(
                         modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        CompanionAvatar(
-                            avatarUrl = avatarUrl,
-                            roleName = roleName,
-                            isPaired = true,
-                            modifier = Modifier.size(44.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = "推窗见${roleName}",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = colors.warmLampSoft,
-                                    border = BorderStroke(0.75.dp, colors.warmLampBorder),
-                                ) {
-                                    Text(
-                                        text = "此刻小窗",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.warmLamp,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            val locPath = listOf(
-                                scene?.city.orEmpty().ifBlank { presence.localCity },
-                                scene?.placeName.orEmpty().ifBlank { presence.placeName },
-                                scene?.roomName.orEmpty().ifBlank { presence.room },
-                            ).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "窗边陪伴空间" }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
                             Text(
-                                text = locPath,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accentPrimary,
+                                text = "推窗见${roleName}",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        CompactCircleIconButton(onClick = { ambientSoundOn = !ambientSoundOn }) {
-                            Icon(
-                                imageVector = if (ambientSoundOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                                contentDescription = if (ambientSoundOn) "关闭轻白噪音" else "开启窗外氛围音",
-                                tint = if (ambientSoundOn) colors.warmLamp else colors.textSecondary,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                        CompactCircleIconButton(onClick = onRefreshScene) {
-                            if (isSceneLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.accentPrimary,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "刷新此刻小窗",
-                                    tint = colors.accentPrimary,
-                                    modifier = Modifier.size(CardHeaderRhythmSpec.CircleIconGlyphSize),
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.warmLampSoft,
+                                border = BorderStroke(0.75.dp, colors.warmLampBorder),
+                            ) {
+                                Text(
+                                    text = "此刻小窗",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.warmLamp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
                             }
+                        }
+                        val locPath = listOf(
+                            scene?.city.orEmpty().ifBlank { presence.localCity },
+                            scene?.placeName.orEmpty().ifBlank { presence.placeName },
+                            scene?.roomName.orEmpty().ifBlank { presence.room },
+                        ).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "窗边陪伴空间" }
+                        Text(
+                            text = locPath,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.accentPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    CompactCircleIconButton(onClick = onRefreshScene) {
+                        if (isSceneLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentPrimary,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "刷新此刻小窗",
+                                tint = colors.accentPrimary,
+                                modifier = Modifier.size(CardHeaderRhythmSpec.CircleIconGlyphSize),
+                            )
                         }
                     }
                 }
@@ -209,9 +199,11 @@ internal fun WindowPeerAtmosphereCard(
                 ).filter { it.isNotBlank() }.joinToString(" · ")
                 if (atmosphereLine.isNotBlank()) {
                     Text(
-                        text = if (ambientSoundOn) "$atmosphereLine · 窗边氛围音已开启" else atmosphereLine,
+                        text = atmosphereLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
@@ -219,7 +211,7 @@ internal fun WindowPeerAtmosphereCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(MaterialTheme.shapes.medium)
-                        .background(colors.surfaceElevated.copy(alpha = 0.92f))
+                        .background(colors.surfaceElevated.copy(alpha = 0.94f))
                         .border(1.dp, colors.hairlineRim, MaterialTheme.shapes.medium)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
@@ -231,10 +223,10 @@ internal fun WindowPeerAtmosphereCard(
                     )
                 }
 
-                // 3 Tactile Afterglow Micro-Interaction Pills (afterglow.record -> natural QQ chat recall!)
+                // 3 Tactile Afterglow Micro-Interaction Pills (afterglow.record -> natural chat recall!)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "隔空轻互动（直连对话余韵记忆）",
+                        text = "轻触即达 · 记入此刻余韵",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textTertiary,
                     )
@@ -283,17 +275,52 @@ internal fun WindowPeerAtmosphereCard(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     OutlinedButton(
-                        onClick = onOpenIndoor,
-                        shape = MaterialTheme.shapes.small,
-                        border = BorderStroke(1.dp, colors.accentBorder),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        onClick = onOpenQuickChat,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, colors.hairlineRim),
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
                     ) {
-                        Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ChatBubbleOutline,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("走进室内平面图", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text(
+                            text = "轻聊",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenIndoor,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Home,
+                            contentDescription = null,
+                            tint = colors.accentPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "走进室内平面图",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accentPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
@@ -302,32 +329,35 @@ internal fun WindowPeerAtmosphereCard(
 }
 
 /**
- * Decision 4 #5: Lightweight 3–5 chapter Micro-Story Arc strip replacing repetitive templates.
+ * Decision 4 #5: Collapsible 1-line Micro-Story Arc strip shown ONLY when the server provides
+ * an active serialized story arc (never fabricated locally). Starts collapsed by default.
  */
 @Composable
 internal fun MapStoryArcStrip(
-    scene: MapSceneState?,
-    presence: CompanionPresence,
+    arc: MapStoryArc,
     modifier: Modifier = Modifier,
 ) {
+    if (arc.chapters.isEmpty()) return
     val colors = BotanicalTheme.colors
-    val arc: MapStoryArc = remember(scene?.storyArc, scene?.placeName, scene?.narrative, presence.localCity, presence.shortQuote) {
-        MapStoryArcResolver.resolveOrFallback(scene?.storyArc, scene, presence)
-    }
     var selectedChapterIdx by remember(arc.arcId, arc.currentIndex) {
-        mutableIntStateOf(arc.currentIndex.coerceIn(0, (arc.chapters.size - 1).coerceAtLeast(0)))
+        mutableIntStateOf(arc.currentIndex.coerceIn(0, arc.chapters.lastIndex))
     }
-    var expanded by remember { mutableStateOf(true) }
+    var expanded by rememberSaveable(arc.arcId) { mutableStateOf(false) }
     val activeChapter = arc.chapters.getOrNull(selectedChapterIdx)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = BotanicalMotion.spatialFast(),
+        label = "story_arc_chevron_rot",
+    )
 
     GlassCard(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(),
         containerColor = colors.frostedCard,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -344,7 +374,7 @@ internal fun MapStoryArcStrip(
                         imageVector = Icons.Rounded.AutoStories,
                         contentDescription = null,
                         tint = colors.accentPrimary,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = arc.title,
@@ -352,6 +382,7 @@ internal fun MapStoryArcStrip(
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     Text(
                         text = "· 第 ${selectedChapterIdx + 1}/${arc.chapters.size} 幕",
@@ -361,14 +392,17 @@ internal fun MapStoryArcStrip(
                         softWrap = false,
                     )
                 }
-                Text(
-                    text = if (expanded) "收起" else "展开",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = colors.accentPrimary,
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "收起剧情篇章" else "展开剧情篇章",
+                    tint = colors.accentPrimary,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
                 )
             }
 
-            if (expanded && arc.chapters.isNotEmpty()) {
+            if (expanded) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -438,11 +472,13 @@ internal fun MapStoryArcStrip(
                                 color = colors.accentPrimary,
                             )
                         }
-                        Text(
-                            text = ch.vignette,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary,
-                        )
+                        if (ch.vignette.isNotBlank()) {
+                            Text(
+                                text = ch.vignette,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary,
+                            )
+                        }
                     }
                 }
             }

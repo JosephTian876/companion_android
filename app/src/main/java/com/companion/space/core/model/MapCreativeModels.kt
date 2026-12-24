@@ -286,56 +286,18 @@ data class MapStoryArc(
 )
 
 object MapStoryArcResolver {
+    /**
+     * Resolves an authoritative server-provided [MapStoryArc] when it has at least one chapter.
+     * Never fabricates boilerplate local arcs when the server has no active story arc.
+     */
+    fun resolve(serverArc: MapStoryArc?): MapStoryArc? =
+        serverArc?.takeIf { it.chapters.isNotEmpty() }
+
     fun resolveOrFallback(
         serverArc: MapStoryArc?,
-        scene: MapSceneState?,
-        presence: CompanionPresence,
-    ): MapStoryArc {
-        if (serverArc != null && serverArc.chapters.isNotEmpty()) {
-            return serverArc
-        }
-        val city = scene?.city?.takeIf { it.isNotBlank() }
-            ?: presence.localCity.takeIf { it.isNotBlank() }
-            ?: "双城小镇"
-        val activePlace = scene?.placeName?.takeIf { it.isNotBlank() }
-            ?: presence.placeName.takeIf { it.isNotBlank() }
-            ?: "书房窗边"
-        val activeQuote = scene?.narrative?.takeIf { it.isNotBlank() }
-            ?: presence.shortQuote.takeIf { it.isNotBlank() }
-            ?: "午后的光线轻轻落在桌面，记下今天想分享给你的小事。"
-        return MapStoryArc(
-            arcId = "local_daily_arc",
-            title = "${city}日常漫游记",
-            subtitle = "连续篇章 · 随日程与天气自然推进",
-            currentIndex = 1,
-            chapters = listOf(
-                MapStoryChapter(
-                    index = 0,
-                    title = "晨光起笔",
-                    placeName = "${city}公寓",
-                    vignette = "拉开窗帘看看今天的云层与风向，顺手泡一壶热茶。",
-                    completed = true,
-                    current = false,
-                ),
-                MapStoryChapter(
-                    index = 1,
-                    title = "此刻停留",
-                    placeName = activePlace,
-                    vignette = activeQuote,
-                    completed = false,
-                    current = true,
-                ),
-                MapStoryChapter(
-                    index = 2,
-                    title = "夜色寄信",
-                    placeName = "灯火归途",
-                    vignette = "把今日的街角光影冲印成一张明信片，静静留在时光墙里。",
-                    completed = false,
-                    current = false,
-                ),
-            ),
-        )
-    }
+        @Suppress("UNUSED_PARAMETER") scene: MapSceneState? = null,
+        @Suppress("UNUSED_PARAMETER") presence: CompanionPresence? = null,
+    ): MapStoryArc? = resolve(serverArc)
 }
 
 /**

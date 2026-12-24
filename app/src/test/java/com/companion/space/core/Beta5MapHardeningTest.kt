@@ -317,8 +317,8 @@ class Beta5MapHardeningTest {
     }
 
     @Test
-    fun mapGpsHudPolicy_collapsesInLiveGlobePreservesFallbackInlineAndAdaptsTo360dpAndLargeFonts() {
-        // Live 3D Earth mode: inline full bar hidden (~40dp freed), compact pill shown, overlay toggles
+    fun mapGpsHudPolicy_usesUnifiedSingleRowHeaderAcrossAllModesAndAdaptsTo360dpAndLargeFonts() {
+        // Unified 1-row 48dp header across BOTH live 3D Earth AND native fallback cards (inline 2-row bar retired!)
         assertFalse(MapGpsHudPolicy.shouldShowInlineFullBar(showLiveGlobeLayer = true))
         assertTrue(MapGpsHudPolicy.shouldShowCompactHeaderPill(showLiveGlobeLayer = true))
         assertFalse(
@@ -334,10 +334,16 @@ class Beta5MapHardeningTest {
             ),
         )
 
-        // Native fallback card mode: full inline GPS HUD bar always visible, overlay never shown
-        assertTrue(MapGpsHudPolicy.shouldShowInlineFullBar(showLiveGlobeLayer = false))
-        assertFalse(MapGpsHudPolicy.shouldShowCompactHeaderPill(showLiveGlobeLayer = false))
+        // Native card mode ALSO uses the unified single-row compact pill + on-demand spring overlay (~84dp reclaimed!)
+        assertFalse(MapGpsHudPolicy.shouldShowInlineFullBar(showLiveGlobeLayer = false))
+        assertTrue(MapGpsHudPolicy.shouldShowCompactHeaderPill(showLiveGlobeLayer = false))
         assertFalse(
+            MapGpsHudPolicy.shouldShowExpandedOverlay(
+                showLiveGlobeLayer = false,
+                isExpandedInLiveGlobe = false,
+            ),
+        )
+        assertTrue(
             MapGpsHudPolicy.shouldShowExpandedOverlay(
                 showLiveGlobeLayer = false,
                 isExpandedInLiveGlobe = true,
@@ -493,16 +499,24 @@ class Beta5MapHardeningTest {
 
     @Test
     fun gpsOverlayStateMachine_collapsesAcrossScrimBackTabSwitchLightCardAndLeavePaths() {
-        // 1. Toggle in native fallback card stays collapsed (no overlay in light card mode)
+        // 1. Toggle in native fallback card ALSO expands on-demand overlay with scrim + predictive back intercept
         val lightCardToggle = MapGpsHudPolicy.reduceOverlayToggle(
             current = MapGpsHudPolicy.GpsOverlayState(),
             showLiveGlobeLayer = false,
         )
-        assertFalse(lightCardToggle.isExpanded)
+        assertTrue(lightCardToggle.isExpanded)
+        assertTrue(
+            MapGpsHudPolicy.shouldActivateDismissScrimAndBackIntercept(
+                showLiveGlobeLayer = false,
+                isExpandedInLiveGlobe = lightCardToggle.isExpanded,
+                isAnyModalSheetOpen = false,
+            ),
+        )
         assertFalse(
             MapGpsHudPolicy.shouldActivateDismissScrimAndBackIntercept(
                 showLiveGlobeLayer = false,
-                isExpandedInLiveGlobe = true,
+                isExpandedInLiveGlobe = lightCardToggle.isExpanded,
+                isAnyModalSheetOpen = true,
             ),
         )
 

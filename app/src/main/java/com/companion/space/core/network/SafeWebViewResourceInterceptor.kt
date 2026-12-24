@@ -93,6 +93,17 @@ object SafeWebViewProxyHelper {
     }
 
     /**
+     * Returns `true` strictly for hashed frontend bundle chunks (`/dist/chunks/...`) or the
+     * bundle entrypoint (`/dist/boot.js`) whose HTTP >= 400 failure indicates stale WebView cache
+     * split-brain after a frontend rebuild.
+     */
+    fun isBundleChunkOrBootUrl(url: String): Boolean {
+        val path = extractNormalizedPath(url)
+        if (path.isEmpty()) return false
+        return path.contains("/dist/chunks/") || path.endsWith("/dist/boot.js")
+    }
+
+    /**
      * Returns `true` strictly for `/map/` main-frame HTML document requests (`/map`, `/map/`,
      * `/map/index.html`, `/map/index.htm`). Versioned JS/CSS (`?v=...`), fonts, API JSON, and
      * vector/raster tiles always return `false` so their caches remain hot.

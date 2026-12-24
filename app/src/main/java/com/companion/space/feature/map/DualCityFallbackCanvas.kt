@@ -516,33 +516,6 @@ fun DualCityFallbackCanvas(
                         )
                     }
                 }
-            } else if (showOpenEarthPill) {
-                Surface(
-                    onClick = onOpenLiveEarth,
-                    shape = CircleShape,
-                    color = colors.accentSoft,
-                    border = BorderStroke(1.dp, colors.accentBorder),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Public,
-                            contentDescription = "切换实景地球",
-                            tint = colors.accentPrimary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = "实景地球",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.accentPrimary,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
             }
         }
 

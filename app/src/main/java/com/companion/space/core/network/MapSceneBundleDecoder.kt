@@ -106,34 +106,67 @@ internal class MapSceneBundleDecoder(
                 ?: dataObj.intField("unclaimed_legacy_count")
                 ?: dataObj.intField("unclaimed_photo_pins")
                 ?: primaryScene.unclaimedFootprintCount,
-            storyArc = (dataObj["story_arc"] as? JsonObject)?.let { arcObj ->
-                decodeStoryArcObject(arcObj)
-            } ?: primaryScene.storyArc,
+            storyArc = if (dataObj.containsKey("story_arc")) {
+                (dataObj["story_arc"] as? JsonObject)?.let(::decodeStoryArcObject)
+            } else {
+                extractStoryArc(dataObj) ?: primaryScene.storyArc
+            },
         )
         GatewayResult.Success(enriched)
     }
 
+    private fun extractStoryArc(container: JsonObject): com.companion.space.core.model.MapStoryArc? {
+        val direct = container["story_arc"] as? JsonObject
+        if (direct != null) {
+            return decodeStoryArcObject(direct)
+        }
+        val nestedCandidates = listOf(
+            container["scene_snapshot"] as? JsonObject,
+            container["scene"] as? JsonObject,
+            container["snapshot"] as? JsonObject,
+            container["state"] as? JsonObject,
+            container["bootstrap"] as? JsonObject,
+        )
+        for (candidate in nestedCandidates) {
+            val arcObj = candidate?.get("story_arc") as? JsonObject ?: continue
+            decodeStoryArcObject(arcObj)?.let { return it }
+        }
+        return null
+    }
+
     internal fun decodeStoryArcObject(arcObj: JsonObject): com.companion.space.core.model.MapStoryArc? = with(executor) {
+        if (arcObj.booleanField("active") == false) return@with null
         val rawChapters = arcObj["chapters"] as? JsonArray ?: return@with null
-        val curIdx = arcObj.intField("current_chapter_index")
-            ?: arcObj.intField("current_index")
-            ?: 0
+        if (rawChapters.isEmpty()) return@with null
+        val curIdx = (
+            arcObj.intField("current_chapter_index")
+                ?: arcObj.intField("current_index")
+                ?: 0
+            ).coerceIn(0, rawChapters.lastIndex)
+        val topDisplayBeat = arcObj.stringField("display_beat")?.trim()?.takeIf { it.isNotEmpty() }
+        val isNightWhisper = arcObj.booleanField("is_night_whisper") == true
         val chapters = rawChapters.mapIndexedNotNull { idx, el ->
             val obj = el as? JsonObject ?: return@mapIndexedNotNull null
             val chIdx = obj.intField("day_index")?.minus(1)?.coerceAtLeast(0)
                 ?: obj.intField("index")
                 ?: idx
+            val isCurrentChapter = obj.booleanField("current") ?: (idx == curIdx)
+            val vignette = firstNonBlank(
+                if (isCurrentChapter) topDisplayBeat else null,
+                obj.stringField("display_beat"),
+                if (isCurrentChapter && isNightWhisper) obj.stringField("night_whisper") else null,
+                obj.stringField("beat_summary"),
+                obj.stringField("vignette"),
+                obj.stringField("summary"),
+                obj.stringField("night_whisper"),
+            ).orEmpty()
             com.companion.space.core.model.MapStoryChapter(
                 index = chIdx,
                 title = obj.stringField("title").orEmpty(),
                 placeName = firstNonBlank(obj.stringField("place_name"), obj.stringField("placeName")).orEmpty(),
-                vignette = firstNonBlank(
-                    obj.stringField("beat_summary"),
-                    obj.stringField("vignette"),
-                    obj.stringField("summary"),
-                ).orEmpty(),
+                vignette = vignette,
                 completed = obj.booleanField("completed") ?: (idx < curIdx),
-                current = obj.booleanField("current") ?: (idx == curIdx),
+                current = isCurrentChapter,
             )
         }
         if (chapters.isEmpty()) return@with null
@@ -320,6 +353,10 @@ internal class MapSceneBundleDecoder(
             terrainStyle = pickStr { it.terrainStyle }.ifBlank { "coastal" },
             virtualNodes = nodes,
             virtualRoutes = routes,
+            unclaimedFootprintCount = sources.firstOrNull { it.unclaimedFootprintCount > 0 }?.unclaimedFootprintCount ?: 0,
+            storyArc = sources.firstNotNullOfOrNull { it.storyArc },
+            tourFogMilestones = sources.firstOrNull { it.tourFogMilestones.isNotEmpty() }?.tourFogMilestones.orEmpty(),
+            recentPostcards = sources.firstOrNull { it.recentPostcards.isNotEmpty() }?.recentPostcards.orEmpty(),
         )
     }
 
@@ -421,6 +458,13 @@ internal class MapSceneBundleDecoder(
 
                 val virtualNodes = extractVirtualNodes(dataObj, worldObj, currentPlaceId)
                 val virtualRoutes = extractVirtualRoutes(dataObj, vectorMapObj)
+                val decodedStoryArc = extractStoryArc(dataObj) ?: extractStoryArc(sceneObj)
+                val decodedUnclaimedCount = dataObj.intField("unclaimed_footprint_count")
+                    ?: dataObj.intField("unclaimed_legacy_count")
+                    ?: dataObj.intField("unclaimed_photo_pins")
+                    ?: sceneObj.intField("unclaimed_footprint_count")
+                    ?: sceneObj.intField("unclaimed_legacy_count")
+                    ?: 0
 
                 GatewayResult.Success(
                     MapSceneState(
@@ -508,6 +552,8 @@ internal class MapSceneBundleDecoder(
                         ).orEmpty().ifBlank { "coastal" },
                         virtualNodes = virtualNodes,
                         virtualRoutes = virtualRoutes,
+                        unclaimedFootprintCount = decodedUnclaimedCount,
+                        storyArc = decodedStoryArc,
                     ),
                 )
             }

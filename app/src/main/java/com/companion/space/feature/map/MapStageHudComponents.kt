@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -273,10 +274,15 @@ private fun MapStageSelector(
                     .weight(1f)
                     .fillMaxHeight()
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .selectable(selected = isSelected, role = Role.Tab) { onSelectSegment(segment) }
                     .padding(3.dp)
                     .clip(CircleShape)
                     .background(bgColor)
+                    .selectable(
+                        selected = isSelected,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Tab,
+                    ) { onSelectSegment(segment) }
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {

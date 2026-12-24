@@ -211,6 +211,48 @@ class Auth401RecoveryTracker(
 }
 
 /**
+ * Pure JVM-testable single-shot guarded recovery tracker for stale-bundle `/dist/chunks/` or
+ * `/dist/boot.js` HTTP >= 400 errors. Allows at most ONE cache-clearing reload per 5-minute window
+ * so stale Chromium caches self-heal automatically without ever looping infinitely.
+ */
+class ChunkCacheRecoveryTracker(
+    private val windowMs: Long = DEFAULT_WINDOW_MS,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private var lastRecoveryAtMs: Long = Long.MIN_VALUE
+    private var inFlight: Boolean = false
+
+    @Synchronized
+    fun tryAcquire(nowMs: Long = clockMs()): Boolean {
+        if (inFlight) return false
+        if (lastRecoveryAtMs != Long.MIN_VALUE && (nowMs - lastRecoveryAtMs) in 0L until windowMs) {
+            return false
+        }
+        inFlight = true
+        lastRecoveryAtMs = nowMs
+        return true
+    }
+
+    @Synchronized
+    fun onCompleted() {
+        inFlight = false
+    }
+
+    @Synchronized
+    fun reset() {
+        inFlight = false
+        lastRecoveryAtMs = Long.MIN_VALUE
+    }
+
+    @Synchronized
+    fun isInFlight(): Boolean = inFlight
+
+    companion object {
+        const val DEFAULT_WINDOW_MS: Long = 5 * 60_000L
+    }
+}
+
+/**
  * Pure JVM-testable JS builders for 0ms native-to-WebView view switching and fallback view-sync hook.
  */
 object RetainedMapWebViewHelper {
@@ -690,6 +732,8 @@ class RetainedMapWebViewHost(
         cooldownMs = AUTH_401_RECOVERY_COOLDOWN_MS,
     )
 
+    internal val chunkCacheRecoveryTracker: ChunkCacheRecoveryTracker = ChunkCacheRecoveryTracker()
+
     internal var webViewFactoryForTest: ((Context) -> WebView)? = null
 
     internal var cookieFlushObserverForTest: (() -> Unit)? = null
@@ -1093,8 +1137,8 @@ class RetainedMapWebViewHost(
     }
 
     /**
-     * Explicit user-triggered "重新加载 3D 地图" recovery that resets the exponential retry cap
-     * and recreates a fresh WebView cleanly.
+     * Explicit user-triggered "重新加载 3D 地图" recovery that clears WebView HTTP disk cache,
+     * resets recovery guards, and forces a clean reload so stale cached entrypoints always heal.
      */
     fun manualRecoverRenderer(
         rawUrl: String? = null,
@@ -1103,6 +1147,7 @@ class RetainedMapWebViewHost(
     ) {
         autoRecoveryJob?.cancel()
         autoRecoveryJob = null
+        chunkCacheRecoveryTracker.reset()
         val targetUrl = rawUrl?.takeIf { it.isNotBlank() } ?: lastRequestedUrl
         val validator = validateUrlOnIo ?: validateUrlProvider
         val cookiePrimer = primeCookiesOnIo ?: primeCookiesProvider
@@ -1116,12 +1161,48 @@ class RetainedMapWebViewHost(
             )
         }
         if (targetUrl != null && validator != null && cookiePrimer != null) {
-            ensureLoaded(
+            ensureLoadedInternal(
                 rawUrl = targetUrl,
                 validateUrlOnIo = validator,
                 primeCookiesOnIo = cookiePrimer,
                 forceReload = true,
+                resetAuth401Counter = true,
+                clearCacheBeforeLoad = true,
             )
+        } else {
+            runCatching { webView?.clearCache(true) }
+        }
+    }
+
+    /**
+     * Guarded single-shot cache-busting recovery when a lazy `/dist/chunks/` asset or `/dist/boot.js`
+     * returns HTTP >= 400 (even after `isMapReady == true`), healing immutable-cache split-brain
+     * at most once per 5-minute window so it never loops infinitely.
+     */
+    internal fun triggerChunkCacheRecovery(status: Int, failedUrl: String): Boolean {
+        if (webView == null) return false
+        val targetUrl = lastRequestedUrl?.takeIf { it.isNotBlank() } ?: return false
+        val validator = validateUrlProvider ?: return false
+        val cookiePrimer = primeCookiesProvider ?: return false
+        if (!chunkCacheRecoveryTracker.tryAcquire()) return false
+        return try {
+            runCatching {
+                Log.w(
+                    LOG_TAG,
+                    "Detected HTTP $status on bundle asset ($failedUrl); clearing WebView cache and reloading once",
+                )
+            }
+            ensureLoadedInternal(
+                rawUrl = targetUrl,
+                validateUrlOnIo = validator,
+                primeCookiesOnIo = cookiePrimer,
+                forceReload = true,
+                resetAuth401Counter = false,
+                clearCacheBeforeLoad = true,
+            )
+            true
+        } finally {
+            chunkCacheRecoveryTracker.onCompleted()
         }
     }
 
@@ -1141,6 +1222,7 @@ class RetainedMapWebViewHost(
             primeCookiesOnIo = primeCookiesOnIo,
             forceReload = forceReload,
             resetAuth401Counter = true,
+            clearCacheBeforeLoad = false,
         )
     }
 
@@ -1150,6 +1232,7 @@ class RetainedMapWebViewHost(
         primeCookiesOnIo: suspend () -> List<Pair<String, String>>?,
         forceReload: Boolean,
         resetAuth401Counter: Boolean,
+        clearCacheBeforeLoad: Boolean = false,
     ) {
         val normalized = SafeWebViewProxyHelper.stripTokenQueryParam(
             SafeWebViewProxyHelper.normalizeMapProxyUrl(rawUrl),
@@ -1268,6 +1351,9 @@ class RetainedMapWebViewHost(
                 return@launch
             }
             val wv = getOrCreateWebView()
+            if (clearCacheBeforeLoad) {
+                runCatching { wv.clearCache(true) }
+            }
             if (resetAuth401Counter) {
                 auth401Tracker.reset()
             }
@@ -1380,6 +1466,7 @@ class RetainedMapWebViewHost(
         validateUrlProvider = null
         lastCookiePrimedAtMs = 0L
         auth401Tracker.reset()
+        chunkCacheRecoveryTracker.reset()
         cookieSites.forEach { site ->
             runCatching { CookieManager.getInstance().setCookie(site, "mc_map_sid=; Path=/map; Max-Age=0; HttpOnly") }
         }
@@ -2013,8 +2100,18 @@ class RetainedMapWebViewHost(
                     val status = errorResponse?.statusCode ?: 0
                     val reqUrl = request?.url?.toString().orEmpty()
                     val isMainFrame = request?.isForMainFrame == true
-                    if (status == 401 && SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, reqUrl)) {
+                    val isSameOrigin = SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, reqUrl)
+                    if (status == 401 && isSameOrigin) {
                         triggerAuthRecoveryOn401(isMainFrame = isMainFrame)
+                    }
+                    if (!isMainFrame &&
+                        status >= 400 &&
+                        isSameOrigin &&
+                        SafeWebViewProxyHelper.isBundleChunkOrBootUrl(reqUrl)
+                    ) {
+                        if (triggerChunkCacheRecovery(status = status, failedUrl = reqUrl)) {
+                            return
+                        }
                     }
                     if (status >= 400 && SafeWebViewProxyHelper.isCriticalAssetUrl(
                             url = reqUrl,

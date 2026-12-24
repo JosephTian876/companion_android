@@ -130,21 +130,20 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.space.core.location.LocationHudFormatter
 import com.companion.space.core.location.LocationLiveTelemetry
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import com.companion.space.core.model.IndoorRoomLayout
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.LocationSnapshot
+import com.companion.space.core.model.MapStoryArcResolver
 import com.companion.space.feature.home.TravelPlanSheet
 import com.companion.space.ui.components.CardHeaderRhythmSpec
 import com.companion.space.ui.components.FloatingNavIslandMetrics
 import com.companion.space.ui.components.CompactActionPill
 import com.companion.space.ui.components.CompactCircleIconButton
 import com.companion.space.ui.components.GlassCard
-import com.companion.space.ui.components.LiveGpsStatusChip
-import com.companion.space.ui.components.PrivacyBadge
-import com.companion.space.ui.components.QuickLocationUploadButton
-import kotlinx.coroutines.delay
 import com.companion.space.ui.theme.BotanicalMotion
+import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.theme.BotanicalTheme
 import com.companion.space.ui.theme.CompanionPredictiveBackHandler
@@ -948,13 +947,6 @@ fun MapStageScreen(
                                 }
                             }
 
-                            item(key = "story_arc_strip_map") {
-                                MapStoryArcStrip(
-                                    scene = state.sceneState,
-                                    presence = state.presence,
-                                )
-                            }
-
                             item(key = "dual_city_fallback") {
                                 DualCityFallbackCanvas(
                                     roleName = state.roleName,
@@ -993,25 +985,41 @@ fun MapStageScreen(
                     MapTopSegment.SCENE -> {
                         NativeSceneStageContent(
                             state = state,
-                            bottomClearance = if (useNavigationRail) mapBottomInset else 96.dp + navBarBottom,
+                            bottomClearance = if (useNavigationRail) mapBottomInset + 20.dp else 116.dp + navBarBottom,
                             onRefreshScene = viewModel::refreshIndoorScene,
                             onOpenIndoor = {
                                 viewModel.selectTopSegment(MapTopSegment.INDOOR, isLiveWebViewActive = false)
                             },
+                            onOpenQuickChat = {
+                                viewModel.openBridgeQuickChat(
+                                    CompanionAndroidBridgeHelper.QuickChatContext(
+                                        placeName = state.sceneState?.placeName.orEmpty().ifBlank { state.presence.placeName },
+                                        promptHint = "",
+                                    ),
+                                )
+                            },
                             onSendMicroInteraction = viewModel::sendWindowMicroInteraction,
                             onTriggerAction = viewModel::triggerSceneAction,
-                            onSendChat = viewModel::sendSceneChat,
                         )
                     }
 
                     MapTopSegment.INDOOR -> {
                         IndoorStageContent(
                             state = state,
-                            bottomClearance = if (useNavigationRail) mapBottomInset else 96.dp + navBarBottom,
+                            bottomClearance = if (useNavigationRail) mapBottomInset + 20.dp else 116.dp + navBarBottom,
                             onRefreshScene = viewModel::refreshIndoorScene,
                             onInviteToRoom = viewModel::inviteCompanionToRoom,
                             onTriggerAction = viewModel::triggerSceneAction,
-                            onSendChat = viewModel::sendSceneChat,
+                            onOpenQuickChat = {
+                                viewModel.openBridgeQuickChat(
+                                    CompanionAndroidBridgeHelper.QuickChatContext(
+                                        placeName = state.sceneState?.roomName.orEmpty()
+                                            .ifBlank { state.sceneState?.placeName.orEmpty() }
+                                            .ifBlank { state.presence.placeName },
+                                        promptHint = "",
+                                    ),
+                                )
+                            },
                         )
                     }
                 }
@@ -1214,91 +1222,74 @@ private fun NativeSceneStageContent(
     bottomClearance: androidx.compose.ui.unit.Dp,
     onRefreshScene: () -> Unit,
     onOpenIndoor: () -> Unit,
+    onOpenQuickChat: () -> Unit,
     onSendMicroInteraction: (com.companion.space.core.model.WindowMicroInteraction) -> Unit,
     onTriggerAction: (com.companion.space.core.model.SceneAction) -> Unit,
-    onSendChat: (String) -> Unit,
 ) {
-    val colors = BotanicalTheme.colors
-    var chatInput by remember { mutableStateOf("") }
     val scene = state.sceneState
+    val realStoryArc = MapStoryArcResolver.resolve(scene?.storyArc)
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(1f)
-            .padding(bottom = bottomClearance),
+            .zIndex(1f),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 10.dp,
+            bottom = bottomClearance,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item(key = "window_peer_card") {
-                WindowPeerAtmosphereCard(
-                    roleName = state.roleName,
-                    presence = state.presence,
-                    customAvatarPath = state.settings.customAvatarPath,
-                    scene = scene,
-                    isSceneLoading = state.isSceneLoading,
-                    isSendingMicroInteraction = state.isSendingMicroInteraction,
-                    lastMicroInteractionFeedback = state.lastMicroInteractionFeedback,
-                    onRefreshScene = onRefreshScene,
-                    onSendMicroInteraction = onSendMicroInteraction,
-                    onOpenIndoor = onOpenIndoor,
-                )
-            }
+        item(key = "window_peer_card") {
+            WindowPeerAtmosphereCard(
+                roleName = state.roleName,
+                presence = state.presence,
+                customAvatarPath = state.settings.customAvatarPath,
+                scene = scene,
+                isSceneLoading = state.isSceneLoading,
+                isSendingMicroInteraction = state.isSendingMicroInteraction,
+                lastMicroInteractionFeedback = state.lastMicroInteractionFeedback,
+                onRefreshScene = onRefreshScene,
+                onSendMicroInteraction = onSendMicroInteraction,
+                onOpenIndoor = onOpenIndoor,
+                onOpenQuickChat = onOpenQuickChat,
+            )
+        }
 
+        if (realStoryArc != null) {
             item(key = "scene_story_arc") {
-                MapStoryArcStrip(
-                    scene = scene,
-                    presence = state.presence,
-                )
+                MapStoryArcStrip(arc = realStoryArc)
             }
+        }
 
-            val actions = scene?.actions.orEmpty()
-            if (actions.isNotEmpty()) {
-                item(key = "scene_extra_actions") {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        actions.forEach { action ->
-                            AssistChip(
-                                onClick = { onTriggerAction(action) },
-                                shape = MaterialTheme.shapes.small,
-                                label = { Text(action.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                            )
-                        }
+        val actions = scene?.actions.orEmpty()
+        if (actions.isNotEmpty()) {
+            item(key = "scene_extra_actions") {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    actions.forEach { action ->
+                        AssistChip(
+                            onClick = { onTriggerAction(action) },
+                            shape = MaterialTheme.shapes.small,
+                            label = { Text(action.label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        )
                     }
-                }
-            }
-
-            if (state.sceneChatMessages.isNotEmpty()) {
-                item(key = "scene_chat_history_tab") {
-                    SceneChatHistoryCard(
-                        roleName = state.roleName,
-                        messages = state.sceneChatMessages,
-                    )
                 }
             }
         }
 
-        SceneLightChatBar(
-            roleName = state.roleName,
-            chatInput = chatInput,
-            isSending = state.isSendingSceneChat,
-            onChatInputChange = { chatInput = it },
-            onSend = {
-                val clean = chatInput.trim()
-                if (clean.isNotBlank()) {
-                    onSendChat(clean)
-                    chatInput = ""
-                }
-            },
-        )
+        if (state.sceneChatMessages.isNotEmpty()) {
+            item(key = "scene_chat_history_tab") {
+                SceneChatHistoryCard(
+                    roleName = state.roleName,
+                    messages = state.sceneChatMessages,
+                )
+            }
+        }
     }
 }
 
@@ -1310,48 +1301,47 @@ private fun IndoorStageContent(
     onRefreshScene: () -> Unit,
     onInviteToRoom: (IndoorRoomLayout, String) -> Unit,
     onTriggerAction: (com.companion.space.core.model.SceneAction) -> Unit,
-    onSendChat: (String) -> Unit,
+    onOpenQuickChat: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
-    var chatInput by remember { mutableStateOf("") }
     val scene = state.sceneState
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(1f)
-            .padding(bottom = bottomClearance),
+            .zIndex(1f),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 10.dp,
+            bottom = bottomClearance,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item(key = "stage_card") {
-                GlassCard(containerColor = colors.frostedCardStrong) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = colors.warmLamp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "${state.roleName}的室内空间",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = colors.textPrimary,
-                            )
-                        }
+        item(key = "stage_card") {
+            GlassCard(
+                containerColor = colors.frostedCardStrong,
+                cornerRadius = BotanicalRadius.Stage,
+                contentPadding = PaddingValues(14.dp),
+            ) {
+                IndoorFloorplanCanvas(
+                    roleName = state.roleName,
+                    companionAvatarUrl = state.presence.avatarUrl,
+                    customAvatarPath = state.settings.customAvatarPath,
+                    currentRoomName = scene?.roomName?.ifBlank { state.presence.room } ?: state.presence.room,
+                    currentRoomId = scene?.roomId.orEmpty(),
+                    currentFloorId = scene?.floorId.orEmpty(),
+                    activeSpaceId = scene?.activeSpaceId.orEmpty(),
+                    liveSceneCaption = scene?.narrative.orEmpty().ifBlank { state.presence.shortQuote },
+                    spaces = scene?.indoorSpaces.orEmpty(),
+                    fallbackBackdropUrl = scene?.backdropImageUrl.orEmpty(),
+                    isBusy = state.isSceneLoading,
+                    onInviteToRoom = onInviteToRoom,
+                    timeLabel = scene?.timeLabel.orEmpty().ifBlank { state.presence.localTimeDisplay },
+                    weatherLabel = scene?.weatherLabel.orEmpty().ifBlank { state.presence.weather.label },
+                    weatherTempC = scene?.weatherTempC ?: state.presence.weather.temperatureC,
+                    fallbackStatusMessage = state.sceneError ?: "点击任意房间可查看陈设或邀请${state.roleName}过来陪伴",
+                    headerTrailingAction = {
                         CompactCircleIconButton(onClick = onRefreshScene) {
                             if (state.isSceneLoading) {
                                 CircularProgressIndicator(
@@ -1368,66 +1358,13 @@ private fun IndoorStageContent(
                                 )
                             }
                         }
-                    }
+                    },
+                    onOpenQuickChat = onOpenQuickChat,
+                )
 
-                    Spacer(modifier = Modifier.height(CardHeaderRhythmSpec.HeaderToBodySpacing))
-
-                    if (scene != null) {
-                        val locationPath = listOf(scene.worldName, scene.placeName, scene.roomName)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" · ")
-                            .ifBlank { state.presence.room.ifBlank { "客厅" } }
-                        Text(
-                            text = locationPath,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.accentPrimary,
-                        )
-                        val atmosphere = listOf(scene.timeLabel, scene.weatherLabel, scene.characterMood)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" · ")
-                        if (atmosphere.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = atmosphere,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = scene.narrative.ifBlank {
-                                state.presence.shortQuote.ifBlank { "房间里灯光很柔和，${state.roleName}正在安静等你。" }
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textPrimary,
-                        )
-                    } else {
-                        Text(
-                            text = state.sceneError ?: "点击任意房间可查看陈设或邀请${state.roleName}过来陪伴",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    IndoorFloorplanCanvas(
-                        roleName = state.roleName,
-                        companionAvatarUrl = state.presence.avatarUrl,
-                        customAvatarPath = state.settings.customAvatarPath,
-                        currentRoomName = scene?.roomName?.ifBlank { state.presence.room } ?: state.presence.room,
-                        currentRoomId = scene?.roomId.orEmpty(),
-                        currentFloorId = scene?.floorId.orEmpty(),
-                        activeSpaceId = scene?.activeSpaceId.orEmpty(),
-                        liveSceneCaption = scene?.narrative.orEmpty(),
-                        spaces = scene?.indoorSpaces.orEmpty(),
-                        fallbackBackdropUrl = scene?.backdropImageUrl.orEmpty(),
-                        isBusy = state.isSceneLoading,
-                        onInviteToRoom = onInviteToRoom,
-                    )
-
-                    val actions = scene?.actions.orEmpty()
-                    Spacer(modifier = Modifier.height(12.dp))
+                val actions = scene?.actions.orEmpty()
+                if (actions.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1443,30 +1380,16 @@ private fun IndoorStageContent(
                     }
                 }
             }
-
-            if (state.sceneChatMessages.isNotEmpty()) {
-                item(key = "scene_chat_history") {
-                    SceneChatHistoryCard(
-                        roleName = state.roleName,
-                        messages = state.sceneChatMessages,
-                    )
-                }
-            }
         }
 
-        SceneLightChatBar(
-            roleName = state.roleName,
-            chatInput = chatInput,
-            isSending = state.isSendingSceneChat,
-            onChatInputChange = { chatInput = it },
-            onSend = {
-                val clean = chatInput.trim()
-                if (clean.isNotBlank()) {
-                    onSendChat(clean)
-                    chatInput = ""
-                }
-            },
-        )
+        if (state.sceneChatMessages.isNotEmpty()) {
+            item(key = "scene_chat_history") {
+                SceneChatHistoryCard(
+                    roleName = state.roleName,
+                    messages = state.sceneChatMessages,
+                )
+            }
+        }
     }
 }
 
@@ -1504,22 +1427,22 @@ internal object MapGpsHudPolicy {
         val sawUploadInProgress: Boolean = false,
     )
 
-    /** Inline full GPS HUD strip stays directly mounted in native fallback card mode. */
-    fun shouldShowInlineFullBar(showLiveGlobeLayer: Boolean): Boolean = !showLiveGlobeLayer
+    /** Inline 2-row GPS HUD bar is permanently retired across all Location modes (reclaims ~84dp). */
+    fun shouldShowInlineFullBar(@Suppress("UNUSED_PARAMETER") showLiveGlobeLayer: Boolean): Boolean = false
 
-    /** Compact GPS status pill mounts in the 48dp top bar whenever live 3D Earth is visible. */
-    fun shouldShowCompactHeaderPill(showLiveGlobeLayer: Boolean): Boolean = showLiveGlobeLayer
+    /** Unified single-row 48dp header always shows the compact `[● ±6m ⌄]` GPS status pill. */
+    fun shouldShowCompactHeaderPill(@Suppress("UNUSED_PARAMETER") showLiveGlobeLayer: Boolean): Boolean = true
 
-    /** Expandable GPS overlay opens on tap only while live 3D Earth is active. */
+    /** Expandable spring GPS overlay opens on demand across both native cards and live 3D Earth. */
     fun shouldShowExpandedOverlay(
-        showLiveGlobeLayer: Boolean,
+        @Suppress("UNUSED_PARAMETER") showLiveGlobeLayer: Boolean,
         isExpandedInLiveGlobe: Boolean,
-    ): Boolean = showLiveGlobeLayer && isExpandedInLiveGlobe
+    ): Boolean = isExpandedInLiveGlobe
 
     /**
      * Activates the transparent tap-outside dismissal scrim (`zIndex(3f)`) and dedicated
-     * [CompanionPredictiveBackHandler] only while the live-globe GPS overlay is expanded and
-     * no modal bottom sheet owns the back stack.
+     * [CompanionPredictiveBackHandler] whenever the GPS overlay is expanded and no modal sheet
+     * owns the back stack.
      */
     fun shouldActivateDismissScrimAndBackIntercept(
         showLiveGlobeLayer: Boolean,
@@ -1532,15 +1455,12 @@ internal object MapGpsHudPolicy {
 
     fun reduceOverlayToggle(
         current: GpsOverlayState,
-        showLiveGlobeLayer: Boolean,
-    ): GpsOverlayState {
-        if (!showLiveGlobeLayer) return GpsOverlayState()
-        return GpsOverlayState(
-            isExpanded = !current.isExpanded,
-            pendingCollapseAfterUpload = false,
-            sawUploadInProgress = false,
-        )
-    }
+        @Suppress("UNUSED_PARAMETER") showLiveGlobeLayer: Boolean,
+    ): GpsOverlayState = GpsOverlayState(
+        isExpanded = !current.isExpanded,
+        pendingCollapseAfterUpload = false,
+        sawUploadInProgress = false,
+    )
 
     fun reduceOverlayCollapse(
         current: GpsOverlayState,

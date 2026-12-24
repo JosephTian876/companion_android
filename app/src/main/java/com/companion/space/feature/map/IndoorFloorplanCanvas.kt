@@ -12,8 +12,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,9 +22,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -213,18 +214,52 @@ object IndoorFloorplanModels {
     ): IndoorRoomLayout? = rooms.firstOrNull { r ->
         normX in r.x..(r.x + r.width) && normY in r.y..(r.y + r.height)
     }
+
+    /**
+     * Builds the calm 1-line architectural header subtitle directly beneath the space switcher row,
+     * e.g. `维也纳公寓 · 卧室 · 06:17 晴 6°C · 窗外林荫道`.
+     */
+    fun buildCompactHeaderSubtitle(
+        space: IndoorSpaceLayout,
+        activeRoomName: String,
+        isCompanionOnThisSpace: Boolean,
+        timeLabel: String = "",
+        weatherLabel: String = "",
+        weatherTempC: Double? = null,
+        fallbackMessage: String = "",
+    ): String {
+        val basePlace = space.name.substringBefore("·").trim().ifBlank { space.name.trim() }
+        val roomPart = activeRoomName.trim().takeIf { isCompanionOnThisSpace && it.isNotBlank() && it != basePlace }
+        val weatherCluster = listOfNotNull(
+            timeLabel.trim().takeIf { it.isNotEmpty() },
+            weatherLabel.trim().takeIf { it.isNotEmpty() },
+            weatherTempC?.let { "${it.toInt()}°C" },
+        ).joinToString(" ").takeIf { it.isNotEmpty() }
+        val ambiancePart = space.exteriorLabel.trim().takeIf { it.isNotEmpty() }
+            ?: space.mobileBaseLabel.trim().takeIf { space.isMobileBase && it.isNotEmpty() }
+            ?: space.subtitle.trim().takeIf { it.isNotEmpty() && weatherCluster == null }
+
+        val joined = listOfNotNull(
+            basePlace.takeIf { it.isNotEmpty() },
+            roomPart,
+            weatherCluster,
+            ambiancePart,
+        ).distinct().joinToString(" · ")
+        return joined.ifBlank { fallbackMessage.trim() }
+    }
 }
 
 /**
  * Interactive 1:1 synced architectural Indoor Floorplan Canvas for `室内空间`:
+ * - Canvas-first 2-line compact header: single-row `LazyRow` space switcher + refresh slot on Row 1,
+ *   single calm muted subtitle on Row 2 (hiding single-floor `1层 · 在此` badges to match WebUI!).
  * - Renders the exact live multi-space & multi-floor floorplan from PC `map_companion`
  *   (real room positions/sizes from `viewbox`, flooring patterns, all 16+ modular furniture
  *   items at real coordinates/rotations, doorways, sunlit windows, and mobile base badges).
  * - Respects `backdropMode` (`vector` vs `ai_art` / `custom_image` loaded via Coil).
- * - Animates the companion's circular avatar + name pill smoothly across rooms.
+ * - Animates the companion's circular avatar smoothly across rooms.
  * - Tapping a room inspects it (showing real furniture & caption) and offers `邀她来这间房`.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IndoorFloorplanCanvas(
     roleName: String,
@@ -240,6 +275,12 @@ fun IndoorFloorplanCanvas(
     isBusy: Boolean,
     onInviteToRoom: (room: IndoorRoomLayout, placeId: String) -> Unit,
     modifier: Modifier = Modifier,
+    timeLabel: String = "",
+    weatherLabel: String = "",
+    weatherTempC: Double? = null,
+    fallbackStatusMessage: String = "",
+    headerTrailingAction: (@Composable () -> Unit)? = null,
+    onOpenQuickChat: (() -> Unit)? = null,
 ) {
     val colors = BotanicalTheme.colors
     val density = LocalDensity.current
@@ -306,19 +347,29 @@ fun IndoorFloorplanCanvas(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Space switcher & building header (matches PC `陪伴地图` multi-residence selector!)
-        if (effectiveSpaces.size > 1 || activeSpace.subtitle.isNotBlank() || activeSpace.isMobileBase) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Museum-grade 2-line compact header:
+        // Row 1: single-row horizontal scrollable LazyRow of space pills + compact refresh icon
+        // Row 2: single calm muted 1-line subtitle (place · room · time/weather · exterior)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (effectiveSpaces.size > 1) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        effectiveSpaces.forEach { sp ->
+                        items(effectiveSpaces, key = { it.id }) { sp ->
                             val selected = sp.id == activeSpace.id
+                            val spHasCompanion = isUsingLiveSpaces && activeSpaceId.isNotBlank() && sp.id == activeSpaceId
                             Surface(
                                 onClick = {
                                     selectedSpaceId = sp.id
@@ -331,50 +382,105 @@ fun IndoorFloorplanCanvas(
                                     color = if (selected) colors.accentPrimary else colors.hairlineRim,
                                 ),
                             ) {
-                                Text(
-                                    text = sp.name,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = if (selected) colors.accentPrimary else colors.textSecondary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    if (spHasCompanion) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (selected) colors.accentPrimary else colors.warmLamp),
+                                        )
+                                    }
+                                    Text(
+                                        text = sp.name,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) colors.accentPrimary else colors.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }
+                } else {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (isCompanionOnThisSpace) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accentPrimary),
+                            )
+                        }
+                        Text(
+                            text = activeSpace.name,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                val metaLine = listOfNotNull(
-                    activeSpace.mobileBaseLabel.takeIf { activeSpace.isMobileBase && it.isNotBlank() },
-                    activeSpace.subtitle.takeIf { it.isNotBlank() },
-                ).joinToString(" · ")
-                if (metaLine.isNotBlank()) {
-                    Text(
-                        text = metaLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                headerTrailingAction?.invoke()
+            }
+
+            val compactSubtitle = remember(
+                activeSpace,
+                companionRoom?.name,
+                currentRoomName,
+                isCompanionOnThisSpace,
+                timeLabel,
+                weatherLabel,
+                weatherTempC,
+                fallbackStatusMessage,
+            ) {
+                IndoorFloorplanModels.buildCompactHeaderSubtitle(
+                    space = activeSpace,
+                    activeRoomName = companionRoom?.name ?: currentRoomName,
+                    isCompanionOnThisSpace = isCompanionOnThisSpace,
+                    timeLabel = timeLabel,
+                    weatherLabel = weatherLabel,
+                    weatherTempC = weatherTempC,
+                    fallbackMessage = fallbackStatusMessage,
+                )
+            }
+            if (compactSubtitle.isNotBlank()) {
+                Text(
+                    text = compactSubtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
-        // Floor selector strip (multi-floor support + exterior ambiance label)
-        if (floors.size > 1 || activeSpace.exteriorLabel.isNotBlank()) {
-            Row(
+        // Floor selector strip — strictly hidden when floors.size <= 1 (matches WebUI indoor-studio-controller!)
+        if (floors.size > 1) {
+            LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Layers,
-                    contentDescription = null,
-                    tint = colors.textTertiary,
-                    modifier = Modifier.size(14.dp),
-                )
-                floors.forEach { floor ->
+                item(key = "floor_layers_icon") {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = null,
+                        tint = colors.textTertiary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                items(floors, key = { it.floorId }) { floor ->
                     val selected = floor.floorId == activeFloor.floorId
                     val hasCompanion = floor == confirmedFloor
                     Surface(
@@ -398,20 +504,10 @@ fun IndoorFloorplanCanvas(
                         )
                     }
                 }
-                if (activeSpace.exteriorLabel.isNotBlank()) {
-                    Text(
-                        text = activeSpace.exteriorLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textTertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
             }
         }
 
-        // Architectural Floorplan / AI-or-Custom Backdrop Canvas
+        // Center-Stage Architectural Floorplan / AI-or-Custom Backdrop Canvas
         val canvasOuterBg = if (colors.isDark) Color(0xFF151F1B) else Color(0xFFDADCD5)
         val wallColor = if (colors.isDark) Color(0xFF567367) else Color(0xFF4A4239)
         val furnWood = if (colors.isDark) Color(0xFF6B533C) else Color(0xFFA9825A)
@@ -419,7 +515,7 @@ fun IndoorFloorplanCanvas(
         val furnStroke = if (colors.isDark) Color(0xFF8AA196) else Color(0xFF6D5E4E)
         val plantColor = if (colors.isDark) Color(0xFF5EA67F) else Color(0xFF588A66)
         val sunlightColor = if (colors.isDark) Color(0x2AE5BD79) else Color(0x38F4D49C)
-        val aspect = activeSpace.viewboxAspectRatio.coerceIn(1.15f, 1.62f)
+        val aspect = activeSpace.viewboxAspectRatio.coerceIn(1.05f, 1.48f)
 
         Box(
             modifier = Modifier
@@ -755,6 +851,33 @@ fun IndoorFloorplanCanvas(
                                     maxLines = 1,
                                     softWrap = false,
                                 )
+                            }
+                        } else if (alreadyHere && onOpenQuickChat != null) {
+                            Surface(
+                                onClick = onOpenQuickChat,
+                                shape = CircleShape,
+                                color = colors.frostedCard,
+                                border = BorderStroke(1.dp, colors.hairlineRim),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChatBubbleOutline,
+                                        contentDescription = "轻聊",
+                                        tint = colors.accentPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "轻聊",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }

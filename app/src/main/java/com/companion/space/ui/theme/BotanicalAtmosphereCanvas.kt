@@ -354,6 +354,7 @@ fun BotanicalAtmosphereCanvas(
     modifier: Modifier = Modifier,
     isOnline: Boolean = true,
     respectReducedMotion: Boolean = true,
+    showParticles: Boolean = true,
 ) {
     if (!enabled) return
 
@@ -364,7 +365,7 @@ fun BotanicalAtmosphereCanvas(
             (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
         }.getOrDefault(false)
     }
-    val animate = shouldAnimateAtmosphere(
+    val animate = showParticles && shouldAnimateAtmosphere(
         enabled = true,
         isOnline = isOnline,
         reducedMotion = reducedMotion,
