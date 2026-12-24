@@ -367,16 +367,6 @@ fun DualCityTileMapCanvas(
             }
         }
 
-        val sources = loaded.values.map { it.attribution }.distinct()
-        Text(
-            text = sources.joinToString(" · ").ifBlank { "本地示意图" },
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-            modifier = Modifier.align(Alignment.BottomStart)
-                .background(Color.Black.copy(alpha = 0.75f))
-                .padding(horizontal = 6.dp, vertical = 3.dp),
-        )
-
         // Top-left subtle compass reset button when rotated away from North
         MapCompassResetButton(
             rotationDeg = camera.rotationDeg,

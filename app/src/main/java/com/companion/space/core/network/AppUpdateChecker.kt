@@ -68,6 +68,11 @@ object AboutMetadata {
         "Glance",
         "Room",
     )
+
+    val GEOSPATIAL_ATTRIBUTIONS: List<Pair<String, String>> = listOf(
+        "OpenStreetMap & Nominatim" to "ODbL 1.0 · © OpenStreetMap contributors",
+        "Esri World Imagery / Street Map" to "Tiles © Esri",
+    )
 }
 
 data class GitHubReleaseAsset(

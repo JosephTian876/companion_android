@@ -55,6 +55,7 @@ fun CompactActionPill(
     containerColor: Color? = null,
     borderColor: Color? = null,
     contentColor: Color? = null,
+    horizontalPadding: Dp = CardHeaderRhythmSpec.PillHorizontalPadding,
 ) {
     val colors = BotanicalTheme.colors
     val shape = CardHeaderRhythmSpec.PillShape
@@ -71,7 +72,7 @@ fun CompactActionPill(
             .border(BorderStroke(1.dp, resolvedBorder), shape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(
-                horizontal = CardHeaderRhythmSpec.PillHorizontalPadding,
+                horizontal = horizontalPadding,
                 vertical = CardHeaderRhythmSpec.PillVerticalPadding,
             ),
         verticalAlignment = Alignment.CenterVertically,

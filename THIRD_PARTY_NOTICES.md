@@ -42,6 +42,17 @@ OkHttp includes `okhttp3/internal/publicsuffix/publicsuffixes.gz`, compiled from
 
 ---
 
+## Geospatial Data Attributions
+
+Map tiles and reverse-geocoding results fetched on demand by the optional Location / Map features come from the following geospatial data providers:
+
+| Provider | Attribution & License |
+| :--- | :--- |
+| **OpenStreetMap & Nominatim** | ODbL 1.0, `© OpenStreetMap contributors` (<https://www.openstreetmap.org/copyright>) |
+| **Esri World Imagery / Street Map** | `Tiles © Esri` (memory-only cache `<= 30 min` TTL; never persisted to disk) |
+
+---
+
 ## Test-Only Dependencies (Not Packaged into Release APKs)
 
 | Component | Artifact | Version | License |
@@ -62,3 +73,4 @@ OkHttp includes `okhttp3/internal/publicsuffix/publicsuffixes.gz`, compiled from
 - **Apache License 2.0**: <https://www.apache.org/licenses/LICENSE-2.0>
 - **MIT License**: <https://opensource.org/licenses/MIT>
 - **Eclipse Public License 1.0 (EPL-1.0)**: <https://www.eclipse.org/legal/epl-v10.html>
+- **Open Database License 1.0 (ODbL 1.0)**: <https://opendatacommons.org/licenses/odbl/1-0/>

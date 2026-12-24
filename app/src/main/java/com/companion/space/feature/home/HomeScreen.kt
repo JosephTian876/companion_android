@@ -3,6 +3,8 @@ package com.companion.space.feature.home
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.platform.LocalDensity
 import com.companion.space.ui.components.LocationAction
 import com.companion.space.ui.components.rememberLocationRequest
@@ -51,11 +53,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -436,27 +442,56 @@ fun HomeScreen(
                 item(key = "live_status_row") {
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         val stack = maxWidth.value / LocalDensity.current.fontScale < 320f
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            maxItemsInEachRow = if (stack) 1 else 2,
-                        ) {
-                            val cell = if (stack) Modifier.fillMaxWidth() else Modifier.weight(1f)
-                            NowPlayingStatusCard(
-                                enabled = state.settings.nowPlayingEnabled,
-                                hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
-                                nowPlaying = state.nowPlaying,
-                                onClick = { showNowPlayingQuickSheet = true },
-                                modifier = cell,
-                            )
-                            HealthSummaryStatusCard(
-                                enabled = state.settings.healthConnectEnabled,
-                                summary = state.healthSummary,
-                                tourFogProgress = tourFogProgress,
-                                onClick = { showHealthQuickSheet = true },
-                                modifier = cell,
-                            )
+                        if (stack) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                NowPlayingStatusCard(
+                                    enabled = state.settings.nowPlayingEnabled,
+                                    hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
+                                    nowPlaying = state.nowPlaying,
+                                    onClick = { showNowPlayingQuickSheet = true },
+                                    equalizeHeight = false,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                HealthSummaryStatusCard(
+                                    enabled = state.settings.healthConnectEnabled,
+                                    summary = state.healthSummary,
+                                    tourFogProgress = tourFogProgress,
+                                    onClick = { showHealthQuickSheet = true },
+                                    equalizeHeight = false,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                NowPlayingStatusCard(
+                                    enabled = state.settings.nowPlayingEnabled,
+                                    hasNotificationListenerPermission = state.permissions.hasNotificationListenerPermission,
+                                    nowPlaying = state.nowPlaying,
+                                    onClick = { showNowPlayingQuickSheet = true },
+                                    equalizeHeight = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                )
+                                HealthSummaryStatusCard(
+                                    enabled = state.settings.healthConnectEnabled,
+                                    summary = state.healthSummary,
+                                    tourFogProgress = tourFogProgress,
+                                    onClick = { showHealthQuickSheet = true },
+                                    equalizeHeight = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                )
+                            }
                         }
                     }
                 }
@@ -488,7 +523,7 @@ fun HomeScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
                                     text = msg,
@@ -1073,42 +1108,50 @@ private fun CottageScheduleCapsuleBar(
 }
 
 @Composable
-private fun NowPlayingStatusCard(
+internal fun NowPlayingStatusCard(
     enabled: Boolean,
     hasNotificationListenerPermission: Boolean,
     nowPlaying: NowPlayingInfo?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    equalizeHeight: Boolean = false,
 ) {
     val colors = BotanicalTheme.colors
+    val presentation = remember(enabled, hasNotificationListenerPermission, nowPlaying) {
+        NowPlayingCardPresentation.resolve(
+            enabled = enabled,
+            hasNotificationListenerPermission = hasNotificationListenerPermission,
+            nowPlaying = nowPlaying,
+        )
+    }
+    val headerIcon = when {
+        !enabled || !hasNotificationListenerPermission || !presentation.hasActiveMedia -> Icons.Rounded.MusicNote
+        presentation.mediaKind == NowPlayingMediaKind.PODCAST -> Icons.Rounded.Headphones
+        presentation.mediaKind == NowPlayingMediaKind.BACKGROUND_AUDIO -> Icons.Rounded.Headphones
+        presentation.mediaKind == NowPlayingMediaKind.VIDEO -> Icons.Rounded.SmartDisplay
+        else -> Icons.Rounded.MusicNote
+    }
+
     GlassCard(
         modifier = modifier,
         onClick = onClick,
         contentPadding = PaddingValues(16.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = if (enabled) colors.accentPrimary else colors.textTertiary,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = "正在听的歌",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary,
-                maxLines = 1,
-            )
-        }
+        BentoStatusCardHeader(
+            icon = headerIcon,
+            title = presentation.cardTitle,
+            iconTint = if (enabled) colors.accentPrimary else colors.textTertiary,
+            badgeContainerColor = if (enabled) colors.accentSoft else colors.surfaceElevated,
+            badgeBorderColor = if (enabled) colors.accentBorder else colors.hairlineRim,
+        )
         Spacer(modifier = Modifier.height(10.dp))
         if (!enabled) {
             Text(
                 text = "默认关闭",
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -1129,27 +1172,23 @@ private fun NowPlayingStatusCard(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "点此前往系统授权",
+                text = "仅同步当前播放状态",
                 style = MaterialTheme.typography.bodySmall,
-                color = colors.accentPrimary,
+                color = colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        } else if (nowPlaying != null && nowPlaying.title.isNotBlank()) {
+        } else if (presentation.hasActiveMedia) {
             Text(
-                text = nowPlaying.title,
+                text = presentation.primaryText,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
-            val subtitle = listOf(nowPlaying.artist, nowPlaying.app)
-                .filter { it.isNotBlank() }
-                .joinToString(" · ")
-                .ifBlank { "音乐播放中" }
             Text(
-                text = subtitle,
+                text = presentation.secondaryText,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
                 maxLines = 1,
@@ -1158,18 +1197,56 @@ private fun NowPlayingStatusCard(
         } else {
             Text(
                 text = "此刻静悄悄",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "播放音乐时自动同步",
+                text = "播放音乐或播客时同步",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        if (equalizeHeight) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+
+        val (pillBg, pillBorder, pillInk) = when (presentation.footerTone) {
+            NowPlayingFooterTone.LIVE_ACCENT -> Triple(
+                colors.accentSoft,
+                colors.accentBorder,
+                colors.accentPrimary,
+            )
+            NowPlayingFooterTone.PAUSED_WARM -> Triple(
+                colors.warmLampSoft,
+                colors.warmLampBorder,
+                colors.warmLamp,
+            )
+            NowPlayingFooterTone.MUTED -> Triple(
+                colors.surfaceElevated,
+                colors.hairlineRim,
+                colors.textTertiary,
+            )
+        }
+        val footerIcon = when {
+            presentation.hasActiveMedia && presentation.isPlaying -> Icons.Rounded.PlayArrow
+            presentation.hasActiveMedia && !presentation.isPlaying -> Icons.Rounded.Pause
+            else -> null
+        }
+
+        BentoFooterStatusPill(
+            text = presentation.footerLabel,
+            leadingIcon = footerIcon,
+            containerColor = pillBg,
+            borderColor = pillBorder,
+            contentColor = pillInk,
+        )
     }
 }
 

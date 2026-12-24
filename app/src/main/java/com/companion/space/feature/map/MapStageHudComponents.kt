@@ -528,13 +528,17 @@ internal fun MapTopGpsHudBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        LiveGpsStatusChip(
-            telemetry = telemetry.copy(isUploading = isUploading),
-            snapshot = snapshot,
-            nowMs = nowMs,
-            onClick = onOpenPrivacySheet,
+        Box(
             modifier = Modifier.weight(1f),
-        )
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            LiveGpsStatusChip(
+                telemetry = telemetry.copy(isUploading = isUploading),
+                snapshot = snapshot,
+                nowMs = nowMs,
+                onClick = onOpenPrivacySheet,
+            )
+        }
         QuickLocationUploadButton(
             isUploading = isUploading,
             enabled = !isStealthActive,

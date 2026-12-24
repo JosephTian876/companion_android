@@ -17,6 +17,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +77,7 @@ import com.companion.space.core.model.ConnectionState
 import com.companion.space.core.model.HandoffOffer
 import com.companion.space.core.model.HealthSummarySnapshot
 import com.companion.space.core.model.LocationSnapshot
+import com.companion.space.core.model.NowPlayingInfo
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.model.TourFogProgressSummary
 import com.companion.space.core.model.TravelLiveSnapshot
@@ -590,6 +594,7 @@ internal fun LocationStatusCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
+                modifier = Modifier.align(Alignment.CenterVertically),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -609,6 +614,7 @@ internal fun LocationStatusCard(
                 precision = precision,
                 isSharingActive = isSharingActive,
                 isStealthActive = stealth,
+                modifier = Modifier.align(Alignment.CenterVertically),
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -651,6 +657,7 @@ internal fun LocationStatusCard(
                 isUploading = isUploadingLocation || telemetry.isUploading,
                 enabled = !stealth,
                 onClick = onUploadLocationNow,
+                modifier = Modifier.align(Alignment.CenterVertically),
             )
             CompactActionPill(
                 text = "推窗看她",
@@ -659,6 +666,10 @@ internal fun LocationStatusCard(
                 containerColor = colors.warmLampSoft,
                 borderColor = colors.warmLampBorder,
                 contentColor = colors.warmLamp,
+                horizontalPadding = 14.dp,
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .heightIn(min = 42.dp),
             )
             if (travelState.isActivelyTraveling) {
                 CompactActionPill(
@@ -670,8 +681,293 @@ internal fun LocationStatusCard(
                     containerColor = colors.accentSoft,
                     borderColor = colors.accentBorder,
                     contentColor = colors.accentPrimary,
+                    horizontalPadding = 14.dp,
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .heightIn(min = 42.dp),
                 )
             }
+        }
+    }
+}
+
+internal enum class NowPlayingMediaKind {
+    MUSIC,
+    PODCAST,
+    BACKGROUND_AUDIO,
+    VIDEO,
+}
+
+internal enum class NowPlayingFooterTone {
+    LIVE_ACCENT,
+    PAUSED_WARM,
+    MUTED,
+}
+
+internal data class NowPlayingCardModel(
+    val cardTitle: String,
+    val mediaKind: NowPlayingMediaKind,
+    val hasActiveMedia: Boolean,
+    val isPlaying: Boolean,
+    val primaryText: String,
+    val secondaryText: String,
+    val sourceApp: String,
+    val footerLabel: String,
+    val footerTone: NowPlayingFooterTone,
+)
+
+/**
+ * Pure JVM-testable presentation resolver for [NowPlayingStatusCard]:
+ * - Classifies music vs podcast vs background-audio video (`B站`/`YouTube`/`小宇宙` etc.)
+ * - Strips cramped video background-mode suffixes (e.g. `·后台听视频`) from artist lines
+ * - Keeps source app cleanly separated in the bottom live-state pill (`播放中 · <app>` / `已暂停 · <app>`)
+ */
+internal object NowPlayingCardPresentation {
+    private val PODCAST_MARKERS = listOf(
+        "小宇宙",
+        "podcast",
+        "播客",
+        "喜马拉雅",
+        "蜻蜓",
+        "荔枝",
+        "猫耳",
+        "漫播",
+        "audible",
+        "overcast",
+        "castro",
+        "pocket casts",
+    )
+
+    private val BACKGROUND_AUDIO_MARKERS = listOf(
+        "后台听视频",
+        "听视频",
+        "后台收听",
+        "语音播报",
+    )
+
+    private val VIDEO_MARKERS = listOf(
+        "b站",
+        "哔哩哔哩",
+        "bilibili",
+        "youtube",
+        "抖音",
+        "快手",
+        "爱奇艺",
+        "优酷",
+        "腾讯视频",
+        "芒果tv",
+        "netflix",
+        "twitch",
+        "斗鱼",
+        "虎牙",
+        "小红书",
+    )
+
+    private val BACKGROUND_SUFFIX_REGEX = Regex(
+        """(?i)[\s·•\-—|/（(]*后台(?:听视频|播放|收听)中?[）)]*""",
+    )
+
+    private val TRAILING_SEPARATORS = charArrayOf(' ', '\t', '·', '•', '-', '—', '|', '/', '：', ':')
+
+    fun classifyMediaKind(app: String, artist: String): NowPlayingMediaKind {
+        val haystack = "${app.trim()} ${artist.trim()}".lowercase()
+        if (PODCAST_MARKERS.any { haystack.contains(it) }) {
+            return NowPlayingMediaKind.PODCAST
+        }
+        if (BACKGROUND_AUDIO_MARKERS.any { haystack.contains(it) }) {
+            return NowPlayingMediaKind.BACKGROUND_AUDIO
+        }
+        if (VIDEO_MARKERS.any { haystack.contains(it) }) {
+            return NowPlayingMediaKind.VIDEO
+        }
+        return NowPlayingMediaKind.MUSIC
+    }
+
+    fun cleanArtist(rawArtist: String, rawApp: String): String {
+        val stripped = BACKGROUND_SUFFIX_REGEX.replace(rawArtist.trim(), "")
+            .trim(*TRAILING_SEPARATORS)
+        if (stripped.isBlank()) return ""
+        val cleanApp = rawApp.trim()
+        if (cleanApp.isNotEmpty() && stripped.equals(cleanApp, ignoreCase = true)) {
+            return ""
+        }
+        return stripped
+    }
+
+    fun cleanSourceApp(rawApp: String): String {
+        val trimmed = rawApp.trim()
+        if (trimmed.isBlank()) return ""
+        val cleaned = BACKGROUND_SUFFIX_REGEX.replace(trimmed, "").trim(*TRAILING_SEPARATORS)
+        return cleaned.ifBlank { trimmed }
+    }
+
+    fun resolve(
+        enabled: Boolean,
+        hasNotificationListenerPermission: Boolean,
+        nowPlaying: NowPlayingInfo?,
+    ): NowPlayingCardModel {
+        if (!enabled) {
+            return NowPlayingCardModel(
+                cardTitle = "正在听的歌",
+                mediaKind = NowPlayingMediaKind.MUSIC,
+                hasActiveMedia = false,
+                isPlaying = false,
+                primaryText = "默认关闭",
+                secondaryText = "点击去设置开启",
+                sourceApp = "",
+                footerLabel = "点此开启",
+                footerTone = NowPlayingFooterTone.MUTED,
+            )
+        }
+        if (!hasNotificationListenerPermission) {
+            return NowPlayingCardModel(
+                cardTitle = "正在听的歌",
+                mediaKind = NowPlayingMediaKind.MUSIC,
+                hasActiveMedia = false,
+                isPlaying = false,
+                primaryText = "需要媒体读取权限",
+                secondaryText = "仅同步当前播放状态",
+                sourceApp = "",
+                footerLabel = "前往系统授权",
+                footerTone = NowPlayingFooterTone.PAUSED_WARM,
+            )
+        }
+        if (nowPlaying == null || nowPlaying.title.isBlank()) {
+            return NowPlayingCardModel(
+                cardTitle = "正在听的歌",
+                mediaKind = NowPlayingMediaKind.MUSIC,
+                hasActiveMedia = false,
+                isPlaying = false,
+                primaryText = "此刻静悄悄",
+                secondaryText = "播放音乐或播客时同步",
+                sourceApp = "",
+                footerLabel = "自动同步就绪",
+                footerTone = NowPlayingFooterTone.MUTED,
+            )
+        }
+
+        val kind = classifyMediaKind(app = nowPlaying.app, artist = nowPlaying.artist)
+        val cardTitle = when (kind) {
+            NowPlayingMediaKind.MUSIC -> "正在听的歌"
+            NowPlayingMediaKind.PODCAST -> "正在收听"
+            NowPlayingMediaKind.BACKGROUND_AUDIO -> "正在收听"
+            NowPlayingMediaKind.VIDEO -> "正在播放"
+        }
+        val sourceApp = cleanSourceApp(nowPlaying.app)
+        val cleanedArtist = cleanArtist(nowPlaying.artist, sourceApp)
+        val fallbackAlbum = nowPlaying.album.trim().takeIf {
+            it.isNotBlank() && !it.equals(sourceApp, ignoreCase = true)
+        }.orEmpty()
+        val secondary = when {
+            cleanedArtist.isNotBlank() -> cleanedArtist
+            fallbackAlbum.isNotBlank() -> fallbackAlbum
+            kind == NowPlayingMediaKind.PODCAST -> "播客节目"
+            kind == NowPlayingMediaKind.BACKGROUND_AUDIO -> "后台音频"
+            kind == NowPlayingMediaKind.VIDEO -> "视频内容"
+            else -> "当前播放曲目"
+        }
+        val stateWord = if (nowPlaying.isPlaying) "播放中" else "已暂停"
+        val footerLabel = if (sourceApp.isNotBlank()) "$stateWord · $sourceApp" else stateWord
+        val footerTone = if (nowPlaying.isPlaying) {
+            NowPlayingFooterTone.LIVE_ACCENT
+        } else {
+            NowPlayingFooterTone.PAUSED_WARM
+        }
+
+        return NowPlayingCardModel(
+            cardTitle = cardTitle,
+            mediaKind = kind,
+            hasActiveMedia = true,
+            isPlaying = nowPlaying.isPlaying,
+            primaryText = nowPlaying.title.trim(),
+            secondaryText = secondary,
+            sourceApp = sourceApp,
+            footerLabel = footerLabel,
+            footerTone = footerTone,
+        )
+    }
+}
+
+/**
+ * Shared concentric `28.dp` soft-tinted icon badge + title header used by BOTH Home Bento live
+ * status cards ([NowPlayingStatusCard] and [HealthSummaryStatusCard]) so optical icon weight,
+ * corner concentricity (`BotanicalRadius.Control` / `8.dp`), and title baseline match pixel-for-pixel.
+ */
+@Composable
+internal fun BentoStatusCardHeader(
+    icon: ImageVector,
+    title: String,
+    iconTint: Color,
+    badgeContainerColor: Color,
+    badgeBorderColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BotanicalTheme.colors
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(BotanicalRadius.ControlShape)
+                .background(badgeContainerColor)
+                .border(BorderStroke(1.dp, badgeBorderColor), BotanicalRadius.ControlShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+internal fun BentoFooterStatusPill(
+    text: String,
+    containerColor: Color,
+    borderColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+) {
+    Surface(
+        modifier = modifier,
+        shape = BotanicalRadius.ControlShape,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -683,6 +979,7 @@ internal fun HealthSummaryStatusCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tourFogProgress: TourFogProgressSummary? = null,
+    equalizeHeight: Boolean = false,
 ) {
     val colors = BotanicalTheme.colors
     GlassCard(
@@ -690,36 +987,34 @@ internal fun HealthSummaryStatusCard(
         onClick = onClick,
         contentPadding = PaddingValues(16.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Favorite,
-                contentDescription = null,
-                tint = if (enabled) colors.coralAlert else colors.textTertiary,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = "健康作息",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary,
-            )
-        }
+        BentoStatusCardHeader(
+            icon = Icons.Rounded.Favorite,
+            title = "健康作息",
+            iconTint = if (enabled) colors.coralAlert else colors.textTertiary,
+            badgeContainerColor = if (enabled) colors.coralAlertSoft else colors.surfaceElevated,
+            badgeBorderColor = if (enabled) colors.coralAlertBorder else colors.hairlineRim,
+        )
         Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = HealthCardCopy.formatPrimaryLine(enabled, summary),
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
             color = if (enabled) colors.textPrimary else colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = HealthCardCopy.formatSecondaryLine(enabled, summary),
             style = MaterialTheme.typography.bodySmall,
             color = if (enabled) colors.textSecondary else colors.textTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+        Spacer(modifier = Modifier.height(10.dp))
+        if (equalizeHeight) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
         if (enabled && tourFogProgress != null && summary.todaySteps != null) {
-            Spacer(modifier = Modifier.height(8.dp))
             val fogCaption = tourFogProgress.nextMilestone?.let { next ->
                 "同行 · ${next.name} ${tourFogProgress.percentToNext}%"
             } ?: "同行巡演 · 已全部点亮"
@@ -730,15 +1025,27 @@ internal fun HealthSummaryStatusCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(5.dp))
             LinearProgressIndicator(
                 progress = { tourFogProgress.progressToNext.coerceIn(0.04f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
+                    .height(4.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape),
                 color = colors.accentPrimary,
                 trackColor = colors.accentSoft,
+            )
+        } else {
+            val footerText = when {
+                !enabled -> "点此开启"
+                summary.todaySteps != null -> "今日步数已同步"
+                else -> "点此查看详情"
+            }
+            BentoFooterStatusPill(
+                text = footerText,
+                containerColor = if (enabled && summary.todaySteps != null) colors.accentSoft else colors.surfaceElevated,
+                borderColor = if (enabled && summary.todaySteps != null) colors.accentBorder else colors.hairlineRim,
+                contentColor = if (enabled && summary.todaySteps != null) colors.accentPrimary else colors.textTertiary,
             )
         }
     }

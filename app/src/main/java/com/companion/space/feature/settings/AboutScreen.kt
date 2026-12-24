@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -894,6 +895,65 @@ fun AboutScreen(
                                     softWrap = false,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 7. Geospatial Data Attributions Card (off-canvas legal compliance for OSM / Nominatim / Esri)
+            item(key = "about_map_attributions") {
+                GlassCard {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = null,
+                            tint = colors.accentPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "地图数据署名",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = "双城地图瓦片与地理编码数据源自以下公开地图服务，均严格遵守各自许可与缓存条款：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AboutMetadata.GEOSPATIAL_ATTRIBUTIONS.forEach { (provider, credit) ->
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.hairlineRim),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = provider,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary,
+                                    )
+                                    Text(
+                                        text = credit,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                    )
+                                }
                             }
                         }
                     }

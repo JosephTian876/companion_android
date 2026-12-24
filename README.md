@@ -138,4 +138,5 @@ Windows PowerShell 示例：
 - [发版说明 (RELEASE_NOTES.md)](RELEASE_NOTES.md)
 - [隐私承诺与权限说明 (PRIVACY.md)](PRIVACY.md)
 - [第三方开源组件声明 (THIRD_PARTY_NOTICES.md)](THIRD_PARTY_NOTICES.md)
+- **地图数据署名（Geospatial Data Attributions）**：地图瓦片与地理编码数据源自 **OpenStreetMap & Nominatim**（ODbL 1.0，`© OpenStreetMap contributors`）及 **Esri World Imagery / Street Map**（`Tiles © Esri`），完整声明见[第三方声明](THIRD_PARTY_NOTICES.md)与 App 内「设置 → 关于陪伴空间」。
 - 本项目源代码采用 [MIT License](LICENSE)，第三方库及随附数据的许可见[第三方声明](THIRD_PARTY_NOTICES.md)。欢迎 Star、Issue 与 Pull Request。
