@@ -410,8 +410,8 @@ class V140OssSurpassTest {
             randomSource = { 1.0 },
         )
         try {
-            // Suspend token lookup briefly so onNetworkRestored() retry-reset assertion doesn't race with immediate null-token reschedule
-            socket.start("http://127.0.0.1:1") { kotlinx.coroutines.delay(500L); null }
+            // Suspend token lookup so assertions never race with immediate null-token stop() on Dispatchers.IO
+            socket.start("http://127.0.0.1:1") { kotlinx.coroutines.delay(5_000L); null }
             socket.scheduleReconnectForTest()
             assertTrue("Socket should be waiting on jittered backoff timer", socket.isWaitingForBackoff())
             assertTrue("Scheduled backoff should be >= 1500ms", socket.lastBackoffDelayMs() >= 1_500L)
@@ -433,9 +433,12 @@ class V140OssSurpassTest {
             hostValidator = IoHostValidator(),
             appContext = context,
         )
-        androidSocket.start("http://127.0.0.1:1") { null }
-        assertTrue(androidSocket.isNetworkCallbackRegistered())
-        androidSocket.stop()
+        try {
+            androidSocket.start("http://127.0.0.1:1") { kotlinx.coroutines.delay(5_000L); null }
+            assertTrue(androidSocket.isNetworkCallbackRegistered())
+        } finally {
+            androidSocket.stop()
+        }
         assertFalse(androidSocket.isNetworkCallbackRegistered())
     }
 
