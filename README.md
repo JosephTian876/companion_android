@@ -1,41 +1,71 @@
-# 陪伴空间 (Companion Space)
+# 🌿 陪伴空间 (Companion Space)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-2D6A4F.svg)](LICENSE)
-[![Android API 26+](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84.svg)](#)
-[![Kotlin + Compose](https://img.shields.io/badge/Kotlin-2.0%20%2B%20Jetpack%20Compose-7F52FF.svg)](#)
+> **把细腻温暖的日常陪伴装进口袋——100% 开源、原生自研的 Android 陪伴客户端。**
+>
+> [![License: MIT](https://img.shields.io/badge/License-MIT-2D6A4F.svg)](LICENSE)
+> [![Android API 26+](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84.svg)](#)
+> [![Kotlin + Compose](https://img.shields.io/badge/Kotlin-2.0%20%2B%20Jetpack%20Compose-7F52FF.svg)](#)
+> [![Zero Telemetry](https://img.shields.io/badge/Privacy-Zero%20Cloud%20%26%20Zero%20Telemetry-1B4332.svg)](PRIVACY.md)
 
-**陪伴空间 (`com.companion.space`)** 是一款 100% 开源、原生自研的 Android 陪伴客户端（Kotlin + Jetpack Compose + Material 3），直连你自托管的 **AstrBot「我会永远陪着你」(`astrbot_plugin_private_companion`)** 插件，把细腻温暖的日常陪伴装进口袋。
+**陪伴空间 (`com.companion.space`)** 基于 Kotlin + Jetpack Compose + Material 3 原生构建，直连你自托管的 **AstrBot「我会永远陪着你」(`astrbot_plugin_private_companion`)** 移动网关，零第三方服务器、零遥测追踪；单插件开箱即享完整日常陪伴，检测到可选的**陪伴地图 / 游戏伴侣 / 记忆伴侣**扩展时自动平滑点亮对应页面与桌面微件。
 
-- **零第三方服务器、零遥测追踪**：所有互动与同步仅直连你自己的电脑服务，详见 [隐私说明 (PRIVACY.md)](PRIVACY.md)。
-- **开箱即用、无需地图插件**：只需安装上游 `astrbot_plugin_private_companion` 即可享受完整 4-Tab 纯净陪伴体验；可选地图扩展按需自动识别开启。
+<p align="center">
+  <img src="docs/screenshots/hero-trio-banner.webp" alt="陪伴空间三屏主视觉：陪伴首页与时光手记、独立 107 款暖纸游戏大厅、位置与陪伴地图" width="100%" />
+</p>
+<p align="center">
+  <sub>原生 Jetpack Compose 实机渲染：<b>陪伴首页 + 统一时光手记</b> · <b>107 款植物暖纸独立游戏大厅</b> · <b>Apple 地图风双城陪伴视野</b>（演示画面中的「冬马和纱」与「有所思」均为原创矢量与虚构示例数据）</sub>
+</p>
+
+---
+
+## 🖼️ 界面实机画廊
+
+| 🌗 植物暖纸 × 深翠暗夜双主题与同心圆角 | 🃏 13 款日常暖纸翻牌 × 实时对局「存进时光」 |
+| :---: | :---: |
+| ![浅色暖纸与深翠暗夜双主题对比](docs/screenshots/theme-light-dark.webp) | ![13款原生日常暖纸翻牌与五子棋终局存进时光](docs/screenshots/games-room-and-cards.webp) |
+| Botanical Warm Paper 与 Deep Emerald Slate 双主题均达 WCAG AA/AAA 对比度，严格遵循 4dp 谐波同心圆角（`24dp → 20dp → 12dp`） | 13 款零加载原生 Compose 暖纸翻牌直连陪伴互动；94 款实时房间对局结束可一键「🌿 存进时光」写入离线手记 |
+
+| 📮 Android 4×2 拍立得时光明信片桌面微件 | ⚡ 30 秒极速配对 × 全绿服务端能力诊断雷达 |
+| :---: | :---: |
+| ![Android 4x2 拍立得时光明信片桌面小组件](docs/screenshots/home-postcard-widget.webp) | ![30秒扫码与局域网发现配对及全绿连接诊断雷达](docs/screenshots/connect-and-diagnostics.webp) |
+| 独立第 4 套 Jetpack Glance `4×2` 拍立得桌面微件，浅/深双主题自适应、ETag `304` 省电同步并支持一键「寄此刻」 | 扫码 / 相册识别 / 同一 Wi-Fi 自动发现 30 秒连上个人电脑，内置可视化能力雷达与全绿链路诊断面板 |
+
+---
+
+## 🏗️ 系统架构总览
+
+<p align="center">
+  <img src="docs/architecture.png" alt="陪伴空间 Android 原生客户端系统架构图" width="100%" />
+</p>
+
+> 架构源码见 [`docs/architecture.html`](docs/architecture.html)。客户端采用离线优先 Room 数据库与零信任安全边界，仅直连运行在你个人电脑上的 Companion Mobile Gateway，并按服务端能力雷达无侵入热挂载 AstrBot 陪伴生态。
+
+---
+
+## ✨ 核心亮点
+
+### 1. 自适应悬浮导航岛与核心体验
+底部悬浮导航岛根据已安装的生态扩展自动在 **4-Tab（`陪伴 · 一起 · 游戏 · 设置`）** 与 **5-Tab（`陪伴 · 一起 · 游戏 · 位置 · 设置`）** 之间平滑切换（也可在设置中手动调整）：
+
+| 标签页 | 核心体验 |
+| :--- | :--- |
+| **陪伴** | 动态氛围角色首页（伙伴昵称、头像、心情、小屋日程胶囊、语录与在线脉搏）、**推窗见TA**隔空轻互动条（递热饮 / 轻轻碰TA / 寄此刻，直连私聊余韵）、今日生活动态（正在听的歌 / 健康作息与步数迷雾），以及离线优先的统一 **「时光手记」** 卡片（富文本草稿、照片与 `.m4a` 语音、纪念日倒数、离线自动同步与 `.cspace` 加密时光胶囊）。 |
+| **一起** | 全双工流式语音 / 视频通话（FIFO 顺序语音队列、回声消除、智能降噪与画中画 PiP）、一起看（Media3 ExoPlayer 智能避让降音与后台媒体前台服务）、一起读（导入本地 `.txt`/`.epub` 伴读与划词提问）。 |
+| **游戏** | 独立底栏入口的 **107 款植物暖纸游戏大厅**（`94 款`实时 WebUI 棋类/策略/派对/街机/推理房间 + `13 款`零加载原生暖纸日常翻牌），支持 **「星穹随机摇一局」**、全拼 / 首字母毫秒秒搜、LAN/Tailscale 零感换网续盘，以及终局一键 **「🌿 存进时光」**。 |
+| **位置** | 按需自动开启的 **Apple 地图风格移动陪伴视野**：双城距离与晴雨天光共鸣、推窗见TA氛围小窗、3–5 天连载微剧情弧、电子围栏归途暖灯，以及按需展开的常驻安全 3D 实景地球 WebView（未部署地图插件时自动零干扰隐藏）。 |
+| **设置** | 4 张清爽分类卡片（小屋连接 / 视觉与感官 / 生活与健康感知 / 隐私与关于）、**可视化服务端能力雷达与一键连接诊断**、通用后台常驻引导、全站拼音检索，以及 9 套内置桌面图标与一键伙伴头像图标。 |
+
+### 2. 植物学暖纸视觉、桌面微件与零云端隐私铁壁
+- **Botanical Warm Paper 设计系统**：浅色暖纸与深翠暗夜双主题均通过 WCAG AA/AAA 对比度校验；内置 7 套自然色板 + 从伙伴头像自动提取动态主题色，全站统一 4dp 谐波同心圆角几何与 60fps 硬件层绘制隔离。
+- **4 套 Jetpack Glance 桌面小组件与快捷磁贴**：内置 `2×2` 迷你、`4×2` 双城天色、`4×4` 陪伴仪表盘与独立第 4 套 **`4×2` 拍立得「时光明信片」**（`CompanionPostcardWidgetReceiver`）桌面微件，配合通知栏「分享此刻」快捷磁贴。
+- **安全与隐私优先**：`AndroidKeyStore` AES-GCM 硬件密库保护滑动刷新令牌、私网明文守卫与跨源重定向凭证剥离、全量禁用 Android 云端备份与换机迁移，所有定位 / 健康 / 听歌感知权限严格默认关闭，详见 [隐私说明 (PRIVACY.md)](PRIVACY.md)。
 - **轻巧流畅**：精简发布构建（`releaseLite`）体积极致轻量，支持 Android 8.0+ 全品牌手机与折叠屏。
 
 ---
 
-## 核心亮点
+## ⚡ 零门槛配对指南（仅需 `astrbot_plugin_private_companion`）
 
-### 1. 纯净陪伴 4-Tab 沉浸体验
-默认采用清爽舒展的 **「陪伴 · 一起 · 时光 · 设置」** 底部悬浮岛导航，让日常互动专注而温润：
-
-| 标签页 | 核心体验 |
-| :--- | :--- |
-| **陪伴** | 动态角色呼吸首页（伙伴昵称、头像、心情、语录、在线脉搏）、一键「分享此刻」拍照/语音便签、今日生活默契胶囊（外卖/取餐码/行程/居家 Wi-Fi 守护，均按需开启）、快捷手记入口。 |
-| **一起** | 实时语音/视频通话（回声消除 + 智能降噪 + 画中画 PiP）、一起看（Media3 ExoPlayer 智能避让降音）、一起读（导入本地 `.txt`/`.epub` 伴读与划词提问）、自适应游戏大厅（动态发现服务端内置与外部 **62+ 款**可选游戏拓展，支持全拼/首字母秒搜、零感换网续盘与对局一键存手记）。 |
-| **时光** | 离线优先的植物暖纸手记本（富文本草稿自动保存、心情/标签筛选、配图与 `.m4a` 语音备忘、离线入队联网同步）、纪念日倒数卡片、此刻回放墙、全站离线秒搜，以及口令加密的 `.cspace` 离线时光胶囊备份与恢复。 |
-| **设置** | 4 张清爽分类卡片（小屋连接 / 视觉与感官 / 生活与健康感知 / 隐私与关于）、可视化服务端能力雷达与一键连接诊断、通用后台常驻引导、9 套内置桌面图标 + 一键使用伙伴头像设为图标。 |
-
-> 当你额外部署可选的陪伴地图扩展时，App 也会自动平滑切换为完整 5-Tab 模式（也可在设置中随时切换「自动检测 / 纯净陪伴 / 始终显示」）。
-
-### 2. 植物学暖纸视觉与现代 Android 打磨
-- **Botanical Warm Paper 设计系统**：浅色暖纸与深翠暗夜双主题均满足 WCAG AA/AAA 对比度标准；内置 7 套自然色板 + 从伙伴头像自动提取动态主题色，支持跟随系统、手动深浅色与昼夜氛围模式。
-- **桌面小组件与快捷入口**：内置 3 套 Jetpack Glance 桌面小组件（`2×2` / `4×2` / `4×4`）、通知栏快捷磁贴（「分享此刻」），以及 9 套可切换桌面图标预设。
-- **安全与隐私优先**：`AndroidKeyStore` AES-256-GCM 密库保护凭证、30 天滑动刷新令牌、私网明文守卫拦截器（公网默认强制 HTTPS）、全量禁用云端备份与换机迁移，所有敏感感知权限严格默认关闭。
-
----
-
-## 零门槛配对指南（仅需 `astrbot_plugin_private_companion`）
-
-你**只需要**在自己的 AstrBot 中安装并启用上游插件 **「我会永远陪着你」(`astrbot_plugin_private_companion`)**，无需额外安装任何地图插件即可完成连接：
+你**只需要**在自己的 AstrBot 中安装并启用上游插件 **「我会永远陪着你」(`astrbot_plugin_private_companion`)**，无需额外安装任何地图或游戏插件即可完成连接：
 
 ### 第 1 步：在电脑端开启手机连接服务
 打开 AstrBot WebUI → 插件管理 → 找到 **「我会永远陪着你」(`astrbot_plugin_private_companion`)** 配置项：
@@ -56,7 +86,7 @@
 
 ---
 
-## 安装 APK 与自编译指南
+## 📦 安装 APK 与自编译指南
 
 ### 方式一：直接安装 Release APK（推荐普通用户）
 1. 前往 [GitHub Releases](https://github.com/JosephTian876/companion_android/releases) 下载最新版本的 `.apk` 安装包（尝鲜版用户后续也可在 App 内「设置 → 关于陪伴空间 → 检查更新」无缝检测新测试版与正式版更新）；
@@ -103,7 +133,7 @@ Windows PowerShell 示例：
 
 ---
 
-## 更多文档与开源协议
+## 📄 更多文档与开源协议
 
 - [发版说明 (RELEASE_NOTES.md)](RELEASE_NOTES.md)
 - [隐私承诺与权限说明 (PRIVACY.md)](PRIVACY.md)

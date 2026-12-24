@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>陪伴空间 · Android 原生客户端系统架构</title>
+  <style>
+    :root {
+      --bg: #f6f7f5;
+      --grid: #e3eae4;
+      --surface: #ffffff;
+      --surface-soft: #f6f9f6;
+      --border: #dbe4dd;
+      --border-strong: #c0cfc4;
+      --ink: #16231c;
+      --ink-2: #354a3f;
+      --ink-muted: #5d7267;
+
+      --c-ui-bg: #eef8f2;
+      --c-ui-bd: rgba(45, 106, 79, 0.34);
+      --c-ui-ink: #225940;
+
+      --c-core-bg: #eef9fc;
+      --c-core-bd: rgba(14, 116, 144, 0.32);
+      --c-core-ink: #0e7490;
+
+      --c-sec-bg: #fff2f3;
+      --c-sec-bd: rgba(190, 18, 60, 0.30);
+      --c-sec-ink: #be123c;
+
+      --c-db-bg: #f6f3ff;
+      --c-db-bd: rgba(109, 40, 217, 0.30);
+      --c-db-ink: #6d28d9;
+
+      --c-gw-bg: #fff8ee;
+      --c-gw-bd: rgba(180, 83, 9, 0.34);
+      --c-gw-ink: #b45309;
+
+      --c-host-bg: #eff6ff;
+      --c-host-bd: rgba(29, 78, 216, 0.32);
+      --c-host-ink: #1d4ed8;
+
+      --c-eco-bg: #f8faf9;
+      --c-eco-bd: rgba(71, 95, 84, 0.30);
+      --c-eco-ink: #354a3f;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "PingFang SC", "Microsoft YaHei UI", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      display: flex;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .canvas {
+      width: 1440px;
+      background: var(--surface);
+      background-image: radial-gradient(var(--grid) 1px, transparent 1px);
+      background-size: 20px 20px;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      box-shadow: 0 20px 56px rgba(22, 35, 28, 0.06);
+      padding: 26px 30px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 16px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      gap: 24px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+
+    .brand-mark {
+      width: 46px;
+      height: 46px;
+      border-radius: 13px;
+      background: linear-gradient(135deg, #3a8564 0%, #235840 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 6px 16px rgba(35, 88, 64, 0.24);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      white-space: nowrap;
+    }
+
+    .brand-title code {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 13px;
+      font-weight: 600;
+      color: #225940;
+      background: #eaf4ee;
+      border: 1px solid #c5dfd0;
+      padding: 3px 10px;
+      border-radius: 999px;
+    }
+
+    .brand-sub {
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      margin-top: 4px;
+      white-space: nowrap;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: flex-end;
+      max-width: 560px;
+    }
+
+    .leg-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink-2);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .leg-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+
+    /* Layer Container */
+    .layer {
+      background: rgba(255, 255, 255, 0.93);
+      border: 1.5px solid var(--border);
+      border-radius: 16px;
+      padding: 14px 18px 15px;
+      position: relative;
+    }
+
+    .layer-dashed {
+      border-style: dashed;
+      border-color: #c2d1c7;
+      background: rgba(246, 250, 247, 0.90);
+    }
+
+    .layer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 11px;
+      gap: 12px;
+    }
+
+    .layer-title-group {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: nowrap;
+    }
+
+    .layer-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      padding: 3px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+
+    .layer-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .layer-path {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      padding: 2px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+
+    .layer-tag {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    /* Grids */
+    .grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 11px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+    .grid-core { display: grid; grid-template-columns: 1.06fr 1fr; gap: 13px; }
+    .grid-bottom { display: grid; grid-template-columns: 0.80fr 1.65fr; gap: 14px; }
+    .stack { display: flex; flex-direction: column; gap: 10px; }
+
+    /* Node Cards */
+    .node {
+      border-radius: 12px;
+      padding: 11px 13px;
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .node-ui   { background: var(--c-ui-bg);   border-color: var(--c-ui-bd); }
+    .node-core { background: var(--c-core-bg); border-color: var(--c-core-bd); }
+    .node-sec  { background: var(--c-sec-bg);  border-color: var(--c-sec-bd); }
+    .node-db   { background: var(--c-db-bg);   border-color: var(--c-db-bd); }
+    .node-gw   { background: var(--c-gw-bg);   border-color: var(--c-gw-bd); }
+    .node-host { background: var(--c-host-bg); border-color: var(--c-host-bd); }
+    .node-eco  { background: var(--c-eco-bg);  border-color: var(--c-eco-bd); }
+
+    .node-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .node-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .ico-box {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.88);
+      border: 1px solid rgba(22, 35, 28, 0.08);
+    }
+
+    .ico-box svg {
+      width: 13px;
+      height: 13px;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+
+    .node-chip {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.90);
+      border: 1px solid rgba(22, 35, 28, 0.10);
+      color: var(--ink-2);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .node-desc {
+      font-size: 11.8px;
+      line-height: 1.48;
+      color: var(--ink-2);
+    }
+
+    .tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 2px;
+    }
+
+    .tag {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--ink-2);
+      background: rgba(255, 255, 255, 0.85);
+      border: 1px solid rgba(22, 35, 28, 0.09);
+      padding: 2px 7px;
+      border-radius: 5px;
+    }
+
+    .tag-zh {
+      font-family: inherit;
+    }
+
+    /* Flow Rails */
+    .flow-band {
+      height: 36px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      align-items: center;
+      justify-items: center;
+      position: relative;
+    }
+
+    .flow-band-2 {
+      grid-template-columns: 0.80fr 1.65fr;
+      gap: 14px;
+    }
+
+    .flow-item {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    .flow-item::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 2px;
+      transform: translateX(-50%);
+      background: repeating-linear-gradient(
+        to bottom,
+        #93a89c 0px,
+        #93a89c 4px,
+        transparent 4px,
+        transparent 7px
+      );
+      z-index: 0;
+    }
+
+    .flow-pill {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 3px 12px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-2);
+      box-shadow: 0 2px 6px rgba(22, 35, 28, 0.05);
+      white-space: nowrap;
+    }
+
+    .flow-arrow {
+      font-weight: 800;
+      color: #2d6a4f;
+    }
+
+    /* Footer */
+    .footer-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+
+    .foot-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 15px;
+    }
+
+    .foot-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-bottom: 6px;
+    }
+
+    .foot-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .foot-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11.8px;
+      line-height: 1.44;
+      color: var(--ink-2);
+    }
+
+    .foot-list li::before {
+      content: "•";
+      font-weight: 900;
+      color: var(--ink-muted);
+      margin-right: 6px;
+    }
+
+    .mono {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 10.8px;
+      color: var(--ink);
+      background: rgba(22, 35, 28, 0.055);
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <main class="canvas">
+    <!-- HEADER -->
+    <header class="header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f7fbf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3C7.5 6.2 5.5 10.2 5.5 13.8A6.5 6.5 0 0 0 12 20.3a6.5 6.5 0 0 0 6.5-6.5C18.5 10.2 16.5 6.2 12 3Z"/>
+            <path d="M12 20.3V10.5"/>
+            <path d="M12 14.5 9.2 12"/>
+            <path d="M12 12.6 14.8 10.4"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">
+            陪伴空间 · Android 原生客户端架构
+            <code>com.companion.space</code>
+          </div>
+          <div class="brand-sub">Jetpack Compose &amp; Material 3 原生交互 · 离线优先本地引擎 · 零云端中转安全铁壁 · 自托管移动网关 · AstrBot 陪伴生态</div>
+        </div>
+      </div>
+
+      <div class="legend">
+        <span class="leg-pill"><span class="leg-dot" style="background:#2d6a4f"></span>Compose 原生界面 / 微件</span>
+        <span class="leg-pill"><span class="leg-dot" style="background:#0e7490"></span>媒体 / 感知引擎</span>
+        <span class="leg-pill"><span class="leg-dot" style="background:#6d28d9"></span>Room 离线存储</span>
+        <span class="leg-pill"><span class="leg-dot" style="background:#be123c"></span>零信任安全边界</span>
+        <span class="leg-pill"><span class="leg-dot" style="background:#b45309"></span>自托管移动网关</span>
+        <span class="leg-pill"><span class="leg-dot" style="background:#1d4ed8"></span>AstrBot 陪伴宿主</span>
+        <span class="leg-pill"><span class="leg-dot" style="background:#5d7267"></span>热插拔生态扩展</span>
+      </div>
+    </header>
+
+    <!-- LAYER 1: ANDROID NATIVE PRESENTATION -->
+    <section class="layer">
+      <div class="layer-head">
+        <div class="layer-title-group">
+          <span class="layer-badge" style="background:var(--c-ui-bg);color:var(--c-ui-ink);border:1px solid var(--c-ui-bd)">LAYER 1</span>
+          <span class="layer-name">Android 原生呈现层（Jetpack Compose · Material 3 · 桌面微件）</span>
+          <span class="layer-path">feature/ · ui/ · widget/ · tile/</span>
+        </div>
+        <span class="layer-tag">Botanical Warm Paper 双主题 · 4dp 同心谐波圆角 · 悬浮导航岛自适应 3/4/5 Tab</span>
+      </div>
+
+      <div class="grid-5">
+        <article class="node node-ui">
+          <div class="node-top">
+            <span class="node-title">
+              <span class="ico-box" style="color:var(--c-ui-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><path d="M12 3C7.5 6.2 5.5 10.2 5.5 13.8a6.5 6.5 0 0 0 13 0C18.5 10.2 16.5 6.2 12 3Z"/></svg></span>
+              陪伴与手记
+            </span>
+            <span class="node-chip">home · note</span>
+          </div>
+          <p class="node-desc">动态氛围角色首页、小屋日程胶囊、一键分享此刻、生活脉搏与离线优先的统一「时光手记」及纪念日倒数。</p>
+        </article>
+
+        <article class="node node-ui">
+          <div class="node-top">
+            <span class="node-title">
+              <span class="ico-box" style="color:var(--c-ui-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><rect x="3" y="8" width="18" height="10" rx="4"/><path d="M7.5 13h3M9 11.5v3M15.5 12h.01M17.5 14h.01"/></svg></span>
+              游戏与一起
+            </span>
+            <span class="node-chip">games · room</span>
+          </div>
+          <p class="node-desc">独立游戏底部页签、百款暖纸徽章目录、星穹随机摇一局、原生暖纸日常翻牌、对局存时光；语音通话、一起看与共读。</p>
+        </article>
+
+        <article class="node node-ui">
+          <div class="node-top">
+            <span class="node-title">
+              <span class="ico-box" style="color:var(--c-ui-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="9"/><path d="m14.8 9.2-1.8 4.6-4.6 1.8 1.8-4.6 4.6-1.8Z"/></svg></span>
+              陪伴地图
+            </span>
+            <span class="node-chip">feature/map</span>
+          </div>
+          <p class="node-desc">轻简双城视野、推窗见TA氛围小窗与隔空微互动、连载微剧情弧，以及按需承载 3D 地球的常驻安全 WebView。</p>
+        </article>
+
+        <article class="node node-ui">
+          <div class="node-top">
+            <span class="node-title">
+              <span class="ico-box" style="color:var(--c-ui-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 9.5h4M7 13h10M15 9.5h2"/></svg></span>
+              4×2 桌面微件
+            </span>
+            <span class="node-chip">Glance</span>
+          </div>
+          <p class="node-desc">4×2 拍立得时光明信片、双城天色、陪伴仪表盘与迷你组件；通知栏快捷磁贴及可自定义伙伴头像桌面图标。</p>
+        </article>
+
+        <article class="node node-ui">
+          <div class="node-top">
+            <span class="node-title">
+              <span class="ico-box" style="color:var(--c-ui-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.65 1.65 0 0 0 15 19.4a1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.2.64.79 1.09 1.51 1.09H21a2 2 0 1 1 0 4h-.09c-.72 0-1.31.45-1.51 1Z"/></svg></span>
+              配对与诊断
+            </span>
+            <span class="node-chip">pair · diag</span>
+          </div>
+          <p class="node-desc">扫码 / 相册识别 / 局域网发现 30 秒配对、服务端能力雷达、全绿链路诊断面板、主题色板与全站拼音秒搜。</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- CONNECTOR 1 -> 2 -->
+    <div class="flow-band">
+      <div class="flow-item"><span class="flow-pill"><span class="flow-arrow">⇅</span> StateFlow 单向状态流 · Hilt 依赖注入 · 硬件层绘制隔离</span></div>
+      <div class="flow-item"><span class="flow-pill"><span class="flow-arrow">↓</span> 离线优先写本地 Room · WorkManager 发件箱自动补发</span></div>
+      <div class="flow-item"><span class="flow-pill"><span class="flow-arrow">↑</span> 头像动态取色 · 线性马达触感桥 · 预测式返回手势</span></div>
+    </div>
+
+    <!-- LAYER 2: CLIENT CORE ENGINE, STORAGE & SECURITY -->
+    <section class="layer">
+      <div class="layer-head">
+        <div class="layer-title-group">
+          <span class="layer-badge" style="background:var(--c-core-bg);color:var(--c-core-ink);border:1px solid var(--c-core-bd)">LAYER 2</span>
+          <span class="layer-name">离线优先客户端核心引擎、本地存储与零信任安全边界</span>
+          <span class="layer-path">core/ · data/</span>
+        </div>
+        <span class="layer-tag">零第三方云端 · 敏感权限默认全关 · 弱网零感切路自愈</span>
+      </div>
+
+      <div class="grid-core">
+        <div class="stack">
+          <article class="node node-core">
+            <div class="node-top">
+              <span class="node-title">
+                <span class="ico-box" style="color:var(--c-core-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></span>
+                全双工流式语音与多端媒体引擎
+              </span>
+              <span class="node-chip">core/audio</span>
+            </div>
+            <p class="node-desc">FIFO 顺序音频队列保障分句 TTS 零掐断；集成回声消除、Media3 一起看避让降音、本地书籍导入与锁屏前台媒体服务。</p>
+          </article>
+
+          <article class="node node-core">
+            <div class="node-top">
+              <span class="node-title">
+                <span class="ico-box" style="color:var(--c-core-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><path d="M12 21s-6.5-5.3-6.5-11a6.5 6.5 0 1 1 13 0c0 5.7-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></svg></span>
+                按需定位、旅途状态机与健康步数融合
+              </span>
+              <span class="node-chip">location · health · travel</span>
+            </div>
+            <p class="node-desc">卡尔曼平滑、大陆多边形纠偏、家/公司 Wi-Fi 省电休眠与 Health Connect 步数点亮迷雾；感知权限默认全关。</p>
+          </article>
+
+          <article class="node node-core">
+            <div class="node-top">
+              <span class="node-title">
+                <span class="ico-box" style="color:var(--c-core-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></span>
+                生活信号合并管线与毫秒级离线检索
+              </span>
+              <span class="node-chip">signals · search</span>
+            </div>
+            <p class="node-desc">听歌/电量/行程节流去重管线与本地通知实验室；内置中英文与全拼/首字母离线检索，秒搜百款游戏、手记与全部设置项。</p>
+          </article>
+        </div>
+
+        <div class="stack">
+          <article class="node node-db">
+            <div class="node-top">
+              <span class="node-title">
+                <span class="ico-box" style="color:var(--c-db-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><ellipse cx="12" cy="6.5" rx="7.5" ry="3"/><path d="M4.5 6.5v11c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-11"/><path d="M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/></svg></span>
+                Room 本地持久化与流式加密时光胶囊
+              </span>
+              <span class="node-chip">database · backup</span>
+            </div>
+            <p class="node-desc">手记、纪念日、对局战绩、电子书与足迹全部落盘本机 SQLite；支持流式分块加密 <span class="mono">.cspace</span> 离线胶囊导出还原，全量禁止云备份。</p>
+          </article>
+
+          <article class="node node-sec">
+            <div class="node-top">
+              <span class="node-title">
+                <span class="ico-box" style="color:var(--c-sec-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z"/><path d="m9.2 12 2 2 3.8-4"/></svg></span>
+                零信任安全密库与跨源凭证铁壁
+              </span>
+              <span class="node-chip">core/security</span>
+            </div>
+            <p class="node-desc"><span class="mono">AndroidKeyStore</span> AES-GCM 硬件密库保护滑动刷新令牌；OkHttp 拦截公网明文并剥离跨源重定向凭证，WebView 源隔离通信且零 URL Token。</p>
+          </article>
+
+          <article class="node node-core">
+            <div class="node-top">
+              <span class="node-title">
+                <span class="ico-box" style="color:var(--c-core-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1"/></svg></span>
+                网络自发现、竞速漫游与单飞续签
+              </span>
+              <span class="node-chip">discovery · network</span>
+            </div>
+            <p class="node-desc">同一 Wi-Fi mDNS 自动发现、LAN / Tailscale 并发竞速换网与游戏/地图无感续连、ETag 协商缓存及单飞会话自愈。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONNECTOR 2 -> 3 -->
+    <div class="flow-band">
+      <div class="flow-item"><span class="flow-pill"><span class="flow-arrow">⇅</span> 私网直连 / HTTPS REST · If-None-Match (304) 零开销刷新</span></div>
+      <div class="flow-item"><span class="flow-pill"><span class="flow-arrow">↓</span> /events/ws 实时状态脉搏 &amp; 全双工房间双向消息通道</span></div>
+      <div class="flow-item"><span class="flow-pill"><span class="flow-arrow">↑</span> 安全请求头 + HttpOnly Cookie 鉴权（LAN / Tailscale）</span></div>
+    </div>
+
+    <!-- LAYER 3: COMPANION MOBILE GATEWAY -->
+    <section class="layer">
+      <div class="layer-head">
+        <div class="layer-title-group">
+          <span class="layer-badge" style="background:var(--c-gw-bg);color:var(--c-gw-ink);border:1px solid var(--c-gw-bd)">LAYER 3</span>
+          <span class="layer-name">Companion Mobile Gateway（自托管个人电脑移动网关）</span>
+          <span class="layer-path">192.168.x.x / Tailscale :6322</span>
+        </div>
+        <span class="layer-tag">完全运行于用户个人设备 · 零公网中转 · 能力按需动态下发</span>
+      </div>
+
+      <div class="grid-2">
+        <article class="node node-gw">
+          <div class="node-top">
+            <span class="node-title">
+              <span class="ico-box" style="color:var(--c-gw-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><path d="M4 7h6l4 10h6M4 17h6l4-10h6"/></svg></span>
+              统一会话鉴权与多域安全反代
+            </span>
+            <span class="node-chip">Gateway Proxy</span>
+          </div>
+          <p class="node-desc">处理一次性扫码配对、滑动刷新令牌校验与私网访问守护；统一反向代理陪伴状态、语音/同看/共读房间、地图页面（<span class="mono">/map/*</span>）与游戏房间入口。</p>
+          <div class="tags">
+            <span class="tag">/auth/pair &amp; refresh</span>
+            <span class="tag">/status &amp; /events/ws</span>
+            <span class="tag">/moment &amp; /device/*</span>
+            <span class="tag">/map/* &amp; /ext/*</span>
+          </div>
+        </article>
+
+        <article class="node node-gw">
+          <div class="node-top">
+            <span class="node-title">
+              <span class="ico-box" style="color:var(--c-gw-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="8"/><path d="M12 12 17 7"/><circle cx="12" cy="12" r="3"/></svg></span>
+              能力雷达协商与 CEP 扩展微内核
+            </span>
+            <span class="node-chip">Capability Radar</span>
+          </div>
+          <p class="node-desc">启动与切网时向手机端宣告已安装的生态扩展与实时就绪状态；客户端据此自动切换纯净陪伴或完整多标签模式，并经 <span class="mono">CEP</span> 扩展总线直连小游戏与地图微互动。</p>
+          <div class="tags">
+            <span class="tag tag-zh">动态能力探测</span>
+            <span class="tag tag-zh">无扩展零干扰降级</span>
+            <span class="tag tag-zh">幂等动态收件箱</span>
+            <span class="tag tag-zh">一键诊断回执</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- CONNECTOR 3 -> 4 -->
+    <div class="flow-band flow-band-2">
+      <div class="flow-item"><span class="flow-pill"><span class="flow-arrow">⇅</span> 核心必填宿主：单插件开箱即享完整日常陪伴</span></div>
+      <div class="flow-item"><span class="flow-pill"><span class="flow-arrow">⇄</span> 热插拔生态扩展：自动发现联动 · 未安装零影响</span></div>
+    </div>
+
+    <!-- LAYER 4: ASTRBOT ECOSYSTEM -->
+    <div class="grid-bottom">
+      <section class="layer">
+        <div class="layer-head">
+          <div class="layer-title-group">
+            <span class="layer-badge" style="background:var(--c-host-bg);color:var(--c-host-ink);border:1px solid var(--c-host-bd)">CORE HOST</span>
+            <span class="layer-name">AstrBot 核心陪伴宿主</span>
+          </div>
+        </div>
+
+        <article class="node node-host">
+          <div class="node-top">
+            <span class="node-title">
+              <span class="ico-box" style="color:var(--c-host-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><path d="M4 11 12 4l8 7"/><path d="M6 10v9h12v-9"/></svg></span>
+              我会永远陪着你
+            </span>
+            <span class="node-chip">private_companion</span>
+          </div>
+          <p class="node-desc">核心上游陪伴插件与移动网关宿主：提供角色人格状态、日程胶囊、此刻分享、语音通话、一起看与共读房间，无需任何其他插件即可完整运行。</p>
+          <div class="tags">
+            <span class="tag tag-zh">开箱即用</span>
+            <span class="tag tag-zh">移动网关宿主</span>
+            <span class="tag tag-zh">多模态陪伴房间</span>
+          </div>
+        </article>
+      </section>
+
+      <section class="layer layer-dashed">
+        <div class="layer-head">
+          <div class="layer-title-group">
+            <span class="layer-badge" style="background:#e2ebe5;color:#284235">ASTRBOT ECOSYSTEM</span>
+            <span class="layer-name">纯选装热插拔扩展生态</span>
+          </div>
+          <span class="layer-tag">安装即自动点亮对应标签页与桌面微件 · 卸载零残留</span>
+        </div>
+
+        <div class="grid-3">
+          <article class="node node-eco">
+            <div class="node-top">
+              <span class="node-title">
+                <span class="ico-box" style="color:var(--c-eco-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.8" ry="8.5"/><path d="M3.5 12h17"/></svg></span>
+                陪伴地图
+              </span>
+              <span class="node-chip">map_companion</span>
+            </div>
+            <p class="node-desc">点亮独立「位置」标签与 4×2 拍立得微件，提供 3D 实景地球、绘本室内空间、推窗见TA微互动与微剧情弧。</p>
+          </article>
+
+          <article class="node node-eco">
+            <div class="node-top">
+              <span class="node-title">
+                <span class="ico-box" style="color:var(--c-eco-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><rect x="3" y="8" width="18" height="10" rx="4"/><path d="M7.5 13h3M9 11.5v3M15.5 12h.01M17.5 14h.01"/></svg></span>
+                游戏伴侣
+              </span>
+              <span class="node-chip">game_companion</span>
+            </div>
+            <p class="node-desc">驱动独立「游戏」大厅，自动发现百款棋类/桌游/派对房间与原生暖纸日常互动翻牌，对局战绩可一键存进时光手记。</p>
+          </article>
+
+          <article class="node node-eco">
+            <div class="node-top">
+              <span class="node-title">
+                <span class="ico-box" style="color:var(--c-eco-ink)"><svg viewBox="0 0 24 24" stroke="currentColor"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg></span>
+                记忆伴侣
+              </span>
+              <span class="node-chip">memory_companion</span>
+            </div>
+            <p class="node-desc">串联手记留影、心愿清单与小窗隔空余韵，让每一次日常陪伴与旅途足迹自然沉淀为可回溯的长期记忆。</p>
+          </article>
+        </div>
+      </section>
+    </div>
+
+    <!-- FOOTER PRINCIPLES -->
+    <footer class="footer-grid">
+      <div class="foot-card">
+        <div class="foot-title"><span class="foot-dot" style="background:#be123c"></span>隐私优先与零云端边界</div>
+        <ul class="foot-list">
+          <li>零第三方中转服务器、零遥测埋点，数据仅直连你的个人电脑</li>
+          <li>位置、健康、听歌与生活动态权限严格默认关闭，随时一键撤回</li>
+          <li>全量禁用系统云端备份与换机迁移，仅通过口令加密胶囊自主备份</li>
+        </ul>
+      </div>
+
+      <div class="foot-card">
+        <div class="foot-title"><span class="foot-dot" style="background:#2d6a4f"></span>纯净开箱与无侵入扩展</div>
+        <ul class="foot-list">
+          <li>仅需 <span class="mono">private_companion</span> 即可开箱畅享核心日常陪伴体验</li>
+          <li>能力雷达自动感知地图、游戏与记忆扩展，平滑适配 3/4/5 底部导航</li>
+          <li>无扩展时彻底隐藏多余入口，拒绝空页面与报错弹窗干扰</li>
+        </ul>
+      </div>
+
+      <div class="foot-card">
+        <div class="foot-title"><span class="foot-dot" style="background:#0e7490"></span>原生性能与弱网自愈韧性</div>
+        <ul class="foot-list">
+          <li>Jetpack Compose 硬件绘制隔离与连续相位氛围画布，流畅省电</li>
+          <li>Wi-Fi / 蜂窝 / Tailscale 并发竞速切路，对局与地图零感续连</li>
+          <li>离线优先 Room 数据库与自动补发队列，无网照常记录时光手记</li>
+        </ul>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>
