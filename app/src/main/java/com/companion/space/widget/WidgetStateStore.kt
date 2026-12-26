@@ -88,6 +88,10 @@ data class WidgetDisplaySnapshot(
     val latestPostcardCity: String = "",
     val latestPostcardWeather: String = "",
     val latestPostcardPinId: String = "",
+    val latestPostcardPlace: String = "",
+    val latestPostcardPorchLightOn: Boolean = false,
+    val latestPostcardImageLocalPath: String = "",
+    val latestPostcardImageUrl: String = "",
     val latestPostcardUpdatedMs: Long = 0L,
 ) {
     data class EffectiveScheduleCapsule(
@@ -232,6 +236,8 @@ object WidgetStateStore {
     private const val KEY_SNAPSHOT = "snapshot_json"
     const val WIDGET_AVATAR_FILENAME = "widget_avatar_144.png"
     const val WIDGET_AVATAR_SIZE_PX = 144
+    const val WIDGET_POSTCARD_FILENAME = "widget_postcard_thumb.jpg"
+    const val WIDGET_POSTCARD_MAX_DIM_PX = 320
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -308,6 +314,7 @@ object WidgetStateStore {
         val previous = readSnapshot(context)
         if (pairing != null && previous.pairingId == pairing) return@updateWidget
         if (!previous.customAvatar) clearWidgetAvatarCache(context)
+        clearWidgetPostcardCache(context)
         persistAndRefresh(
             context,
             WidgetDisplaySnapshot(
@@ -406,6 +413,93 @@ object WidgetStateStore {
 
     fun clearWidgetAvatarCache(context: Context) {
         runCatching { File(context.filesDir, WIDGET_AVATAR_FILENAME).delete() }
+    }
+
+    fun clearWidgetPostcardCache(context: Context) {
+        runCatching { File(context.filesDir, WIDGET_POSTCARD_FILENAME).delete() }
+    }
+
+    /**
+     * Downsamples raw postcard photo bytes into a bounded <= 320px JPEG stored privately in
+     * `filesDir` so RemoteViews binder budgets stay small while displaying real Polaroid photos.
+     */
+    fun prepareWidgetPostcardImageCache(
+        context: Context,
+        rawBytes: ByteArray,
+    ): String {
+        if (rawBytes.size < 64) return ""
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return ""
+            var sampleSize = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sampleSize > WIDGET_POSTCARD_MAX_DIM_PX * 2) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return ""
+            val scale = min(
+                WIDGET_POSTCARD_MAX_DIM_PX.toFloat() / decoded.width.coerceAtLeast(1),
+                WIDGET_POSTCARD_MAX_DIM_PX.toFloat() / decoded.height.coerceAtLeast(1),
+            ).coerceAtMost(1f)
+            val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+            val scaled = if (scale < 0.99f) {
+                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+            val target = File(context.filesDir, WIDGET_POSTCARD_FILENAME)
+            val tmp = File(context.filesDir, "${WIDGET_POSTCARD_FILENAME}.tmp")
+            try {
+                tmp.outputStream().use { out ->
+                    if (!scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)) {
+                        return ""
+                    }
+                }
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+                target.absolutePath
+            } finally {
+                scaled.recycle()
+                runCatching { tmp.delete() }
+            }
+        }.getOrDefault("")
+    }
+
+    /**
+     * Safely decodes the bounded Polaroid postcard thumbnail bitmap for [CompanionPostcardWidget].
+     */
+    fun loadWidgetPostcardBitmap(path: String): Bitmap? {
+        val clean = path.trim()
+        if (clean.isBlank()) return null
+        val file = File(clean)
+        if (!file.exists() || !file.isFile || file.length() <= 64L) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(clean, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sampleSize = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sampleSize > WIDGET_POSTCARD_MAX_DIM_PX) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(clean, opts)
+        }.getOrNull()
     }
 
     /**
@@ -692,14 +786,23 @@ object WidgetStateStore {
         pinId: String = "",
         weatherLabel: String = "",
         nowMs: Long = System.currentTimeMillis(),
+        placeName: String = "",
+        porchLightOn: Boolean? = null,
+        cachedImageLocalPath: String? = null,
+        imageUrl: String? = null,
     ) = updateWidget {
         val current = readSnapshot(context)
         val updated = current.copy(
-            latestPostcardCaption = caption.trim(),
-            latestPostcardCity = city.trim(),
-            latestPostcardPinId = pinId.trim(),
-            latestPostcardWeather = weatherLabel.trim(),
+            latestPostcardCaption = caption.trim().ifBlank { current.latestPostcardCaption },
+            latestPostcardCity = city.trim().ifBlank { current.latestPostcardCity },
+            latestPostcardPinId = pinId.trim().ifBlank { current.latestPostcardPinId },
+            latestPostcardWeather = weatherLabel.trim().ifBlank { current.latestPostcardWeather },
+            latestPostcardPlace = placeName.trim().ifBlank { current.latestPostcardPlace },
+            latestPostcardPorchLightOn = porchLightOn ?: current.latestPostcardPorchLightOn,
+            latestPostcardImageLocalPath = cachedImageLocalPath ?: current.latestPostcardImageLocalPath,
+            latestPostcardImageUrl = imageUrl ?: current.latestPostcardImageUrl,
             latestPostcardUpdatedMs = nowMs,
+            updatedAtMs = maxOf(current.updatedAtMs, nowMs),
         )
         persistAndRefresh(context, updated)
     }

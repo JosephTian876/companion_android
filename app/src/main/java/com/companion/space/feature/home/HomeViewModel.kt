@@ -20,6 +20,7 @@ import com.companion.space.core.model.LifeSignalCardPayload
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.LocationTrailPoint
+import com.companion.space.core.model.MapSceneState
 import com.companion.space.core.model.NoOpSystemPermissionChecker
 import com.companion.space.core.model.NoOpTravelCompanionController
 import com.companion.space.core.model.NowPlayingInfo
@@ -84,6 +85,7 @@ data class HomeUiState(
     val systemContext: SystemContextSnapshot = SystemContextSnapshot(),
     val todayRhythmItems: List<TodayRhythmItem> = emptyList(),
     val effectiveMapEnabled: Boolean = false,
+    val mapSceneState: MapSceneState? = null,
     val travelState: TravelLiveSnapshot = TravelLiveSnapshot(),
     val permissions: SystemPermissionSnapshot = SystemPermissionSnapshot(),
     val isHealthConnectAvailable: Boolean = false,
@@ -140,6 +142,7 @@ private data class HomeTelemetryMapBundle(
     val serverCapabilities: ServerCapabilities,
     val gatewayStatus: GatewayStatusData?,
     val serverClockSkewSeconds: Long? = null,
+    val mapSceneState: MapSceneState? = null,
 )
 
 @HiltViewModel
@@ -297,8 +300,12 @@ class HomeViewModel private constructor(
             )
         },
         companionRepository.serverClockSkewSeconds,
-    ) { bundle, skew ->
-        bundle.copy(serverClockSkewSeconds = skew)
+        companionRepository.mapSceneState,
+    ) { bundle, skew, mapScene ->
+        bundle.copy(
+            serverClockSkewSeconds = skew,
+            mapSceneState = mapScene,
+        )
     }
 
     val uiState: StateFlow<HomeUiState> = combine(
@@ -352,6 +359,7 @@ class HomeViewModel private constructor(
             systemContext = aux.systemContext,
             todayRhythmItems = rhythmItems,
             effectiveMapEnabled = effectiveMap,
+            mapSceneState = tm.mapSceneState,
             travelState = tm.travel,
             permissions = status.permissions,
             isHealthConnectAvailable = status.isHealthConnectAvailable,
@@ -632,6 +640,9 @@ class HomeViewModel private constructor(
         viewModelScope.launch {
             statusBundle.update { it.copy(isSyncingHealth = true) }
             runCatching { healthTelemetryRepository.syncHealthIfEnabled() }
+            if (uiState.value.effectiveMapEnabled) {
+                runCatching { companionRepository.refreshMapWindowSnapshot() }
+            }
             refreshSystemPermissions()
             hapticEngine.perform(HapticEmotion.TAB_TICK)
             statusBundle.update { it.copy(isSyncingHealth = false) }

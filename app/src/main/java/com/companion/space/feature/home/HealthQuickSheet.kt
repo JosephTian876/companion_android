@@ -356,11 +356,12 @@ fun HealthQuickSheet(
                 }
             }
 
-            // Decision 4 #2: Step-Unlocked Tour Fog Milestones (0 new permissions!)
-            if (effectiveMapEnabled && settings.healthConnectEnabled) {
+            // Decision 4 #2: Step-Unlocked Tour Fog Milestones (cumulative ledger, 0 midnight reset!)
+            if (effectiveMapEnabled && (settings.healthConnectEnabled || tourFogProgress != null)) {
                 val fog = remember(tourFogProgress, summary.todaySteps) {
                     tourFogProgress ?: TourFogProgressCalculator.compute(summary.todaySteps)
                 }
+                val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -406,10 +407,15 @@ fun HealthQuickSheet(
                         color = colors.accentPrimary,
                         trackColor = colors.accentSoft,
                     )
+                    val cumulativePrefix = if (fog.isCumulative) {
+                        "累计同行 ${numFmt.format(fog.currentSteps)} 步 · "
+                    } else {
+                        ""
+                    }
                     Text(
                         text = fog.nextMilestone?.let { next ->
-                            "再走 ${NumberFormat.getIntegerInstance(Locale.US).format(fog.remainingStepsToNext)} 步即可拨开「${next.city} · ${next.name}」的迷雾"
-                        } ?: "今日步数已点亮全部巡演地标，去地图看看纪念明信片吧！",
+                            "${cumulativePrefix}再走 ${numFmt.format(fog.remainingStepsToNext)} 步即可拨开「${next.city} · ${next.name}」的迷雾"
+                        } ?: "${cumulativePrefix}已点亮全部巡演地标，去地图看看纪念明信片吧！",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )

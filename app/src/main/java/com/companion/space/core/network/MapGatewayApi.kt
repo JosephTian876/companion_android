@@ -695,20 +695,30 @@ class MapGatewayApi internal constructor(
                     ) as? GatewayResult.Success)?.data
                 }
                 val storyArc = (dataObj["story_arc"] as? JsonObject)?.let(decoder::decodeStoryArcObject)
-                val resonance = (dataObj["dual_city_resonance"] as? JsonObject)?.let(::parseResonanceBadge)
-                val stepFog = (dataObj["step_fog"] as? JsonObject)?.let(::parseStepFogSummary)
+                val resonancePair = (dataObj["dual_city_resonance"] as? JsonObject)?.let(decoder::decodeDualCityResonanceObject)
+                val porchLightOn = dataObj.booleanField("porch_light_on") == true || resonancePair?.second == true
+                val stepFog = (dataObj["step_fog"] as? JsonObject)?.let(decoder::decodeStepFogObject)
+                val userWeather = decoder.extractUserWeather(dataObj)
                 val postcards = ((dataObj["recent_postcards"] as? JsonArray)
                     ?: ((dataObj["recent_postcards"] as? JsonObject)?.get("items") as? JsonArray))
                     ?.mapNotNull { el -> parsePostcardItem(el as? JsonObject ?: return@mapNotNull null, cleanBase) }
                     .orEmpty()
+                val legacyObj = dataObj["unclaimed_legacy_footprints"] as? JsonObject
                 GatewayResult.Success(
                     MapWindowNowSnapshot(
                         scene = decodedScene,
                         storyArc = storyArc,
-                        resonanceBadge = resonance,
+                        resonanceBadge = resonancePair?.first,
+                        porchLightOn = porchLightOn,
                         stepFogProgress = stepFog,
                         recentPostcards = postcards,
-                        unclaimedLegacyCount = dataObj.intField("unclaimed_legacy_count") ?: 0,
+                        unclaimedLegacyCount = dataObj.intField("unclaimed_legacy_count")
+                            ?: legacyObj?.intField("total")
+                            ?: 0,
+                        userCity = userWeather.userCity,
+                        userWeatherTempC = userWeather.tempC,
+                        userWeatherCode = userWeather.weatherCode,
+                        userWeatherLabel = userWeather.weatherLabel,
                     ),
                 )
             }
@@ -882,49 +892,11 @@ class MapGatewayApi internal constructor(
         return@with item.takeIf { it.id.isNotBlank() || it.caption.isNotBlank() || it.imageUrl.isNotBlank() }
     }
 
-    private fun parseStepFogSummary(obj: JsonObject): TourFogProgressSummary = with(executor) {
-        val currentSteps = obj.intField("today_steps")
-            ?: obj.intField("total_steps")
-            ?: obj.intField("cumulative_steps")
-            ?: 0
-        val rawList = obj["milestones"] as? JsonArray
-        val milestones = rawList?.mapNotNull { el ->
-            val m = el as? JsonObject ?: return@mapNotNull null
-            TourFogMilestone(
-                id = m.stringField("id").orEmpty(),
-                name = firstNonBlank(m.stringField("title"), m.stringField("name")).orEmpty(),
-                city = m.stringField("city").orEmpty(),
-                requiredSteps = m.intField("threshold_steps") ?: m.intField("required_steps") ?: 1000,
-                emoji = m.stringField("emoji") ?: "🎵",
-                teaser = firstNonBlank(m.stringField("voice_hint"), m.stringField("teaser")).orEmpty(),
-                unlocked = m.booleanField("unlocked") ?: false,
-            )
-        }.orEmpty().ifEmpty { TourFogProgressCalculator.DEFAULT_MILESTONES }
-        return@with TourFogProgressCalculator.compute(currentSteps, milestones)
-    }
+    private fun parseStepFogSummary(obj: JsonObject): TourFogProgressSummary =
+        decoder.decodeStepFogObject(obj)
 
-    private fun parseResonanceBadge(obj: JsonObject): DualCityResonanceBadge? = with(executor) {
-        val primary = (obj["primary"] as? JsonObject) ?: obj
-        val active = obj.booleanField("active") ?: true
-        val kind = primary.stringField("kind").orEmpty()
-        if (!active || kind.isBlank()) return@with null
-        val emoji = primary.stringField("icon") ?: when (kind) {
-            "co_rain" -> "🌧️"
-            "co_snow" -> "❄️"
-            "homecoming_light" -> "🕯️"
-            else -> "🧣"
-        }
-        val label = firstNonBlank(
-            primary.stringField("badge"),
-            primary.stringField("title"),
-            primary.stringField("detail"),
-        ) ?: return@with null
-        return@with DualCityResonanceBadge(
-            kind = kind,
-            emoji = emoji,
-            label = label,
-        )
-    }
+    private fun parseResonanceBadge(obj: JsonObject): DualCityResonanceBadge? =
+        decoder.decodeDualCityResonanceObject(obj).first
 
     /**
      * Decision 4 #4 (M3): Safe single-bound-owner claim for legacy `owner_key=''` footprints/photos.

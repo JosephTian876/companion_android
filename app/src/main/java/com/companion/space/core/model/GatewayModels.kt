@@ -1962,12 +1962,23 @@ data class MapSceneState(
     val storyArc: MapStoryArc? = null,
     val tourFogMilestones: List<TourFogMilestone> = emptyList(),
     val recentPostcards: List<PostcardMemoryItem> = emptyList(),
+    val stepFogProgress: TourFogProgressSummary? = null,
+    val dualCityResonance: DualCityResonanceBadge? = null,
+    val porchLightOn: Boolean = false,
+    val presenceStatus: String = "",
+    val userCity: String = "",
+    val userWeatherTempC: Double? = null,
+    val userWeatherCode: Int? = null,
+    val userWeatherLabel: String = "",
 ) {
     val isVirtualWorld: Boolean
         get() {
             val clean = worldMode.trim().lowercase()
             return clean.isNotEmpty() && clean != "real" && clean != "real_earth"
         }
+
+    val isCommuting: Boolean
+        get() = presenceStatus.trim().lowercase() in setOf("commuting", "traveling", "in_transit")
 }
 
 sealed interface GatewayResult<out T> {

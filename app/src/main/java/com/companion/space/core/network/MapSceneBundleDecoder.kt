@@ -1,5 +1,6 @@
 package com.companion.space.core.network
 
+import com.companion.space.core.model.DualCityResonanceBadge
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.GeoPoint
 import com.companion.space.core.model.IndoorDoorwaySpec
@@ -12,6 +13,9 @@ import com.companion.space.core.model.IndoorVoxelLayer
 import com.companion.space.core.model.IndoorWindowSpec
 import com.companion.space.core.model.MapSceneState
 import com.companion.space.core.model.SceneAction
+import com.companion.space.core.model.TourFogMilestone
+import com.companion.space.core.model.TourFogProgressCalculator
+import com.companion.space.core.model.TourFogProgressSummary
 import com.companion.space.core.model.VirtualWorldNode
 import com.companion.space.core.model.VirtualWorldRoute
 import kotlinx.serialization.json.JsonArray
@@ -80,6 +84,18 @@ internal class MapSceneBundleDecoder(
             bootstrap = bootstrapDecoded ?: previousCached,
         ) ?: return@with GatewayResult.Error("地图聚合包数据为空", httpCode = raw.code)
 
+        val decodedStepFog = extractStepFog(dataObj) ?: primaryScene.stepFogProgress
+        val resonanceResult = extractDualCityResonance(dataObj)
+        val decodedResonance = if (dataObj.containsKey("dual_city_resonance")) {
+            resonanceResult?.first
+        } else {
+            resonanceResult?.first ?: primaryScene.dualCityResonance
+        }
+        val decodedPorchLight = dataObj.booleanField("porch_light_on")
+            ?: resonanceResult?.second
+            ?: primaryScene.porchLightOn
+        val userWeatherExtracted = extractUserWeather(dataObj)
+
         val enriched = primaryScene.copy(
             roomId = primaryScene.roomId.ifBlank { indoorSummaryObj?.stringField("room_id").orEmpty() },
             roomName = primaryScene.roomName.ifBlank { indoorSummaryObj?.stringField("room_name").orEmpty() },
@@ -111,8 +127,169 @@ internal class MapSceneBundleDecoder(
             } else {
                 extractStoryArc(dataObj) ?: primaryScene.storyArc
             },
+            stepFogProgress = decodedStepFog,
+            tourFogMilestones = decodedStepFog?.milestones?.takeIf { it.isNotEmpty() }
+                ?: primaryScene.tourFogMilestones,
+            dualCityResonance = decodedResonance,
+            porchLightOn = decodedPorchLight,
+            userCity = primaryScene.userCity.ifBlank { userWeatherExtracted.userCity },
+            userWeatherTempC = primaryScene.userWeatherTempC ?: userWeatherExtracted.tempC,
+            userWeatherCode = primaryScene.userWeatherCode ?: userWeatherExtracted.weatherCode,
+            userWeatherLabel = primaryScene.userWeatherLabel.ifBlank { userWeatherExtracted.weatherLabel },
         )
         GatewayResult.Success(enriched)
+    }
+
+    internal data class DecodedUserWeather(
+        val userCity: String = "",
+        val tempC: Double? = null,
+        val weatherCode: Int? = null,
+        val weatherLabel: String = "",
+    )
+
+    internal fun extractUserWeather(container: JsonObject): DecodedUserWeather {
+        val candidates = listOfNotNull(
+            container["dual_city_resonance"] as? JsonObject,
+            container["distance_arc"] as? JsonObject,
+            (container["snapshot"] as? JsonObject)?.get("distance_arc") as? JsonObject,
+            (container["scene_snapshot"] as? JsonObject)?.get("distance_arc") as? JsonObject,
+            (container["scene"] as? JsonObject)?.get("distance_arc") as? JsonObject,
+        )
+        var city = ""
+        var tempC: Double? = null
+        var code: Int? = null
+        var label = ""
+        for (cand in candidates) {
+            if (city.isBlank()) {
+                city = firstNonBlank(cand.stringField("user_city"), (cand["user_weather"] as? JsonObject)?.stringField("city")).orEmpty()
+            }
+            val uw = cand["user_weather"] as? JsonObject ?: continue
+            if (tempC == null) tempC = uw.doubleField("temperature_c") ?: uw.doubleField("temp_c")
+            if (code == null) code = uw.intField("weather_code") ?: uw.intField("wmo_code")
+            if (label.isBlank()) {
+                label = firstNonBlank(uw.stringField("label"), uw.stringField("condition")).orEmpty()
+            }
+        }
+        return DecodedUserWeather(userCity = city, tempC = tempC, weatherCode = code, weatherLabel = label)
+    }
+
+    private fun extractStepFog(container: JsonObject): TourFogProgressSummary? {
+        val direct = container["step_fog"] as? JsonObject
+        if (direct != null) return decodeStepFogObject(direct)
+        val nested = listOf(
+            container["scene_snapshot"] as? JsonObject,
+            container["scene"] as? JsonObject,
+            container["snapshot"] as? JsonObject,
+            container["state"] as? JsonObject,
+            container["bootstrap"] as? JsonObject,
+        )
+        for (cand in nested) {
+            val fogObj = cand?.get("step_fog") as? JsonObject ?: continue
+            return decodeStepFogObject(fogObj)
+        }
+        return null
+    }
+
+    /**
+     * Decodes backend `step_fog` prioritizing cumulative multi-day steps (`cumulative_steps` /
+     * `total_steps`) over volatile daily `today_steps` so progress NEVER resets at midnight.
+     */
+    internal fun decodeStepFogObject(obj: JsonObject): TourFogProgressSummary = with(executor) {
+        val cumulativeSteps = obj.intField("cumulative_steps") ?: obj.intField("total_steps")
+        val todaySteps = obj.intField("today_steps")
+        val effectiveSteps = (cumulativeSteps ?: todaySteps ?: 0).coerceAtLeast(0)
+        val isCumulative = cumulativeSteps != null
+
+        fun parseMilestoneObj(m: JsonObject): TourFogMilestone? {
+            val req = m.intField("threshold_steps") ?: m.intField("required_steps") ?: return null
+            val name = firstNonBlank(m.stringField("title"), m.stringField("name")).orEmpty()
+            if (name.isBlank()) return null
+            return TourFogMilestone(
+                id = m.stringField("id").orEmpty(),
+                name = name,
+                city = m.stringField("city").orEmpty(),
+                requiredSteps = req,
+                emoji = m.stringField("emoji") ?: "🎵",
+                teaser = firstNonBlank(m.stringField("voice_hint"), m.stringField("teaser")).orEmpty(),
+                unlocked = m.booleanField("unlocked") ?: false,
+            )
+        }
+
+        val rawList = obj["milestones"] as? JsonArray
+        val parsedMilestones = rawList?.mapNotNull { el ->
+            (el as? JsonObject)?.let(::parseMilestoneObj)
+        }.orEmpty()
+
+        val nextMilestoneObj = (obj["next_milestone"] as? JsonObject)?.let(::parseMilestoneObj)
+        val effectiveMilestones = when {
+            parsedMilestones.isNotEmpty() -> parsedMilestones
+            nextMilestoneObj != null -> {
+                val merged = TourFogProgressCalculator.DEFAULT_MILESTONES
+                    .filterNot { it.id.isNotBlank() && it.id == nextMilestoneObj.id }
+                    .toMutableList()
+                merged += nextMilestoneObj
+                merged
+            }
+            else -> TourFogProgressCalculator.DEFAULT_MILESTONES
+        }
+        return@with TourFogProgressCalculator.compute(
+            steps = effectiveSteps,
+            serverMilestones = effectiveMilestones,
+            isCumulative = isCumulative,
+            todaySteps = todaySteps,
+        )
+    }
+
+    private fun extractDualCityResonance(container: JsonObject): Pair<DualCityResonanceBadge?, Boolean>? {
+        val direct = container["dual_city_resonance"] as? JsonObject
+        if (direct != null) return decodeDualCityResonanceObject(direct)
+        val nested = listOf(
+            container["scene_snapshot"] as? JsonObject,
+            container["scene"] as? JsonObject,
+            container["snapshot"] as? JsonObject,
+            container["state"] as? JsonObject,
+            container["bootstrap"] as? JsonObject,
+        )
+        for (cand in nested) {
+            val resObj = cand?.get("dual_city_resonance") as? JsonObject ?: continue
+            return decodeDualCityResonanceObject(resObj)
+        }
+        return null
+    }
+
+    internal fun decodeDualCityResonanceObject(obj: JsonObject): Pair<DualCityResonanceBadge?, Boolean> = with(executor) {
+        val eventsArr = obj["events"] as? JsonArray
+        val firstEvent = eventsArr?.firstOrNull() as? JsonObject
+        val hasPorchEvent = eventsArr?.any { el ->
+            val kind = (el as? JsonObject)?.stringField("kind")?.lowercase().orEmpty()
+            kind == "porch_light" || kind == "homecoming_light"
+        } == true
+        val porchLightOn = obj.booleanField("porch_light_on") == true || hasPorchEvent
+
+        val primary = (obj["primary"] as? JsonObject) ?: firstEvent ?: obj
+        val active = obj.booleanField("active") ?: (obj["primary"] is JsonObject || firstEvent != null || porchLightOn)
+        val rawKind = primary.stringField("kind").orEmpty().lowercase()
+        val normalizedKind = if (rawKind == "porch_light") "homecoming_light" else rawKind
+        if (!active || normalizedKind.isBlank()) {
+            return@with null to porchLightOn
+        }
+        val emoji = primary.stringField("icon") ?: when (normalizedKind) {
+            "co_rain" -> "🌧️"
+            "co_snow" -> "❄️"
+            "homecoming_light" -> "🕯️"
+            "temp_gap" -> "🌡️"
+            else -> "🧣"
+        }
+        val label = firstNonBlank(
+            primary.stringField("badge"),
+            primary.stringField("title"),
+            primary.stringField("detail"),
+        ) ?: return@with null to porchLightOn
+        return@with DualCityResonanceBadge(
+            kind = normalizedKind,
+            emoji = emoji,
+            label = label,
+        ) to (porchLightOn || normalizedKind == "homecoming_light")
     }
 
     private fun extractStoryArc(container: JsonObject): com.companion.space.core.model.MapStoryArc? {
@@ -357,6 +534,14 @@ internal class MapSceneBundleDecoder(
             storyArc = sources.firstNotNullOfOrNull { it.storyArc },
             tourFogMilestones = sources.firstOrNull { it.tourFogMilestones.isNotEmpty() }?.tourFogMilestones.orEmpty(),
             recentPostcards = sources.firstOrNull { it.recentPostcards.isNotEmpty() }?.recentPostcards.orEmpty(),
+            stepFogProgress = sources.firstNotNullOfOrNull { it.stepFogProgress },
+            dualCityResonance = sources.firstNotNullOfOrNull { it.dualCityResonance },
+            porchLightOn = sources.any { it.porchLightOn },
+            presenceStatus = pickStr { it.presenceStatus },
+            userCity = pickStr { it.userCity },
+            userWeatherTempC = sources.firstNotNullOfOrNull { it.userWeatherTempC },
+            userWeatherCode = sources.firstNotNullOfOrNull { it.userWeatherCode },
+            userWeatherLabel = pickStr { it.userWeatherLabel },
         )
     }
 
@@ -459,6 +644,22 @@ internal class MapSceneBundleDecoder(
                 val virtualNodes = extractVirtualNodes(dataObj, worldObj, currentPlaceId)
                 val virtualRoutes = extractVirtualRoutes(dataObj, vectorMapObj)
                 val decodedStoryArc = extractStoryArc(dataObj) ?: extractStoryArc(sceneObj)
+                val decodedStepFog = extractStepFog(dataObj) ?: extractStepFog(sceneObj)
+                val decodedResPair = extractDualCityResonance(dataObj) ?: extractDualCityResonance(sceneObj)
+                val decodedPorchLight = dataObj.booleanField("porch_light_on")
+                    ?: sceneObj.booleanField("porch_light_on")
+                    ?: decodedResPair?.second
+                    ?: false
+                val decodedUserWeather = extractUserWeather(dataObj).let { uw ->
+                    if (uw.tempC == null && uw.weatherCode == null && uw.weatherLabel.isBlank() && uw.userCity.isBlank()) {
+                        extractUserWeather(sceneObj)
+                    } else uw
+                }
+                val decodedPresenceStatus = firstNonBlank(
+                    sceneObj.stringField("status"),
+                    presenceObj?.stringField("status"),
+                    dataObj.stringField("presence_status"),
+                ).orEmpty()
                 val decodedUnclaimedCount = dataObj.intField("unclaimed_footprint_count")
                     ?: dataObj.intField("unclaimed_legacy_count")
                     ?: dataObj.intField("unclaimed_photo_pins")
@@ -554,6 +755,15 @@ internal class MapSceneBundleDecoder(
                         virtualRoutes = virtualRoutes,
                         unclaimedFootprintCount = decodedUnclaimedCount,
                         storyArc = decodedStoryArc,
+                        tourFogMilestones = decodedStepFog?.milestones.orEmpty(),
+                        stepFogProgress = decodedStepFog,
+                        dualCityResonance = decodedResPair?.first,
+                        porchLightOn = decodedPorchLight,
+                        presenceStatus = decodedPresenceStatus,
+                        userCity = decodedUserWeather.userCity,
+                        userWeatherTempC = decodedUserWeather.tempC,
+                        userWeatherCode = decodedUserWeather.weatherCode,
+                        userWeatherLabel = decodedUserWeather.weatherLabel,
                     ),
                 )
             }

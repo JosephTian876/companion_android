@@ -91,9 +91,15 @@ class RefreshCompanionWidgetAction : ActionCallback {
 
         val refreshedViaGateway = runCatching {
             val result = withTimeoutOrNull(SYNC_TIMEOUT_MS) {
-                val presenceOk = entryPoint?.companionRepository()?.refreshAll() is GatewayResult.Success
-                val bundleOk = !presenceOk && entryPoint?.companionRepository()?.refreshWidgetDualCitySnapshot() == true
-                presenceOk || bundleOk
+                val repo = entryPoint?.companionRepository() ?: return@withTimeoutOrNull false
+                val presenceOk = repo.refreshAll() is GatewayResult.Success
+                val bundleOk = !presenceOk && repo.refreshWidgetDualCitySnapshot()
+                val postcardOk = if (presenceOk || bundleOk) {
+                    runCatching { repo.refreshPostcardWidgetSnapshot() }.getOrDefault(false)
+                } else {
+                    false
+                }
+                presenceOk || bundleOk || postcardOk
             }
             result == true
         }.getOrDefault(false)

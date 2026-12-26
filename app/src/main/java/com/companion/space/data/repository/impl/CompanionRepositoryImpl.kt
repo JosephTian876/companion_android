@@ -251,7 +251,13 @@ class CompanionRepositoryImpl @Inject constructor(
         if (pairingChanged(pairing)) return stalePairing()
         val fetchedScene = (sceneRes as? GatewayResult.Success)?.data
         if (fetchedScene != null) {
-            _mapSceneState.value = fetchedScene
+            _mapSceneState.value = mergePreservingLivingSignals(_mapSceneState.value, fetchedScene)
+        }
+        if (canQueryMapBackend) {
+            if (fetchedScene == null || fetchedScene.stepFogProgress == null || fetchedScene.dualCityResonance == null) {
+                scope.launch { runCatching { refreshMapWindowSnapshot() } }
+            }
+            scope.launch { runCatching { refreshPostcardWidgetSnapshot() } }
         }
 
         if (presenceRes is GatewayResult.Success) {
@@ -492,6 +498,8 @@ class CompanionRepositoryImpl @Inject constructor(
             delay(MAP_EVENT_REFRESH_DEBOUNCE_MS)
             if (mapFeatureGate.currentEffectiveMapEnabled()) {
                 runCatching { fetchMapScene() }
+                runCatching { refreshMapWindowSnapshot() }
+                runCatching { refreshPostcardWidgetSnapshot() }
             }
         }
     }
@@ -530,30 +538,187 @@ class CompanionRepositoryImpl @Inject constructor(
             apiClient.fetchMapScene(activeBase, token)
         }
         if (res is GatewayResult.Success) {
-            _mapSceneState.value = res.data
-            val enriched = enrichPresenceWithMapScene(_presence.value, res.data)
+            val mergedScene = mergePreservingLivingSignals(_mapSceneState.value, res.data)
+            _mapSceneState.value = mergedScene
+            val enriched = enrichPresenceWithMapScene(_presence.value, mergedScene)
             if (enriched != _presence.value) {
                 _presence.value = enriched
                 WidgetStateStore.updateFromPresence(context, enriched)
+            }
+            if (mergedScene.stepFogProgress == null || mergedScene.dualCityResonance == null) {
+                scope.launch { runCatching { refreshMapWindowSnapshot() } }
             }
         }
         return res
     }
 
+    override suspend fun refreshMapWindowSnapshot(): Boolean {
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) return false
+        if (!canQueryMapBackendNow(baseUrl)) return false
+        val pairing = authRepository.authState.value.pairingId
+        val winRes = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.fetchMapWindowNow(activeBase, token)
+        }
+        if (pairingChanged(pairing)) return false
+        val win = (winRes as? GatewayResult.Success)?.data ?: return false
+        var effectiveStepFog = win.stepFogProgress
+        if (effectiveStepFog == null || effectiveStepFog.milestones.size <= com.companion.space.core.model.TourFogProgressCalculator.DEFAULT_MILESTONES.size) {
+            val fogRes = runCatching {
+                withAutoAuthRetry(baseUrl) { activeBase, token ->
+                    apiClient.fetchMapStepsFogProgress(activeBase, token)
+                }
+            }.getOrNull()
+            val fullFog = (fogRes as? GatewayResult.Success)?.data
+            if (fullFog != null) {
+                effectiveStepFog = fullFog
+            }
+        }
+        if (pairingChanged(pairing)) return false
+        val baseScene = _mapSceneState.value ?: win.scene ?: MapSceneState()
+        val updatedScene = baseScene.copy(
+            storyArc = win.storyArc ?: baseScene.storyArc,
+            stepFogProgress = effectiveStepFog ?: baseScene.stepFogProgress,
+            tourFogMilestones = effectiveStepFog?.milestones?.takeIf { it.isNotEmpty() } ?: baseScene.tourFogMilestones,
+            dualCityResonance = win.resonanceBadge ?: baseScene.dualCityResonance,
+            porchLightOn = win.porchLightOn || baseScene.porchLightOn,
+            recentPostcards = win.recentPostcards.ifEmpty { baseScene.recentPostcards },
+            unclaimedFootprintCount = if (win.unclaimedLegacyCount > 0) win.unclaimedLegacyCount else baseScene.unclaimedFootprintCount,
+            userCity = win.userCity.ifBlank { baseScene.userCity },
+            userWeatherTempC = win.userWeatherTempC ?: baseScene.userWeatherTempC,
+            userWeatherCode = win.userWeatherCode ?: baseScene.userWeatherCode,
+            userWeatherLabel = win.userWeatherLabel.ifBlank { baseScene.userWeatherLabel },
+        )
+        _mapSceneState.value = updatedScene
+        return true
+    }
+
+    override suspend fun refreshPostcardWidgetSnapshot(): Boolean {
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        if (baseUrl.isBlank()) return false
+        if (!canQueryMapBackendNow(baseUrl)) return false
+        val pairing = authRepository.authState.value.pairingId
+        val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
+            apiClient.fetchMapPostcardsWidget(activeBase, token)
+        }
+        if (pairingChanged(pairing)) return false
+        val payload = (res as? GatewayResult.Success)?.data ?: return false
+        val featured = payload.featuredCard
+        val caption = featured?.caption?.takeIf { it.isNotBlank() } ?: payload.headline
+        val city = payload.city.ifBlank { featured?.city.orEmpty() }
+        val weather = payload.weatherLabel.ifBlank { featured?.weatherLabel.orEmpty() }
+        val place = payload.placeName.ifBlank { featured?.locationLabel.orEmpty() }
+        val pinId = featured?.pinId?.takeIf { it.isNotBlank() } ?: featured?.id.orEmpty()
+        val imageUrl = featured?.imageUrl.orEmpty().trim()
+        val hasContent = caption.isNotBlank() || city.isNotBlank() || weather.isNotBlank() ||
+            place.isNotBlank() || pinId.isNotBlank() || imageUrl.isNotBlank() || payload.porchLightOn
+        if (!hasContent) return false
+
+        val cachedThumbPath = resolveOrCachePostcardThumb(
+            activeBaseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl },
+            imageUrl = imageUrl,
+        )
+        if (pairingChanged(pairing)) return false
+        WidgetStateStore.updateLatestPostcard(
+            context = context,
+            caption = caption,
+            city = city,
+            pinId = pinId,
+            weatherLabel = weather,
+            placeName = place,
+            porchLightOn = payload.porchLightOn,
+            cachedImageLocalPath = cachedThumbPath,
+            imageUrl = imageUrl.takeIf { it.isNotBlank() },
+        )
+        return true
+    }
+
+    private suspend fun resolveOrCachePostcardThumb(
+        activeBaseUrl: String,
+        imageUrl: String,
+    ): String? {
+        if (imageUrl.isBlank()) return null
+        val existing = WidgetStateStore.readSnapshot(context)
+        if (existing.latestPostcardImageUrl == imageUrl &&
+            existing.latestPostcardImageLocalPath.isNotBlank() &&
+            java.io.File(existing.latestPostcardImageLocalPath).let { it.exists() && it.length() > 64L }
+        ) {
+            return existing.latestPostcardImageLocalPath
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val trustedOrigin = com.companion.space.ui.components.SafeWebViewOriginGuard.extractOrigin(activeBaseUrl)
+                val sameOrigin = com.companion.space.ui.components.SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, imageUrl)
+                if (!sameOrigin && hostValidator.validateUrl(imageUrl).isFailure) return@runCatching null
+                val reqBuilder = Request.Builder().url(imageUrl).get()
+                if (sameOrigin) {
+                    val token = authRepository.getActiveSessionToken()?.trim().orEmpty()
+                    if (token.isNotEmpty()) {
+                        reqBuilder.header("Authorization", "Bearer $token")
+                        reqBuilder.header("X-Companion-Mobile-Token", token)
+                    }
+                    if (trustedOrigin != null) {
+                        reqBuilder.tag(
+                            com.companion.space.core.security.TrustedAuthOriginTag::class.java,
+                            com.companion.space.core.security.TrustedAuthOriginTag(trustedOrigin),
+                        )
+                    }
+                }
+                okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val body = resp.body ?: return@runCatching null
+                    val contentLength = body.contentLength()
+                    if (contentLength > 4L * 1024L * 1024L) return@runCatching null
+                    val bytes = body.bytes()
+                    if (bytes.size > 4 * 1024 * 1024) return@runCatching null
+                    WidgetStateStore.prepareWidgetPostcardImageCache(context, bytes).takeIf { it.isNotBlank() }
+                }
+            }.getOrNull()
+        }
+    }
+
+    private suspend fun canQueryMapBackendNow(baseUrl: String): Boolean {
+        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) return false
+        val serverCaps = serverCapabilityCache.get(baseUrl)
+        return if (serverCaps.statusProbed) serverCaps.mapAvailable else true
+    }
+
+    private fun mergePreservingLivingSignals(
+        previous: MapSceneState?,
+        incoming: MapSceneState,
+    ): MapSceneState {
+        if (previous == null) return incoming
+        val sameScope = (previous.worldId.isBlank() || incoming.worldId.isBlank() || previous.worldId == incoming.worldId) &&
+            (previous.roleId.isBlank() || incoming.roleId.isBlank() || previous.roleId == incoming.roleId)
+        if (!sameScope) return incoming
+        return incoming.copy(
+            stepFogProgress = incoming.stepFogProgress ?: previous.stepFogProgress,
+            tourFogMilestones = incoming.tourFogMilestones.ifEmpty { previous.tourFogMilestones },
+            dualCityResonance = incoming.dualCityResonance ?: previous.dualCityResonance,
+            porchLightOn = incoming.porchLightOn || previous.porchLightOn,
+            recentPostcards = incoming.recentPostcards.ifEmpty { previous.recentPostcards },
+            userCity = incoming.userCity.ifBlank { previous.userCity },
+            userWeatherTempC = incoming.userWeatherTempC ?: previous.userWeatherTempC,
+            userWeatherCode = incoming.userWeatherCode ?: previous.userWeatherCode,
+            userWeatherLabel = incoming.userWeatherLabel.ifBlank { previous.userWeatherLabel },
+        )
+    }
+
     override suspend fun refreshWidgetDualCitySnapshot(): Boolean {
         val baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return false
-        if (!mapFeatureGate.currentEffectiveMapEnabled(baseUrl)) return false
+        if (!canQueryMapBackendNow(baseUrl)) return false
         val res = withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.fetchMapScene(activeBase, token, lite = true)
         }
+        val postcardUpdated = runCatching { refreshPostcardWidgetSnapshot() }.getOrDefault(false)
         if (res is GatewayResult.Success) {
             val enriched = enrichPresenceWithMapScene(_presence.value, res.data)
             _presence.value = enriched
             WidgetStateStore.updateFromPresence(context, enriched)
             return true
         }
-        return false
+        return postcardUpdated
     }
 
     override suspend fun sendSceneChat(message: String): GatewayResult<String> =
@@ -620,30 +785,70 @@ class CompanionRepositoryImpl @Inject constructor(
         return GatewayResult.Success(merged)
     }
 
-    private fun enrichPresenceWithMapScene(
+    internal fun enrichPresenceWithMapScene(
         raw: CompanionPresence,
         scene: MapSceneState?,
     ): CompanionPresence {
         if (scene == null) return raw
-        val resolvedWeather = raw.weather.copy(
-            label = raw.weather.label.ifBlank { scene.weatherLabel },
-            temperatureC = raw.weather.temperatureC ?: scene.weatherTempC,
-            weatherCode = raw.weather.weatherCode ?: scene.weatherCode,
-            adverseLevel = raw.weather.adverseLevel ?: scene.weatherAdverseLevel,
-        )
-        val resolvedWorldMode = raw.worldMode.ifBlank { scene.worldMode }
+        val sceneHasLocation = scene.isCommuting ||
+            scene.city.isNotBlank() ||
+            scene.companionCoords != null
+        val cityChanged = scene.city.isNotBlank() &&
+            raw.localCity.isNotBlank() &&
+            !scene.city.trim().equals(raw.localCity.trim(), ignoreCase = true)
+        val sceneHasWeather = scene.weatherLabel.isNotBlank() ||
+            scene.weatherTempC != null ||
+            scene.weatherCode != null
+        val resolvedWeather = if (sceneHasLocation && (sceneHasWeather || cityChanged || scene.isCommuting)) {
+            raw.weather.copy(
+                label = scene.weatherLabel.ifBlank { if (cityChanged || scene.isCommuting) "" else raw.weather.label },
+                temperatureC = scene.weatherTempC ?: if (cityChanged || scene.isCommuting) null else raw.weather.temperatureC,
+                weatherCode = scene.weatherCode ?: if (cityChanged || scene.isCommuting) null else raw.weather.weatherCode,
+                adverseLevel = scene.weatherAdverseLevel ?: if (cityChanged || scene.isCommuting) null else raw.weather.adverseLevel,
+            )
+        } else {
+            raw.weather.copy(
+                label = raw.weather.label.ifBlank { scene.weatherLabel },
+                temperatureC = raw.weather.temperatureC ?: scene.weatherTempC,
+                weatherCode = raw.weather.weatherCode ?: scene.weatherCode,
+                adverseLevel = raw.weather.adverseLevel ?: scene.weatherAdverseLevel,
+            )
+        }
+        val resolvedCity = if (sceneHasLocation) scene.city.ifBlank { raw.localCity } else raw.localCity.ifBlank { scene.city }
+        val resolvedCoords = if (sceneHasLocation) {
+            scene.companionCoords ?: if (cityChanged) null else raw.companionCoords
+        } else {
+            raw.companionCoords ?: scene.companionCoords
+        }
+        val resolvedDistance = if (sceneHasLocation) {
+            scene.distanceKm ?: if (cityChanged) null else raw.distanceKm
+        } else {
+            raw.distanceKm ?: scene.distanceKm
+        }
+        val resolvedRoom = if (scene.isCommuting && scene.roomName.isBlank()) {
+            ""
+        } else {
+            scene.roomName.ifBlank { raw.room }
+        }
+        val resolvedLocalTime = if (sceneHasLocation && scene.timeLabel.isNotBlank()) {
+            scene.timeLabel
+        } else {
+            raw.localTimeDisplay.ifBlank { scene.timeLabel }
+        }
+        val resolvedWorldMode = scene.worldMode.ifBlank { raw.worldMode }
         return raw.copy(
-            localCity = raw.localCity.ifBlank { scene.city },
-            companionCoords = raw.companionCoords ?: scene.companionCoords,
-            distanceKm = raw.distanceKm ?: scene.distanceKm,
+            localCity = resolvedCity,
+            companionCoords = resolvedCoords,
+            distanceKm = resolvedDistance,
             weather = resolvedWeather,
-            room = scene.roomName.ifBlank { raw.room },
+            room = resolvedRoom,
             placeName = scene.placeName.ifBlank { raw.placeName },
             worldMode = resolvedWorldMode,
-            worldName = raw.worldName.ifBlank { scene.worldName },
+            worldName = scene.worldName.ifBlank { raw.worldName },
             shortQuote = raw.shortQuote.ifBlank { scene.narrative },
-            localTimeDisplay = raw.localTimeDisplay.ifBlank { scene.timeLabel },
+            localTimeDisplay = resolvedLocalTime,
             moodLabel = raw.moodLabel.ifBlank { scene.characterMood },
+            userCity = raw.userCity.ifBlank { scene.userCity },
             mapAvailable = true,
         )
     }

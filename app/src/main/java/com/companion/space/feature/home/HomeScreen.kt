@@ -106,14 +106,13 @@ import com.companion.space.core.model.AccentPalettePreset
 import com.companion.space.core.model.CompanionPresence
 import com.companion.space.core.model.ConnectionState
 import com.companion.space.core.model.DiaryEntry
-import com.companion.space.core.model.DualCityResonanceResolver
 import com.companion.space.core.model.HandoffOffer
 import com.companion.space.core.model.HealthSummarySnapshot
+import com.companion.space.core.model.HomeResonanceSelector
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.NoteSyncStatus
 import com.companion.space.core.model.NowPlayingInfo
 import com.companion.space.core.model.PrivacySettings
-import com.companion.space.core.model.TourFogProgressCalculator
 import com.companion.space.core.model.TravelLiveSnapshot
 import com.companion.space.core.search.HomeQuickSignal
 import com.companion.space.feature.map.PlacesSheet
@@ -248,36 +247,42 @@ fun HomeScreen(
     }
 
     val primaryRhythmHighlight = state.todayRhythmItems.firstOrNull()?.let { "${it.emoji} ${it.title}" }
-    val tourFogProgress = remember(effectiveMapEnabled, state.settings.healthConnectEnabled, state.healthSummary.todaySteps) {
-        if (effectiveMapEnabled && state.settings.healthConnectEnabled) {
-            TourFogProgressCalculator.compute(state.healthSummary.todaySteps)
-        } else {
-            null
-        }
+    val tourFogProgress = remember(
+        effectiveMapEnabled,
+        state.settings.healthConnectEnabled,
+        state.mapSceneState?.stepFogProgress,
+        state.healthSummary.todaySteps,
+    ) {
+        HomeResonanceSelector.resolveTourFogProgress(
+            effectiveMapEnabled = effectiveMapEnabled,
+            healthConnectEnabled = state.settings.healthConnectEnabled,
+            mapSceneState = state.mapSceneState,
+            localTodaySteps = state.healthSummary.todaySteps,
+        )
     }
-    val homecomingBadge = remember(state.travelState.phase, state.travelState.isActivelyTraveling, state.systemContext.wifi.matchedAnchor) {
-        DualCityResonanceResolver.resolveHomecomingLight(
+    val homecomingBadge = remember(
+        state.mapSceneState?.dualCityResonance,
+        state.mapSceneState?.porchLightOn,
+        state.travelState.phase,
+        state.travelState.isActivelyTraveling,
+        state.systemContext.wifi.matchedAnchor,
+    ) {
+        HomeResonanceSelector.resolveHomecomingBadge(
+            mapSceneState = state.mapSceneState,
             travelPhase = state.travelState.phase,
             isActivelyTraveling = state.travelState.isActivelyTraveling,
             wifiAnchor = state.systemContext.wifi.matchedAnchor,
         )
     }
-    val weatherResonanceBadge = remember(state.presence.weather, state.activeLifeCards, state.todayRhythmItems) {
-        val userWeatherCondition = state.activeLifeCards
-            .firstOrNull { card ->
-                val text = "${card.category} ${card.kind} ${card.summary.orEmpty()}"
-                card.category.contains("weather", ignoreCase = true) ||
-                    text.contains("雨") || text.contains("雪")
-            }
-            ?.let { it.summary.orEmpty().ifBlank { "${it.category} ${it.stage}" }.trim() }
-            ?: state.todayRhythmItems
-                .firstOrNull { it.kind == RhythmItemKind.LIFE_CARD && (it.title.contains("雨") || it.title.contains("雪") || it.subtitle.contains("雨") || it.subtitle.contains("雪")) }
-                ?.let { "${it.title} ${it.subtitle}".trim() }
-                .orEmpty()
-        DualCityResonanceResolver.resolveWeatherResonance(
-            userWeatherCode = null,
-            userWeatherCondition = userWeatherCondition,
-            userTempC = null,
+    val weatherResonanceBadge = remember(
+        state.mapSceneState?.dualCityResonance,
+        state.mapSceneState?.userWeatherCode,
+        state.mapSceneState?.userWeatherTempC,
+        state.mapSceneState?.userWeatherLabel,
+        state.presence.weather,
+    ) {
+        HomeResonanceSelector.resolveWeatherResonance(
+            mapSceneState = state.mapSceneState,
             companionWeather = state.presence.weather,
         )
     }

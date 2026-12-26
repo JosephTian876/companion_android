@@ -8,6 +8,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
@@ -18,12 +20,14 @@ import androidx.glance.appwidget.cornerRadius
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
@@ -40,7 +44,7 @@ class CompanionPostcardWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Responsive(WidgetResponsiveLayout.DUAL_CITY_SIZES)
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        provideWidget(context) { snapshot, avatarBitmap ->
+        providePostcardWidget(context) { snapshot, avatarBitmap, postcardBitmap ->
             val primarySpec = WidgetActionRouting.resolvePostcardPrimaryAction(snapshot.mapEnabled)
             val primaryIntent = WidgetActionRouting.buildMainActivityIntent(
                 context = context,
@@ -61,6 +65,7 @@ class CompanionPostcardWidget : GlanceAppWidget() {
                 PolaroidPostcardContent(
                     snapshot = snapshot,
                     avatarBitmap = avatarBitmap,
+                    postcardBitmap = postcardBitmap,
                     palette = palette,
                     primaryIntent = primaryIntent,
                     openMomentIntent = openMomentIntent,
@@ -73,6 +78,7 @@ class CompanionPostcardWidget : GlanceAppWidget() {
     private fun PolaroidPostcardContent(
         snapshot: WidgetDisplaySnapshot,
         avatarBitmap: Bitmap?,
+        postcardBitmap: Bitmap?,
         palette: BotanicalGlancePalette,
         primaryIntent: Intent,
         openMomentIntent: Intent,
@@ -80,9 +86,13 @@ class CompanionPostcardWidget : GlanceAppWidget() {
         val postmarkCity = snapshot.latestPostcardCity
             .ifBlank { snapshot.companionCity }
             .ifBlank { snapshot.roleName }
+        val postmarkPlace = snapshot.latestPostcardPlace
+            .takeIf { it.isNotBlank() && !it.equals(postmarkCity, ignoreCase = true) }
+            .orEmpty()
         val weatherPart = snapshot.latestPostcardWeather
             .ifBlank { snapshot.companionWeatherLabel }
-        val postmarkLine = listOf("📮 $postmarkCity", weatherPart, snapshot.formattedCompanionTemp())
+        val porchPrefix = if (snapshot.latestPostcardPorchLightOn) "🕯️ " else "📮 "
+        val postmarkLine = listOf("$porchPrefix$postmarkCity", postmarkPlace, weatherPart, snapshot.formattedCompanionTemp())
             .filter { it.isNotBlank() }
             .joinToString(" · ")
         val captionLine = snapshot.latestPostcardCaption
@@ -110,13 +120,24 @@ class CompanionPostcardWidget : GlanceAppWidget() {
                     modifier = GlanceModifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    WidgetAvatarBadge(
-                        avatarBitmap = avatarBitmap,
-                        moodEmoji = snapshot.moodEmoji,
-                        roleName = snapshot.roleName,
-                        palette = palette,
-                        sizeDp = 36.dp,
-                    )
+                    if (postcardBitmap != null) {
+                        Image(
+                            provider = ImageProvider(postcardBitmap),
+                            contentDescription = "${snapshot.roleName}的明信片照片",
+                            contentScale = ContentScale.Crop,
+                            modifier = GlanceModifier
+                                .size(width = 52.dp, height = 40.dp)
+                                .cornerRadius(8.dp),
+                        )
+                    } else {
+                        WidgetAvatarBadge(
+                            avatarBitmap = avatarBitmap,
+                            moodEmoji = snapshot.moodEmoji,
+                            roleName = snapshot.roleName,
+                            palette = palette,
+                            sizeDp = 36.dp,
+                        )
+                    }
                     Spacer(modifier = GlanceModifier.width(10.dp))
                     Column(modifier = GlanceModifier.defaultWeight()) {
                         Text(
@@ -145,14 +166,14 @@ class CompanionPostcardWidget : GlanceAppWidget() {
                             .background(palette.pillBg)
                             .cornerRadius(BotanicalRadius.SubCard)
                             .clickable(actionRunCallback<RefreshCompanionWidgetAction>())
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
                             text = "↻",
                             style = TextStyle(
                                 color = palette.accentInk,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                             ),
                             maxLines = 1,

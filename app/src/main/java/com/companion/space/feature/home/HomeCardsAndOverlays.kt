@@ -1014,9 +1014,14 @@ internal fun HealthSummaryStatusCard(
         if (equalizeHeight) {
             Spacer(modifier = Modifier.weight(1f))
         }
-        if (enabled && tourFogProgress != null && summary.todaySteps != null) {
+        if (enabled && tourFogProgress != null && (tourFogProgress.isCumulative || tourFogProgress.currentSteps > 0 || summary.todaySteps != null)) {
             val fogCaption = tourFogProgress.nextMilestone?.let { next ->
-                "同行 · ${next.name} ${tourFogProgress.percentToNext}%"
+                val countLabel = if (tourFogProgress.isCumulative && tourFogProgress.unlockedCount > 0) {
+                    "累计 ${tourFogProgress.unlockedCount}/${tourFogProgress.milestones.size} · "
+                } else {
+                    "同行 · "
+                }
+                "${countLabel}${next.name} ${tourFogProgress.percentToNext}%"
             } ?: "同行巡演 · 已全部点亮"
             Text(
                 text = fogCaption,

@@ -57,6 +57,7 @@ data class TourFogMilestone(
 )
 
 @Immutable
+@Serializable
 data class TourFogProgressSummary(
     val currentSteps: Int,
     val milestones: List<TourFogMilestone>,
@@ -64,6 +65,8 @@ data class TourFogProgressSummary(
     val nextMilestone: TourFogMilestone?,
     val progressToNext: Float, // 0f..1f
     val remainingStepsToNext: Int,
+    val isCumulative: Boolean = false,
+    val todaySteps: Int? = null,
 ) {
     val percentToNext: Int
         get() = (progressToNext * 100f).toInt().coerceIn(0, 100)
@@ -128,6 +131,8 @@ object TourFogProgressCalculator {
     fun compute(
         steps: Int?,
         serverMilestones: List<TourFogMilestone> = emptyList(),
+        isCumulative: Boolean = false,
+        todaySteps: Int? = null,
     ): TourFogProgressSummary {
         val safeSteps = (steps ?: 0).coerceAtLeast(0)
         val rawList = serverMilestones.ifEmpty { DEFAULT_MILESTONES }
@@ -152,6 +157,8 @@ object TourFogProgressCalculator {
             nextMilestone = next,
             progressToNext = progress,
             remainingStepsToNext = remaining,
+            isCumulative = isCumulative,
+            todaySteps = todaySteps,
         )
     }
 }
@@ -160,12 +167,19 @@ object TourFogProgressCalculator {
  * Decision 4 #3: Objective dual-city weather & homecoming resonance detector (zero wordlists!).
  */
 @Immutable
+@Serializable
 data class DualCityResonanceBadge(
     val kind: String, // co_snow | co_rain | temp_gap | homecoming_light
     val emoji: String,
     val label: String,
 ) {
     val compactText: String get() = "$emoji $label"
+
+    val isWeatherResonance: Boolean
+        get() = kind in setOf("co_rain", "co_snow", "temp_gap")
+
+    val isHomecomingLight: Boolean
+        get() = kind in setOf("homecoming_light", "porch_light")
 }
 
 object DualCityResonanceResolver {
@@ -308,10 +322,86 @@ data class MapWindowNowSnapshot(
     val scene: MapSceneState? = null,
     val storyArc: MapStoryArc? = null,
     val resonanceBadge: DualCityResonanceBadge? = null,
+    val porchLightOn: Boolean = false,
     val stepFogProgress: TourFogProgressSummary? = null,
     val recentPostcards: List<PostcardMemoryItem> = emptyList(),
     val unclaimedLegacyCount: Int = 0,
+    val userCity: String = "",
+    val userWeatherTempC: Double? = null,
+    val userWeatherCode: Int? = null,
+    val userWeatherLabel: String = "",
 )
+
+/**
+ * Pure JVM-testable selector feeding HomeScreen & HealthQuickSheet with authoritative server
+ * cumulative `step_fog`, `dual_city_resonance` (including `porch_light_on`), and structured
+ * dual-city weather — zero notification keyword guessing and zero midnight step-progress resets.
+ */
+object HomeResonanceSelector {
+
+    fun resolveTourFogProgress(
+        effectiveMapEnabled: Boolean,
+        healthConnectEnabled: Boolean,
+        mapSceneState: MapSceneState?,
+        localTodaySteps: Int?,
+    ): TourFogProgressSummary? {
+        if (!effectiveMapEnabled) return null
+        mapSceneState?.stepFogProgress?.let { serverFog ->
+            return serverFog
+        }
+        return if (healthConnectEnabled) {
+            TourFogProgressCalculator.compute(localTodaySteps)
+        } else {
+            null
+        }
+    }
+
+    fun resolveWeatherResonance(
+        mapSceneState: MapSceneState?,
+        companionWeather: CompanionWeather,
+    ): DualCityResonanceBadge? {
+        val serverBadge = mapSceneState?.dualCityResonance
+        if (serverBadge != null && serverBadge.isWeatherResonance) {
+            return serverBadge
+        }
+        val scene = mapSceneState ?: return null
+        if (scene.userWeatherCode == null && scene.userWeatherTempC == null && scene.userWeatherLabel.isBlank()) {
+            return null
+        }
+        return DualCityResonanceResolver.resolveWeatherResonance(
+            userWeatherCode = scene.userWeatherCode,
+            userWeatherCondition = scene.userWeatherLabel,
+            userTempC = scene.userWeatherTempC,
+            companionWeather = companionWeather,
+        )
+    }
+
+    fun resolveHomecomingBadge(
+        mapSceneState: MapSceneState?,
+        travelPhase: String = "",
+        isActivelyTraveling: Boolean = false,
+        wifiAnchor: String? = null,
+        localHour: Int = LocalTime.now().hour,
+    ): DualCityResonanceBadge? {
+        val serverBadge = mapSceneState?.dualCityResonance
+        if (serverBadge != null && serverBadge.isHomecomingLight) {
+            return serverBadge
+        }
+        if (mapSceneState?.porchLightOn == true) {
+            return DualCityResonanceBadge(
+                kind = "homecoming_light",
+                emoji = "🕯️",
+                label = "玄关暖灯已亮 · 等你到家",
+            )
+        }
+        return DualCityResonanceResolver.resolveHomecomingLight(
+            travelPhase = travelPhase,
+            isActivelyTraveling = isActivelyTraveling,
+            wifiAnchor = wifiAnchor,
+            localHour = localHour,
+        )
+    }
+}
 
 /**
  * ETag-cached 4×2 Polaroid widget response for `GET /map/api/postcards/widget` (#72).
