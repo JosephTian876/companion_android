@@ -766,6 +766,7 @@ class CompanionGatewayApi internal constructor(
             method = "POST",
             authToken = sessionToken,
             bodyJson = json.encodeToString(sanitizedRequest),
+            clientOverride = longRequestClient,
         )
         if (raw is GatewayHttpExecutor.RawResponse.Http && raw.code in setOf(404, 405)) {
             capabilityCache?.markMomentUnsupported(baseUrl)

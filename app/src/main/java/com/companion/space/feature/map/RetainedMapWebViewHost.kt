@@ -450,11 +450,17 @@ object RetainedMapWebViewHelper {
         "contrast",
     )
 
-    private val DARK_CANONICAL_THEMES: Set<String> = setOf("night", "walnut")
+    val EXTENDED_BOTANICAL_MAP_THEMES: Set<String> = setOf(
+        "botanical",
+        "botanical_dark",
+    )
+
+    private val DARK_CANONICAL_THEMES: Set<String> = setOf("night", "walnut", "botanical_dark")
 
     /**
      * Resolves an Android light/dark mode or explicit theme hint onto one of the 6 canonical
-     * Cottage/Map WebUI theme IDs (`dawn`, `courtyard`, `dusk`, `night`, `walnut`, `contrast`).
+     * Cottage/Map WebUI theme IDs (`dawn`, `courtyard`, `dusk`, `night`, `walnut`, `contrast`)
+     * or the extended botanical theme IDs (`botanical`, `botanical_dark`).
      *
      * Maps Android light mode cleanly to `courtyard` (botanical sage) instead of legacy `"light"`
      * (which the map CSS mapped to warm brown `dawn`), and dark mode to `night`.
@@ -464,10 +470,12 @@ object RetainedMapWebViewHelper {
         requestedTheme: String? = null,
     ): String {
         val clean = requestedTheme?.trim()?.lowercase().orEmpty()
-        if (clean in CANONICAL_MAP_THEMES) return clean
+        if (clean in CANONICAL_MAP_THEMES || clean in EXTENDED_BOTANICAL_MAP_THEMES) return clean
         return when (clean) {
             "light", "courtyard_sage", "moss_courtyard", "grove" -> "courtyard"
             "dark", "starlight_blueprint", "midnight_ink" -> "night"
+            "botanical_light", "botanical-light" -> "botanical"
+            "botanical-dark" -> "botanical_dark"
             "muji_paper", "warm_cream", "mist", "classical_copper" -> "dawn"
             "dusk_amber", "amber_dusk", "coral" -> "dusk"
             "walnut_study" -> "walnut"
@@ -510,6 +518,9 @@ object RetainedMapWebViewHelper {
         textSecondaryHex: String? = null,
         embedTheme: String? = null,
         textFaintHex: String? = null,
+        surfaceAltHex: String? = null,
+        borderHex: String? = null,
+        borderStrongHex: String? = null,
     ): String {
         val canonicalTheme = resolveCanonicalMapTheme(
             isDark = isDark,
@@ -519,6 +530,9 @@ object RetainedMapWebViewHelper {
         val safeAccent = accentHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeSoft = accentSoftHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeSurface = surfaceHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeSurfaceAlt = surfaceAltHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeBorder = borderHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
+        val safeBorderStrong = borderStrongHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeBackground = backgroundHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeTextPrimary = textPrimaryHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
         val safeTextSecondary = textSecondaryHex?.trim()?.takeIf { SAFE_HEX_COLOR_REGEX.matches(it) }
@@ -527,11 +541,15 @@ object RetainedMapWebViewHelper {
             safeAccent?.let { add("accent:'$it'") }
             safeSoft?.let { add("accentSoft:'$it'") }
             safeSurface?.let { add("surface:'$it'") }
+            safeSurfaceAlt?.let { add("surfaceAlt:'$it'") }
+            safeBorder?.let { add("border:'$it'") }
+            safeBorderStrong?.let { add("borderStrong:'$it'") }
             safeBackground?.let { add("background:'$it'") }
             safeTextPrimary?.let { add("textPrimary:'$it'") }
             safeTextSecondary?.let { add("textSecondary:'$it'") }
             safeTextFaint?.let { add("textFaint:'$it'") }
             add("theme:'$canonicalTheme'")
+            add("mapTheme:'$canonicalTheme'")
             add("scheme:'$scheme'")
             add("embedTheme:'$canonicalTheme'")
         }
@@ -544,18 +562,21 @@ object RetainedMapWebViewHelper {
             "r.dataset.mcPreOverlayTheme=m;" +
             "r.dataset.embedTheme=p.scheme;" +
             "}else{" +
-            "if(r){['--mc-accent','--mc-accent-solid','--mc-accent-soft','--mc-accent-quiet','--mc-surface','--mc-canvas','--mc-text','--mc-text-soft','--mc-text-faint'].forEach(function(k){r.style.removeProperty(k);});}" +
+            "if(r){['--mc-accent','--mc-accent-solid','--mc-accent-soft','--mc-accent-quiet','--mc-surface','--mc-surface-alt','--mc-border','--mc-border-strong','--mc-canvas','--mc-text','--mc-text-soft','--mc-text-faint'].forEach(function(k){r.style.removeProperty(k);});}" +
             "if(typeof window.__MC_SET_THEME__==='function'){window.__MC_SET_THEME__(m,p);}" +
-            "if(r){r.dataset.theme=m;r.dataset.embedTheme=p.scheme;" +
+            "if(r){r.dataset.theme=m;r.dataset.mapTheme=m;r.dataset.embedTheme=p.scheme;" +
             "if('mcPreOverlayTheme' in r.dataset){delete r.dataset.mcPreOverlayTheme;}" +
             "if(p.accent){r.style.setProperty('--mc-accent',p.accent);r.style.setProperty('--mc-accent-solid',p.accent);}" +
             "if(p.accentSoft){r.style.setProperty('--mc-accent-soft',p.accentSoft);r.style.setProperty('--mc-accent-quiet',p.accentSoft);}" +
             "if(p.surface)r.style.setProperty('--mc-surface',p.surface);" +
+            "if(p.surfaceAlt)r.style.setProperty('--mc-surface-alt',p.surfaceAlt);" +
+            "if(p.border)r.style.setProperty('--mc-border',p.border);" +
+            "if(p.borderStrong)r.style.setProperty('--mc-border-strong',p.borderStrong);" +
             "if(p.background)r.style.setProperty('--mc-canvas',p.background);" +
             "if(p.textPrimary)r.style.setProperty('--mc-text',p.textPrimary);" +
             "if(p.textSecondary)r.style.setProperty('--mc-text-soft',p.textSecondary);" +
             "if(p.textFaint)r.style.setProperty('--mc-text-faint',p.textFaint);}}" +
-            "var d={theme:m,dark:(p.scheme==='dark'),scheme:p.scheme,embedTheme:m,palette:p};" +
+            "var d={theme:m,mapTheme:m,dark:(p.scheme==='dark'),scheme:p.scheme,embedTheme:m,palette:p};" +
             "window.dispatchEvent(new CustomEvent('companion:theme-changed',{detail:d}));" +
             "window.dispatchEvent(new CustomEvent('companion:theme-change',{detail:d}));" +
             "}catch(e){}})('$canonicalTheme',$paletteObj);"
@@ -845,6 +866,9 @@ class RetainedMapWebViewHost(
         textSecondaryHex: String? = null,
         embedTheme: String? = null,
         textFaintHex: String? = null,
+        surfaceAltHex: String? = null,
+        borderHex: String? = null,
+        borderStrongHex: String? = null,
     ) {
         val wv = webView ?: return
         val script = RetainedMapWebViewHelper.buildSetThemeScript(
@@ -857,6 +881,9 @@ class RetainedMapWebViewHost(
             textSecondaryHex = textSecondaryHex,
             embedTheme = embedTheme,
             textFaintHex = textFaintHex,
+            surfaceAltHex = surfaceAltHex,
+            borderHex = borderHex,
+            borderStrongHex = borderStrongHex,
         )
         runCatching { wv.evaluateJavascript(script, null) }
     }

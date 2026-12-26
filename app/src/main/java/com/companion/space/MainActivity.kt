@@ -33,6 +33,7 @@ import com.companion.space.data.repository.HealthTelemetryRepository
 import com.companion.space.data.repository.LocationRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.data.repository.TogetherRepository
+import com.companion.space.di.WebViewCacheClient
 import com.companion.space.feature.map.LocalRetainedMapWebViewHost
 import com.companion.space.feature.map.RetainedMapWebViewHost
 import com.companion.space.feature.settings.LocationTileComponentController
@@ -71,7 +72,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var healthTelemetryRepository: Lazy<HealthTelemetryRepository>
     @Inject lateinit var deviceContextSyncManager: Lazy<DeviceContextSyncManager>
     @Inject lateinit var hapticEngine: HapticFeedbackEngine
-    @Inject lateinit var okHttpClient: OkHttpClient
+    @Inject @WebViewCacheClient lateinit var webViewCacheClient: OkHttpClient
     @Inject lateinit var authRepository: AuthRepository
 
     private var pendingAction by mutableStateOf<IncomingAppAction?>(null)
@@ -85,7 +86,7 @@ class MainActivity : ComponentActivity() {
         retainedMapWebViewHost = RetainedMapWebViewHost(
             activityContext = this,
             hapticEngine = hapticEngine,
-            okHttpClient = okHttpClient,
+            okHttpClient = webViewCacheClient,
             sessionTokenProvider = { authRepository.getActiveSessionToken() },
             sessionOwner = {
                 val auth = authRepository.authState.value

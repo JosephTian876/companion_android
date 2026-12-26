@@ -543,16 +543,50 @@ class MapStageViewModel @Inject constructor(
         return cookies
     }
 
+    /**
+     * Two-stage 401 self-healing for the embedded Map WebView:
+     * 1. **Cookie-first re-sign**: recovers cleanly even when [cachedBearerToken] is `null` (cold
+     *    start before `refreshMapUrl()` finished) and re-signs gateway `mc_map_sid` using the
+     *    existing active Bearer token BEFORE ever rotating the global Refresh Token (preventing
+     *    unnecessary RFC 6819 refresh storms after a backend restart rotated its cookie secret).
+     * 2. **Refresh-token fallback**: only if Stage 1 cannot mint valid map cookies does it rotate
+     *    the global Refresh Token once via `refreshOrRecoverSession(failedToken)` and re-prime.
+     */
     suspend fun recoverMapAuthOn401(): Pair<String?, List<Pair<String, String>>> {
         val pairing = authRepository.authState.value.pairingId
-        val failed = cachedBearerToken ?: return null to emptyList()
-        if (authRepository.refreshOrRecoverSession(failed) !is GatewayResult.Success) return null to emptyList()
-        val cookies = primeMapSessionCookies() ?: return null to emptyList()
-        if (cookies.isEmpty() || pairing != authRepository.authState.value.pairingId) return null to emptyList()
+        val activeBefore = cachedBearerToken?.takeIf { it.isNotBlank() }
+            ?: authRepository.getActiveSessionToken()?.takeIf { it.isNotBlank() }
+        if (activeBefore != null) {
+            cachedBearerToken = activeBefore
+        }
+
+        // Stage 1: Re-sign gateway map cookie with existing active Bearer (inside primeMapSessionCookies,
+        // CompanionRepositoryImpl already uses executeWithAutoAuthRetry if Bearer itself gets a true 401).
+        val stage1Cookies = primeMapSessionCookies()
+        if (!stage1Cookies.isNullOrEmpty() && pairing == authRepository.authState.value.pairingId) {
+            val url = companionRepository.buildAuthenticatedMapUrl(isDarkTheme = lastDarkTheme)
+            if (!url.isNullOrBlank() && pairing == authRepository.authState.value.pairingId) {
+                internal.update { it.copy(authenticatedMapUrl = url) }
+                return url to stage1Cookies
+            }
+        }
+        if (pairing != authRepository.authState.value.pairingId) return null to emptyList()
+
+        // Stage 2: Only rotate Refresh Token if Stage 1 failed to produce valid map cookies.
+        val failed = cachedBearerToken?.takeIf { it.isNotBlank() }
+            ?: authRepository.getActiveSessionToken()?.takeIf { it.isNotBlank() }
+        val refreshed = authRepository.refreshOrRecoverSession(failed)
+        if (refreshed !is GatewayResult.Success) return null to emptyList()
+        if (pairing != authRepository.authState.value.pairingId) return null to emptyList()
+        cachedBearerToken = refreshed.data.sessionToken.takeIf { it.isNotBlank() }
+            ?: authRepository.getActiveSessionToken()
+
+        val stage2Cookies = primeMapSessionCookies() ?: return null to emptyList()
+        if (stage2Cookies.isEmpty() || pairing != authRepository.authState.value.pairingId) return null to emptyList()
         val url = companionRepository.buildAuthenticatedMapUrl(isDarkTheme = lastDarkTheme)
         if (url.isNullOrBlank() || pairing != authRepository.authState.value.pairingId) return null to emptyList()
         internal.update { it.copy(authenticatedMapUrl = url) }
-        return url to cookies
+        return url to stage2Cookies
     }
 
     fun handleBridgeSubViewRequest(target: CompanionAndroidBridgeHelper.NativeSubViewTarget) {

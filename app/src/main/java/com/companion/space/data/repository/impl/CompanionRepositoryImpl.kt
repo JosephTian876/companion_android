@@ -902,7 +902,16 @@ class CompanionRepositoryImpl @Inject constructor(
                     }
                     if (!hasMapCookie) return@executeWithAutoAuthRetry GatewayResult.Success(emptyList<Pair<String, String>>())
                     if (cookie == null || !cookie.hostOnly || cookie.path != "/map") {
-                        return@executeWithAutoAuthRetry GatewayResult.Error("小屋未确认地图登录")
+                        val secureOverHttp = !request.url.isHttps && it.headers("Set-Cookie").any { header ->
+                            header.substringBefore('=').trim() == "mc_map_sid" &&
+                                Regex("(?i);\\s*secure\\b").containsMatchIn(header)
+                        }
+                        val errMsg = if (secureOverHttp) {
+                            "反代在 HTTP 连接上签发了 Secure 地图 Cookie，请检查 X-Forwarded-Proto 配置或改用 HTTPS"
+                        } else {
+                            "小屋未确认地图登录"
+                        }
+                        return@executeWithAutoAuthRetry GatewayResult.Error(errMsg)
                     }
                     GatewayResult.Success(listOf(url to cookie.toString()))
                 }

@@ -5,8 +5,10 @@ import com.companion.space.core.security.CrossOriginAuthHeaderStripInterceptor
 import com.companion.space.core.security.TrustedAuthOriginTag
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import com.companion.space.ui.components.WebOrigin
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -101,6 +103,91 @@ object SafeWebViewProxyHelper {
         val path = extractNormalizedPath(url)
         if (path.isEmpty()) return false
         return path.contains("/dist/chunks/") || path.endsWith("/dist/boot.js")
+    }
+
+    /**
+     * Returns `true` strictly for static game bundle assets (`/game-assets/...`, `/game-proxy/assets/...`,
+     * or `/assets/...` JS/CSS/font/image files) eligible for disk-cached interception inside
+     * `GameRoomScreen` without ever intercepting live `/api/room/...` REST polling or room HTML.
+     */
+    fun isStaticGameAssetUrl(url: String): Boolean {
+        val path = extractNormalizedPath(url)
+        if (path.isEmpty()) return false
+        if (path.contains("/api/") || path.startsWith("/room/") || path.contains("/room/")) return false
+        val inGameAssetDir = path.startsWith("/game-assets/") ||
+            path.contains("/game-assets/") ||
+            path.startsWith("/game-proxy/assets/") ||
+            path.startsWith("/assets/")
+        if (!inGameAssetDir) return false
+        return path.endsWith(".js") ||
+            path.endsWith(".mjs") ||
+            path.endsWith(".css") ||
+            path.endsWith(".svg") ||
+            path.endsWith(".woff2") ||
+            path.endsWith(".woff") ||
+            path.endsWith(".ttf") ||
+            path.endsWith(".png") ||
+            path.endsWith(".jpg") ||
+            path.endsWith(".jpeg") ||
+            path.endsWith(".webp") ||
+            path.endsWith(".gif") ||
+            path.endsWith(".ico")
+    }
+
+    /**
+     * Returns `true` when [url] refers to a non-sensitive static asset, stylesheet, script, font,
+     * image, or map tile that is safe to cache in the bounded OkHttp disk cache and serve via
+     * `CacheControl.FORCE_CACHE` when offline instead of returning a synthetic HTTP 503.
+     * Strictly excludes mutable/private API JSON endpoints (`/api/bootstrap`, `/api/state`,
+     * `/api/scene`, `/api/room/...`, `/auth/...`, `/status`, `/companion/...`, `/location...`, etc.).
+     */
+    fun isOfflineCacheableAsset(url: String, isForMainFrame: Boolean = false): Boolean {
+        val path = extractNormalizedPath(url)
+        if (path.isEmpty()) return false
+        val isStaticMediaApi = path.contains("/map/api/scene/art/") ||
+            path.contains("/map/api/media/") ||
+            path.contains("/map/api/photos/") ||
+            path.contains("/api/scene/art/") ||
+            path.contains("/tiles/") ||
+            path.contains("/tile/")
+        if (!isStaticMediaApi) {
+            val isPrivateDynamicApi = path.contains("/api/") ||
+                path.startsWith("/auth/") ||
+                path == "/status" ||
+                path == "/health" ||
+                path == "/extensions" ||
+                path.startsWith("/companion/") ||
+                path.startsWith("/location") ||
+                path.startsWith("/device/") ||
+                path.startsWith("/telemetry") ||
+                path.startsWith("/moment") ||
+                path.startsWith("/ext/") ||
+                path.startsWith("/game/room/")
+            if (isPrivateDynamicApi) return false
+        }
+        if (isForMainFrame) {
+            return isMapMainDocumentRequest(url, isForMainFrame = true)
+        }
+        if (isStaticMediaApi || isStaticGameAssetUrl(url)) return true
+        return path.endsWith(".js") ||
+            path.endsWith(".mjs") ||
+            path.endsWith(".css") ||
+            path.endsWith(".svg") ||
+            path.endsWith(".woff2") ||
+            path.endsWith(".woff") ||
+            path.endsWith(".ttf") ||
+            path.endsWith(".png") ||
+            path.endsWith(".jpg") ||
+            path.endsWith(".jpeg") ||
+            path.endsWith(".webp") ||
+            path.endsWith(".gif") ||
+            path.endsWith(".ico") ||
+            path.endsWith(".pbf") ||
+            path.endsWith(".mvt") ||
+            path.contains("/dist/") ||
+            path.contains("/styles/") ||
+            path.contains("/fonts/") ||
+            path.contains("/icons/")
     }
 
     /**
@@ -334,7 +421,16 @@ object SafeWebViewProxyHelper {
      * into reverse-proxy access logs, WebView history, and `Referer` headers. Authentication is
      * delivered strictly via primed HttpOnly `mc_map_sid` cookies and same-origin request headers.
      */
-    private val CANONICAL_EMBED_THEMES = setOf("dawn", "courtyard", "dusk", "night", "walnut", "contrast")
+    private val CANONICAL_EMBED_THEMES = setOf(
+        "dawn",
+        "courtyard",
+        "dusk",
+        "night",
+        "walnut",
+        "contrast",
+        "botanical",
+        "botanical_dark",
+    )
 
     fun buildEmbeddedMapUrl(
         baseUrl: String,
@@ -402,6 +498,7 @@ class SafeWebViewResourceInterceptor(
     private val cookieHeaderProvider: ((String) -> String?)? = null,
     private val onSetCookieHeader: ((String, String) -> Unit)? = null,
     private val onUnauthorized: ((isForMainFrame: Boolean) -> Unit)? = null,
+    private val staticAssetsOnly: Boolean = false,
 ) {
     private val safeClient: OkHttpClient = CrossOriginAuthHeaderStripInterceptor.ensureInstalled(okHttpClient)
 
@@ -415,6 +512,9 @@ class SafeWebViewResourceInterceptor(
     ): InterceptedWebResource? {
         if (!method.equals("GET", ignoreCase = true)) return null
         if (!SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, requestUrl)) return null
+        if (staticAssetsOnly && (isForMainFrame || !SafeWebViewProxyHelper.isStaticGameAssetUrl(requestUrl))) {
+            return null
+        }
         // Bypass heavy 3D models, texture packs, WASM, and media so Chromium streams them natively
         // without synchronously buffering multi-MB payloads onto the JVM heap (OOM protection).
         if (!isForMainFrame && SafeWebViewProxyHelper.isHeavyStaticOr3dAsset(requestUrl)) {
@@ -471,86 +571,47 @@ class SafeWebViewResourceInterceptor(
         val accept = requestHeaders.entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value
             ?.takeIf { it.isNotBlank() } ?: "*/*"
         reqBuilder.header("Accept", accept)
+        val cacheableAsset = SafeWebViewProxyHelper.isOfflineCacheableAsset(
+            url = normalizedUrl,
+            isForMainFrame = isForMainFrame,
+        )
         // Intentionally omit raw If-None-Match / If-Modified-Since on outbound OkHttp requests so
-        // shouldInterceptRequest never returns a bodyless 304 to WebView, while conditional
-        // response validators (ETag / Last-Modified / Vary) are still forwarded below.
-        if (bypassCache || revalidateMainMapHtml) {
+        // shouldInterceptRequest never returns a bodyless 304 to WebView, while OkHttp's internal
+        // disk Cache transparently handles ETag/304 revalidation and returns full 200 bodies.
+        if (!cacheableAsset) {
+            reqBuilder.cacheControl(CacheControl.Builder().noStore().build())
+        } else if (bypassCache || revalidateMainMapHtml) {
             reqBuilder.header("Cache-Control", "no-cache")
         }
 
+        val networkRequest = reqBuilder.build()
         return try {
-            safeClient.newCall(reqBuilder.build()).execute().use { response ->
-                val statusCode = response.code
-                val reason = response.message.ifBlank { if (statusCode in 200..299) "OK" else "Error" }
-                val setCookies = response.headers("Set-Cookie")
-                if (setCookies.isNotEmpty() && onSetCookieHeader != null) {
-                    setCookies.forEach { sc ->
-                        if (sc.isNotBlank()) {
-                            runCatching { onSetCookieHeader?.invoke(normalizedUrl, sc) }
-                        }
-                    }
-                }
-                if (statusCode == 401) {
-                    runCatching { onUnauthorized?.invoke(isForMainFrame) }
-                }
-                val resolvedMime = SafeWebViewProxyHelper.resolveMimeAndEncoding(
-                    url = normalizedUrl,
-                    contentTypeHeader = response.header("Content-Type"),
-                )
-                val body = response.body
-                val declaredLen = body?.contentLength() ?: -1L
-                if (!isForMainFrame && declaredLen > MAX_INTERCEPTED_BODY_BYTES) {
-                    return null
-                }
-                val bodyBytes = if (body == null) {
-                    ByteArray(0)
-                } else {
-                    readBoundedBytes(body.byteStream(), MAX_INTERCEPTED_BODY_BYTES)
-                        ?: return null
-                }
-                val isError = statusCode >= 400
-                val responseHeaders = linkedMapOf<String, String>()
-                response.header("Access-Control-Allow-Origin")?.let {
-                    responseHeaders["Access-Control-Allow-Origin"] = it
-                }
-                if (isError || bypassCache) {
-                    // NEVER allow WebView HTTP disk cache to cache broken 401/404/503 stylesheets!
-                    responseHeaders["Cache-Control"] = "no-store, no-cache, must-revalidate"
-                    responseHeaders["Pragma"] = "no-cache"
-                } else if (revalidateMainMapHtml) {
-                    // Prevent stale `/map/` HTML shell caching across server updates while keeping
-                    // versioned JS/CSS (`?v=...`) and vector/raster tile caches completely intact.
-                    responseHeaders["Cache-Control"] = "no-cache, must-revalidate"
-                    responseHeaders["Pragma"] = "no-cache"
-                } else {
-                    response.header("Cache-Control")?.let { responseHeaders["Cache-Control"] = it }
-                }
-                val combinedVary = response.headers("Vary")
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .joinToString(", ")
-                    .takeIf { it.isNotEmpty() }
-                SafeWebViewProxyHelper.appendConditionalCacheHeaders(
-                    targetHeaders = responseHeaders,
-                    isError = isError,
+            safeClient.newCall(networkRequest).execute().use { response ->
+                buildInterceptedResource(
+                    response = response,
+                    normalizedUrl = normalizedUrl,
+                    critical = critical,
+                    isForMainFrame = isForMainFrame,
                     bypassCache = bypassCache,
-                    effectiveCacheControl = responseHeaders["Cache-Control"],
-                    etag = response.header("ETag"),
-                    lastModified = response.header("Last-Modified"),
-                    vary = combinedVary,
-                )
-                InterceptedWebResource(
-                    statusCode = statusCode,
-                    reasonPhrase = reason,
-                    mimeType = resolvedMime.mimeType,
-                    encoding = resolvedMime.encoding,
-                    headers = responseHeaders,
-                    bodyBytes = bodyBytes,
-                    isCriticalAsset = critical,
-                    isError = isError,
+                    revalidateMainMapHtml = revalidateMainMapHtml,
+                    fromOfflineFallback = false,
                 )
             }
         } catch (_: Throwable) {
+            // Offline / unreachable fallback: serve cached static assets & map tiles cleanly from
+            // the bounded OkHttp disk cache instead of returning a synthetic HTTP 503 white-screen!
+            if (!bypassCache && cacheableAsset && safeClient.cache != null) {
+                val offlineCached = tryReadOfflineDiskCache(
+                    baseRequest = networkRequest,
+                    normalizedUrl = normalizedUrl,
+                    critical = critical,
+                    isForMainFrame = isForMainFrame,
+                    revalidateMainMapHtml = revalidateMainMapHtml,
+                )
+                if (offlineCached != null) {
+                    return offlineCached
+                }
+            }
             InterceptedWebResource(
                 statusCode = 503,
                 reasonPhrase = "Service Unavailable",
@@ -562,6 +623,116 @@ class SafeWebViewResourceInterceptor(
                 isError = true,
             )
         }
+    }
+
+    private fun tryReadOfflineDiskCache(
+        baseRequest: Request,
+        normalizedUrl: String,
+        critical: Boolean,
+        isForMainFrame: Boolean,
+        revalidateMainMapHtml: Boolean,
+    ): InterceptedWebResource? {
+        val cacheOnlyReq = baseRequest.newBuilder()
+            .removeHeader("Cache-Control")
+            .cacheControl(CacheControl.FORCE_CACHE)
+            .build()
+        return runCatching {
+            safeClient.newCall(cacheOnlyReq).execute().use { cachedResp ->
+                if (cachedResp.code !in 200..299) return@use null
+                buildInterceptedResource(
+                    response = cachedResp,
+                    normalizedUrl = normalizedUrl,
+                    critical = critical,
+                    isForMainFrame = isForMainFrame,
+                    bypassCache = false,
+                    revalidateMainMapHtml = revalidateMainMapHtml,
+                    fromOfflineFallback = true,
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun buildInterceptedResource(
+        response: Response,
+        normalizedUrl: String,
+        critical: Boolean,
+        isForMainFrame: Boolean,
+        bypassCache: Boolean,
+        revalidateMainMapHtml: Boolean,
+        fromOfflineFallback: Boolean,
+    ): InterceptedWebResource? {
+        val statusCode = response.code
+        val reason = response.message.ifBlank { if (statusCode in 200..299) "OK" else "Error" }
+        val setCookies = response.headers("Set-Cookie")
+        if (!fromOfflineFallback && setCookies.isNotEmpty() && onSetCookieHeader != null) {
+            setCookies.forEach { sc ->
+                if (sc.isNotBlank()) {
+                    runCatching { onSetCookieHeader?.invoke(normalizedUrl, sc) }
+                }
+            }
+        }
+        if (statusCode == 401) {
+            runCatching { onUnauthorized?.invoke(isForMainFrame) }
+        }
+        val resolvedMime = SafeWebViewProxyHelper.resolveMimeAndEncoding(
+            url = normalizedUrl,
+            contentTypeHeader = response.header("Content-Type"),
+        )
+        val body = response.body
+        val declaredLen = body?.contentLength() ?: -1L
+        if (!isForMainFrame && declaredLen > MAX_INTERCEPTED_BODY_BYTES) {
+            return null
+        }
+        val bodyBytes = if (body == null) {
+            ByteArray(0)
+        } else {
+            readBoundedBytes(body.byteStream(), MAX_INTERCEPTED_BODY_BYTES)
+                ?: return null
+        }
+        val isError = statusCode >= 400
+        val responseHeaders = linkedMapOf<String, String>()
+        response.header("Access-Control-Allow-Origin")?.let {
+            responseHeaders["Access-Control-Allow-Origin"] = it
+        }
+        if (fromOfflineFallback) {
+            responseHeaders["X-Companion-Offline-Cache"] = "hit"
+        }
+        if (isError || bypassCache) {
+            // NEVER allow WebView HTTP disk cache to cache broken 401/404/503 stylesheets!
+            responseHeaders["Cache-Control"] = "no-store, no-cache, must-revalidate"
+            responseHeaders["Pragma"] = "no-cache"
+        } else if (revalidateMainMapHtml) {
+            // Prevent stale `/map/` HTML shell caching across server updates while keeping
+            // versioned JS/CSS (`?v=...`) and vector/raster tile caches completely intact.
+            responseHeaders["Cache-Control"] = "no-cache, must-revalidate"
+            responseHeaders["Pragma"] = "no-cache"
+        } else {
+            response.header("Cache-Control")?.let { responseHeaders["Cache-Control"] = it }
+        }
+        val combinedVary = response.headers("Vary")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(", ")
+            .takeIf { it.isNotEmpty() }
+        SafeWebViewProxyHelper.appendConditionalCacheHeaders(
+            targetHeaders = responseHeaders,
+            isError = isError,
+            bypassCache = bypassCache,
+            effectiveCacheControl = responseHeaders["Cache-Control"],
+            etag = response.header("ETag"),
+            lastModified = response.header("Last-Modified"),
+            vary = combinedVary,
+        )
+        return InterceptedWebResource(
+            statusCode = statusCode,
+            reasonPhrase = reason,
+            mimeType = resolvedMime.mimeType,
+            encoding = resolvedMime.encoding,
+            headers = responseHeaders,
+            bodyBytes = bodyBytes,
+            isCriticalAsset = critical,
+            isError = isError,
+        )
     }
 
     fun toWebResourceResponse(intercepted: InterceptedWebResource): WebResourceResponse =
