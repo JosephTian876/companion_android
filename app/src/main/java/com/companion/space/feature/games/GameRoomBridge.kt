@@ -1,11 +1,129 @@
 package com.companion.space.feature.games
 
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import com.companion.space.core.model.DiaryEntry
+import com.companion.space.core.model.HapticEmotion
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Top-bar orientation lock cycle for [GameRoomScreen], ideal for wide chess/go/mahjong/tetris/
+ * air-hockey/carcassonne rooms while staying zero-reload thanks to `MainActivity`'s configChanges.
+ */
+enum class GameOrientationMode(
+    val label: String,
+    val activityOrientation: Int,
+) {
+    AUTO("自动", ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED),
+    LANDSCAPE("横屏", ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE),
+    PORTRAIT("竖屏", ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+
+    fun next(): GameOrientationMode = when (this) {
+        AUTO -> LANDSCAPE
+        LANDSCAPE -> PORTRAIT
+        PORTRAIT -> AUTO
+    }
+}
+
+/**
+ * Typed payloads arriving over the origin-scoped `WebMessageCompat` (`CompanionWebMessage`) channel.
+ */
+sealed interface GameWebMessage {
+    data class Finished(val outcome: String, val summary: String = "") : GameWebMessage
+    data class Haptic(val emotion: HapticEmotion) : GameWebMessage
+    data class ChatPreview(val sender: String, val text: String) : GameWebMessage
+}
+
+/**
+ * Pure JVM-testable audio mute reducer combining explicit user mute, Android `AudioFocus` loss
+ * (e.g. companion voice playback or incoming phone call), and lifecycle backgrounding.
+ */
+object GameAudioMuteState {
+    fun resolveEffectiveMuted(
+        userMuted: Boolean,
+        focusSuppressed: Boolean,
+        isBackgrounded: Boolean = false,
+    ): Boolean = userMuted || focusSuppressed || isBackgrounded
+}
+
+/**
+ * Coordinates Android `AudioManager` focus (`USAGE_GAME`) for HTML5 WebAudio game rooms so
+ * companion voice clips or incoming phone calls automatically duck/mute game sound effects
+ * and smoothly restore when focus returns.
+ */
+internal class GameAudioFocusCoordinator(
+    context: Context,
+    private val onFocusSuppressedChanged: (suppressed: Boolean) -> Unit,
+) {
+    private val audioManager: AudioManager? =
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    @Volatile
+    private var focusRequest: AudioFocusRequest? = null
+
+    @Volatile
+    var isSuppressed: Boolean = false
+        private set
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        val suppressed = when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+            -> true
+            AudioManager.AUDIOFOCUS_GAIN -> false
+            else -> isSuppressed
+        }
+        if (suppressed != isSuppressed) {
+            isSuppressed = suppressed
+            onFocusSuppressedChanged(suppressed)
+        }
+    }
+
+    fun requestGameAudioFocus(): Boolean {
+        val am = audioManager ?: return false
+        if (focusRequest != null) return !isSuppressed
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_GAME)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setAcceptsDelayedFocusGain(true)
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+        focusRequest = req
+        val res = runCatching { am.requestAudioFocus(req) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        val suppressedNow = res != AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (suppressedNow != isSuppressed) {
+            isSuppressed = suppressedNow
+            onFocusSuppressedChanged(suppressedNow)
+        }
+        return !suppressedNow
+    }
+
+    fun abandonGameAudioFocus() {
+        val am = audioManager
+        val req = focusRequest
+        focusRequest = null
+        isSuppressed = false
+        if (am != null && req != null) {
+            runCatching { am.abandonAudioFocusRequest(req) }
+        }
+    }
+}
 
 data class AutoGameMatchResult(
     val roomId: String,
@@ -67,7 +185,155 @@ class GameMatchResultDeduplicator {
 object GameRoomBridge {
 
     const val JS_BRIDGE_NAME = "CompanionBridge"
+    const val WEB_MESSAGE_CHANNEL_NAME = "CompanionWebMessage"
     const val OBSERVER_THROTTLE_MS = 250
+
+    private val bridgeJson = Json { ignoreUnknownKeys = true }
+
+    fun isWideBoardRecommended(gameType: String): Boolean {
+        val canonical = gameType.substringAfter(':').ifBlank { gameType }.trim().lowercase()
+        return canonical in StarlightGamesCatalog.WIDE_LANDSCAPE_RECOMMENDED_GAMES
+    }
+
+    fun mapHapticStyleToEmotion(rawStyle: String?): HapticEmotion =
+        when (rawStyle?.trim()?.lowercase().orEmpty()) {
+            "score", "win", "victory", "celebrate", "success", "heavy", "moment" -> HapticEmotion.MOMENT_SENT
+            "alert", "warn", "error", "loss", "defeat", "bomb", "hit", "danger" -> HapticEmotion.GENTLE_ALERT
+            "reply", "turn", "chat", "medium" -> HapticEmotion.COMPANION_REPLY
+            "connect", "start", "ready" -> HapticEmotion.CALL_CONNECT
+            else -> HapticEmotion.TAB_TICK
+        }
+
+    /**
+     * Parses origin-scoped `WebMessageCompat` (`CompanionWebMessage`) JSON payloads for
+     * `gc:finished`, `gc:haptic`, and `gc:chat-preview`.
+     */
+    fun parseGameWebMessage(rawJson: String?): GameWebMessage? {
+        val raw = rawJson?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val root = runCatching { bridgeJson.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+        val type = (root["type"] ?: root["action"])?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+        return when (type) {
+            "gc:finished", "companion_game_finished", "game_companion_finished", "finished" -> {
+                val rawOutcome = (root["outcome"] ?: root["winner"] ?: root["result"])?.jsonPrimitive?.contentOrNull.orEmpty()
+                val canonical = normalizeOutcome(rawOutcome) ?: return null
+                val summary = root["summary"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().take(1024)
+                GameWebMessage.Finished(outcome = canonical, summary = summary)
+            }
+            "gc:haptic", "haptic", "perform_haptic", "trigger_haptic" -> {
+                val style = (root["style"] ?: root["kind"] ?: root["intensity"])?.jsonPrimitive?.contentOrNull
+                GameWebMessage.Haptic(mapHapticStyleToEmotion(style))
+            }
+            "gc:chat-preview", "chat_preview" -> {
+                val text = (root["text"] ?: root["message"] ?: root["preview"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (text.isEmpty()) return null
+                val sender = (root["sender"] ?: root["role"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                GameWebMessage.ChatPreview(sender = sender, text = text.take(160))
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Zero-reload hot switch for Starlight Game Companion lite/effects mode via
+     * `window.GameCompanionMobileBridge.setLite(on)` (no WebView page reload!).
+     */
+    fun buildHotSetLiteScript(liteUiMode: Boolean): String {
+        val onLiteral = if (liteUiMode) "true" else "false"
+        val flag = if (liteUiMode) "1" else "0"
+        val perf = if (liteUiMode) "lite" else "full"
+        return "(function(on){try{" +
+            "var r=document.documentElement;" +
+            "if(r){r.setAttribute('data-lite-ui','$flag');if(on){r.dataset.perf='lite';r.dataset.liteUi='1';}else{delete r.dataset.perf;r.dataset.liteUi='0';}}" +
+            "try{window.localStorage.setItem('game-companion:lite-ui','$flag');window.localStorage.setItem('game-companion:perf','$perf');}catch(_){}" +
+            "if(window.GameCompanionMobileBridge&&typeof window.GameCompanionMobileBridge.setLite==='function'){" +
+            "window.GameCompanionMobileBridge.setLite(on);" +
+            "}else if(window.StarlightSky&&typeof window.StarlightSky.setLite==='function'){" +
+            "window.StarlightSky.setLite(on);" +
+            "}" +
+            "window.dispatchEvent(new CustomEvent('gc:lite-ui',{detail:{lite:on}}));" +
+            "}catch(_){}})($onLiteral);"
+    }
+
+    /**
+     * Unified WebAudio & HTML5 media mute bridge coordinating Android `AudioFocus` (auto-duck/mute
+     * when companion voice or phone calls play) with BOTH upgraded `GameCompanionMobileBridge.setMuted()`
+     * AND tracked WebAudio `AudioContext` pools on older backends.
+     */
+    fun buildSetAudioMutedScript(muted: Boolean): String {
+        val mutedLiteral = if (muted) "true" else "false"
+        return "(function(m){try{" +
+            "window.__gcHostAudioMuted=!!m;" +
+            "if(window.GameCompanionMobileBridge&&typeof window.GameCompanionMobileBridge.setMuted==='function'){" +
+            "window.GameCompanionMobileBridge.setMuted(!!m);" +
+            "}" +
+            "window.dispatchEvent(new CustomEvent('gc:audio-mute',{detail:{muted:!!m}}));" +
+            "var list=window.__gcTrackedAudioContexts;" +
+            "if(Array.isArray(list)){" +
+            "for(var i=0;i<list.length;i++){" +
+            "var c=list[i];if(!c)continue;" +
+            "try{if(m&&c.state==='running'&&c.suspend){c.suspend().catch(function(){});}" +
+            "else if(!m&&c.state==='suspended'&&c.resume){c.resume().catch(function(){});}}catch(_){}" +
+            "}" +
+            "}" +
+            "if(document.querySelectorAll){" +
+            "var media=document.querySelectorAll('audio,video');" +
+            "for(var j=0;j<media.length;j++){try{media[j].muted=!!m;}catch(_){}}" +
+            "}" +
+            "}catch(_){}})($mutedLiteral);"
+    }
+
+    /**
+     * Lifecycle visibility pause/resume bridge (`onPause` / `onResume`) so game rooms stop 1s
+     * background REST polling cleanly while paused and fetch fresh `/state` on resume.
+     */
+    fun buildVisibilityScript(visible: Boolean): String {
+        val visibleLiteral = if (visible) "true" else "false"
+        val pausedLiteral = if (visible) "false" else "true"
+        return "(function(vis,paused){try{" +
+            "window.__gcHostVisible=vis;" +
+            "if(window.GameCompanionMobileBridge){" +
+            "if(typeof window.GameCompanionMobileBridge.setVisibility==='function'){window.GameCompanionMobileBridge.setVisibility(vis);}" +
+            "if(typeof window.GameCompanionMobileBridge.setPaused==='function'){window.GameCompanionMobileBridge.setPaused(paused);}" +
+            "}" +
+            "window.dispatchEvent(new CustomEvent('gc:visibility',{detail:{visible:vis,hidden:paused,paused:paused}}));" +
+            "document.dispatchEvent(new Event('visibilitychange'));" +
+            "}catch(_){}})($visibleLiteral,$pausedLiteral);"
+    }
+
+    /**
+     * Top-frame document-start script installed strictly for the trusted game origin:
+     * 1. Tracks all WebAudio `AudioContext` instances non-destructively for reliable AudioFocus mute.
+     * 2. Exposes an origin-scoped top-frame `window.CompanionBridge` facade backed by AndroidX
+     *    `WebMessageCompat` (`window.CompanionWebMessage`) so iframes never gain bridge access.
+     * 3. Forwards `gc:haptic` CustomEvents and `window.postMessage` payloads onto `CompanionWebMessage`.
+     */
+    internal const val TOP_FRAME_WEB_MESSAGE_SHIM_JS: String =
+        "(function(){try{" +
+            "if(window!==window.top)return;" +
+            "if(!window.__gcAudioHooked){" +
+            "window.__gcAudioHooked=true;" +
+            "window.__gcTrackedAudioContexts=window.__gcTrackedAudioContexts||[];" +
+            "['AudioContext','webkitAudioContext'].forEach(function(k){" +
+            "var Orig=window[k];if(typeof Orig!=='function')return;" +
+            "var Wrapped=function(){var inst=new (Function.prototype.bind.apply(Orig,[null].concat(Array.prototype.slice.call(arguments))))();" +
+            "try{window.__gcTrackedAudioContexts.push(inst);if(window.__gcHostAudioMuted&&inst.suspend){inst.suspend().catch(function(){});}}catch(_){}" +
+            "return inst;};Wrapped.prototype=Orig.prototype;window[k]=Wrapped;});}" +
+            "var ch=window.$WEB_MESSAGE_CHANNEL_NAME;" +
+            "if(!ch||typeof ch.postMessage!=='function')return;" +
+            "if(window.CompanionBridge&&window.CompanionBridge.__gcOriginScoped)return;" +
+            "function sendObj(p){try{ch.postMessage(typeof p==='string'?p:JSON.stringify(p));return true;}catch(_){return false;}}" +
+            "window.CompanionBridge=Object.freeze({" +
+            "__gcOriginScoped:true," +
+            "onGameFinished:function(w,s){return sendObj({type:'gc:finished',outcome:String(w||''),summary:String(s||'')});}," +
+            "performHaptic:function(st){return sendObj({type:'gc:haptic',style:String(st||'tick')});}," +
+            "triggerHaptic:function(st){return sendObj({type:'gc:haptic',style:String(st||'tick')});}," +
+            "postMessage:function(raw){return sendObj(raw);}" +
+            "});" +
+            "window.addEventListener('gc:haptic',function(ev){" +
+            "var d=ev&&ev.detail;var st=(typeof d==='string')?d:(d&&(d.style||d.kind||d.intensity))||'tick';" +
+            "sendObj({type:'gc:haptic',style:st});});" +
+            "}catch(_){}})();"
 
     /**
      * Device performance adaptive tier: recommends `lite_ui_mode` on low-RAM devices,
@@ -817,12 +1083,35 @@ object GameRoomBridge {
                 }
               }
 
+              function emitHaptic(style) {
+                var st = String(style || 'tick').trim() || 'tick';
+                if (window.$WEB_MESSAGE_CHANNEL_NAME && typeof window.$WEB_MESSAGE_CHANNEL_NAME.postMessage === 'function') {
+                  try { window.$WEB_MESSAGE_CHANNEL_NAME.postMessage(JSON.stringify({ type: 'gc:haptic', style: st })); return; } catch (_) {}
+                }
+                if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.performHaptic === 'function') {
+                  try { window.$JS_BRIDGE_NAME.performHaptic(st); } catch (_) {}
+                }
+              }
+
               function notifyFinished(outcomeOrWinner, summary) {
                 if (reported) return;
                 var token = String(outcomeOrWinner || '').trim();
                 if (!token) return;
+                var safeSummary = String(summary || '').slice(0, 1024);
+                if (window.$WEB_MESSAGE_CHANNEL_NAME && typeof window.$WEB_MESSAGE_CHANNEL_NAME.postMessage === 'function') {
+                  try {
+                    window.$WEB_MESSAGE_CHANNEL_NAME.postMessage(JSON.stringify({
+                      type: 'gc:finished',
+                      outcome: token,
+                      summary: safeSummary
+                    }));
+                    reported = true;
+                    stopObserver();
+                    return;
+                  } catch (_) {}
+                }
                 if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.onGameFinished === 'function') {
-                  if (window.$JS_BRIDGE_NAME.onGameFinished(token, String(summary || '').slice(0, 1024)) === true) {
+                  if (window.$JS_BRIDGE_NAME.onGameFinished(token, safeSummary) === true) {
                     reported = true;
                     stopObserver();
                   }
@@ -832,8 +1121,11 @@ object GameRoomBridge {
               window.addEventListener('message', function(ev) {
                 if (ev.source !== window || ev.origin !== location.origin) return;
                 var d = ev.data;
-                if (d && (d.type === 'companion_game_finished' || d.type === 'game_companion_finished' || d.type === 'gc:finished')) {
+                if (!d) return;
+                if (d.type === 'companion_game_finished' || d.type === 'game_companion_finished' || d.type === 'gc:finished') {
                   notifyFinished(d.outcome || d.winner || d.result || '', d.summary || '');
+                } else if (d.type === 'gc:haptic') {
+                  emitHaptic(d.style || d.kind || d.intensity || 'tick');
                 }
               });
 

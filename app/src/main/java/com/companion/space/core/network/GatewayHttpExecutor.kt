@@ -332,6 +332,7 @@ internal class GatewayHttpExecutor(
             "/travel/event",
             "/travel/plan",
             "/device/life-signals",
+            "/extensions",
         )
     }
 }

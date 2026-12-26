@@ -6,6 +6,7 @@ import com.companion.space.core.model.DeviceActivityRequest
 import com.companion.space.core.model.DeviceActivitySnapshot
 import com.companion.space.core.model.DeviceStatusRequest
 import com.companion.space.core.model.DeviceStatusSnapshot
+import com.companion.space.core.model.ExtensionsCatalogData
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.GatewayStatusData
 import com.companion.space.core.model.HealthSnapshotUploadReceipt
@@ -53,6 +54,36 @@ class CompanionGatewayApi internal constructor(
             bodyJson = null,
         )
         raw.decodeEnvelopeData(GatewayStatusData.serializer())
+    }
+
+    /**
+     * Dual-probe CEP extension catalog (`GET /extensions`) discovering registered mobile actions
+     * (including `game_companion`'s 13 chat-interactive CEP actions) with silent graceful fallback
+     * returning `Success(null)` on legacy gateways that respond 404/405/501.
+     */
+    suspend fun fetchExtensions(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<ExtensionsCatalogData?> = with(executor) {
+        val raw = executeJson(
+            baseUrl = baseUrl,
+            path = "/extensions",
+            method = "GET",
+            authToken = sessionToken,
+            bodyJson = null,
+        )
+        when (raw) {
+            is GatewayHttpExecutor.RawResponse.Failure -> raw.toError()
+            is GatewayHttpExecutor.RawResponse.Http -> {
+                if (raw.code in setOf(404, 405, 501)) {
+                    return@with GatewayResult.Success(null)
+                }
+                when (val decoded = raw.decodeEnvelopeData(ExtensionsCatalogData.serializer())) {
+                    is GatewayResult.Success -> GatewayResult.Success(decoded.data)
+                    is GatewayResult.Error -> decoded
+                }
+            }
+        }
     }
 
     suspend fun fetchPersona(

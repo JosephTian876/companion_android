@@ -348,5 +348,30 @@ object StarlightGamesCatalog {
         "starlight_echo",
         "planet_merge",
         "chain_reaction",
+        "custom_board",
+        "ludo",
+        "blokus",
+        "carcassonne",
+        "tsuro",
+    )
+
+    /** Wide-board & tabletop games where landscape orientation gives noticeably more breathing room. */
+    val WIDE_LANDSCAPE_RECOMMENDED_GAMES: Set<String> = setOf(
+        "gomoku",
+        "xiangqi",
+        "go",
+        "chess",
+        "luzhanqi",
+        "battleship",
+        "laser_chess",
+        "mahjong",
+        "carcassonne",
+        "tetris_vs",
+        "air_hockey",
+        "starlight_settlers",
+        "auto_battler",
+        "rummikub",
+        "blokus",
+        "mini_monopoly",
     )
 }

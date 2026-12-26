@@ -7,6 +7,7 @@ import com.companion.space.core.model.DeviceActivityRequest
 import com.companion.space.core.model.DeviceActivitySnapshot
 import com.companion.space.core.model.DeviceStatusRequest
 import com.companion.space.core.model.DeviceStatusSnapshot
+import com.companion.space.core.model.ExtensionsCatalogData
 import com.companion.space.core.model.GameRoomCreateRequest
 import com.companion.space.core.model.GatewayHealthData
 import com.companion.space.core.model.GatewayResult
@@ -155,6 +156,11 @@ class GatewayApiClient(
         baseUrl: String,
         sessionToken: String,
     ): GatewayResult<GatewayStatusData> = companion.fetchStatus(baseUrl, sessionToken)
+
+    suspend fun fetchExtensions(
+        baseUrl: String,
+        sessionToken: String,
+    ): GatewayResult<ExtensionsCatalogData?> = companion.fetchExtensions(baseUrl, sessionToken)
 
     suspend fun fetchPersona(
         baseUrl: String,

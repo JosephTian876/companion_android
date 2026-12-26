@@ -142,6 +142,15 @@ class CompanionRepositoryImpl @Inject constructor(
     override val gameProviders: StateFlow<Set<String>> =
         gameFeatureGate.gameProviders
 
+    override val gameCompanionCepActions: StateFlow<Set<String>> =
+        gameFeatureGate.gameCompanionCepActions
+
+    override val dailyChatGamesSupported: StateFlow<Boolean> =
+        gameFeatureGate.dailyChatGamesSupported
+
+    override val extensionsProbed: StateFlow<Boolean> =
+        gameFeatureGate.extensionsProbed
+
     private val _mapSceneState = MutableStateFlow<MapSceneState?>(null)
     override val mapSceneState: StateFlow<MapSceneState?> = _mapSceneState.asStateFlow()
 
@@ -210,6 +219,21 @@ class CompanionRepositoryImpl @Inject constructor(
             if (!authRepository.confirmStatus(pairing, statusRes.data)) return stalePairing()
             _gatewayStatus.value = statusRes.data
             serverCapabilityCache.updateFromStatus(baseUrl, statusRes.data)
+            // Dual-probe discovery: if `/status` did not inline `extensions`, probe `GET /extensions`
+            // so App accurately discovers all 13 chat-interactive CEP actions without fake 404 fallbacks.
+            if (statusRes.data.extensions == null) {
+                val extRes = runCatching {
+                    withAutoAuthRetry(baseUrl) { activeBase, token ->
+                        apiClient.fetchExtensions(activeBase, token)
+                    }
+                }.getOrNull()
+                if (!pairingChanged(pairing) && extRes is GatewayResult.Success) {
+                    serverCapabilityCache.updateFromExtensions(
+                        authRepository.getGatewayBaseUrl().ifBlank { baseUrl },
+                        extRes.data,
+                    )
+                }
+            }
         }
 
         val presenceRes = withAutoAuthRetry(baseUrl) { activeBase, token ->

@@ -113,6 +113,61 @@ data class ParsedQrPairingUri(
 )
 
 @Serializable
+data class ExtensionsCatalogData(
+    @SerialName("cep_version") val cepVersion: String = "",
+    @SerialName("cep_v2_version") val cepV2Version: String = "",
+    @SerialName("gateway_extensions") val gatewayExtensions: List<JsonElement> = emptyList(),
+    val actions: Map<String, JsonElement> = emptyMap(),
+    @SerialName("media_resolvers") val mediaResolvers: List<JsonElement> = emptyList(),
+    @SerialName("game_providers") val gameProviders: List<JsonElement> = emptyList(),
+) {
+    /**
+     * Extracts normalized registered action names for [namespace] (and any alias such as
+     * `astrbot_plugin_game_companion` -> `game_companion`), handling BOTH JSON array and
+     * JSON object action catalogs cleanly.
+     */
+    fun extractActionsForNamespace(vararg namespaces: String): Set<String> {
+        val out = linkedSetOf<String>()
+        for (ns in namespaces) {
+            val raw = actions[ns]
+                ?: actions.entries.firstOrNull { it.key.equals(ns, ignoreCase = true) }?.value
+                ?: continue
+            when (raw) {
+                is JsonArray -> raw.forEach { elem ->
+                    when (elem) {
+                        is JsonPrimitive -> elem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+                        is JsonObject -> {
+                            val name = (elem["action"] as? JsonPrimitive)?.contentOrNull
+                                ?: (elem["name"] as? JsonPrimitive)?.contentOrNull
+                                ?: (elem["id"] as? JsonPrimitive)?.contentOrNull
+                            name?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+                        }
+                        else -> Unit
+                    }
+                }
+                is JsonObject -> raw.keys.forEach { key ->
+                    key.trim().takeIf { it.isNotEmpty() }?.let { out += it }
+                }
+                else -> Unit
+            }
+        }
+        return out
+    }
+
+    fun extractAllActionsByNamespace(): Map<String, Set<String>> {
+        if (actions.isEmpty()) return emptyMap()
+        val result = linkedMapOf<String, Set<String>>()
+        actions.keys.forEach { ns ->
+            val extracted = extractActionsForNamespace(ns)
+            if (extracted.isNotEmpty()) {
+                result[ns] = extracted
+            }
+        }
+        return result
+    }
+}
+
+@Serializable
 data class GatewayStatusData(
     @SerialName("gateway_id") val gatewayId: String = "",
     @SerialName("persona_id") val personaId: String = "",
@@ -128,6 +183,7 @@ data class GatewayStatusData(
     val map: MapServiceStatus = MapServiceStatus(),
     val capabilities: GatewayCapabilities = GatewayCapabilities(),
     val features: GatewayFeaturesV2 = GatewayFeaturesV2(),
+    val extensions: ExtensionsCatalogData? = null,
 )
 
 /**

@@ -165,6 +165,12 @@ interface CompanionRepository {
         get() = MutableStateFlow(emptyList())
     val gameProviders: StateFlow<Set<String>>
         get() = MutableStateFlow(emptySet())
+    val gameCompanionCepActions: StateFlow<Set<String>>
+        get() = MutableStateFlow(emptySet())
+    val dailyChatGamesSupported: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
+    val extensionsProbed: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
     val mapSceneState: StateFlow<MapSceneState?>
         get() = MutableStateFlow(null)
     val mapLiveEvents: Flow<CompanionPushEvent>

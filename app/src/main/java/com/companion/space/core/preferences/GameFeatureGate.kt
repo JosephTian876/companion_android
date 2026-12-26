@@ -56,6 +56,12 @@ class GameFeatureGate private constructor(
 
     val gameProviders: StateFlow<Set<String>> = capabilityCache.gameProviders
 
+    val gameCompanionCepActions: StateFlow<Set<String>> = capabilityCache.gameCompanionCepActions
+
+    val dailyChatGamesSupported: StateFlow<Boolean> = capabilityCache.dailyChatGamesSupported
+
+    val extensionsProbed: StateFlow<Boolean> = capabilityCache.extensionsProbed
+
     val effectiveGamesEnabled: StateFlow<Boolean> = combine(
         gameFeatureMode,
         serverGamesAvailable,

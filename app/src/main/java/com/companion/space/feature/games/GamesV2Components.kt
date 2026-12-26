@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -200,15 +201,20 @@ fun StarlightSlotRollerSheet(
                         shape = CircleShape,
                         color = if (active) colors.accentPrimary else colors.surfaceElevated,
                         border = BorderStroke(1.dp, if (active) colors.accentPrimary else colors.hairlineRim),
+                        modifier = Modifier.heightIn(min = 44.dp),
                     ) {
-                        Text(
-                            text = vibe.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (active) colors.accentOnPrimary else colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = vibe.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (active) colors.accentOnPrimary else colors.textSecondary,
+                            )
+                        }
                     }
                 }
             }
@@ -495,6 +501,37 @@ fun GameLaunchOptionsSheet(
 }
 
 /**
+ * Honest Botanical Warm Paper notice card shown when `GET /status` + `GET /extensions` confirms
+ * the connected `game_companion` plugin has not registered the 13 App-native CEP daily actions.
+ */
+@Composable
+fun DailyChatCepUnavailableNoticeCard(
+    roleName: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BotanicalTheme.colors
+    GlassCard(
+        modifier = modifier,
+        containerColor = colors.warmLampSoft,
+        borderColor = colors.warmLampBorder,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "日常轻互动 · 聊天直玩模式",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.warmLamp,
+            )
+            Text(
+                text = "当前电脑端星光游戏伴侣版本暂未开启 App 原生日常卡片同步；你可以直接和${roleName}在聊天里玩这 13 款日常互动，升级扩展后此处将自动支持一键实时翻牌。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textPrimary,
+            )
+        }
+    }
+}
+
+/**
  * Native Compose Botanical Warm Paper 3D Flip-Card for the 13 daily chat interactive games
  * (0 WebView overhead, smooth spring flip animation, wired to CEP `POST /ext/game_companion/<action>`).
  */
@@ -505,12 +542,16 @@ fun DailyChatFlipCard(
     onTriggerPlay: (userInput: String) -> Unit,
     onHaptic: (HapticEmotion) -> Unit,
     modifier: Modifier = Modifier,
+    isCepSupported: Boolean = true,
+    extensionsProbed: Boolean = false,
 ) {
     val colors = BotanicalTheme.colors
     val density = LocalDensity.current.density
     val spec = cardState.spec
     var isFlipped by remember(spec.id) { mutableStateOf(false) }
     var draftInput by remember(spec.id) { mutableStateOf("") }
+    val showLiveSyncBadge = isCepSupported
+    val cepKnownUnavailable = extensionsProbed && !isCepSupported
 
     val rotationYAnim by animateFloatAsState(
         targetValue = if (isFlipped) 180f else 0f,
@@ -533,12 +574,12 @@ fun DailyChatFlipCard(
                 onClick = {
                     onHaptic(HapticEmotion.TAB_TICK)
                     isFlipped = true
-                    if (cardState.resultBody.isBlank() && spec.promptPlaceholder.isBlank()) {
+                    if (!cepKnownUnavailable && cardState.resultBody.isBlank() && spec.promptPlaceholder.isBlank()) {
                         onTriggerPlay("")
                     }
                 },
                 containerColor = colors.frostedCardStrong,
-                borderColor = colors.warmLampBorder.copy(alpha = 0.7f),
+                borderColor = if (showLiveSyncBadge) colors.accentBorder else colors.warmLampBorder.copy(alpha = 0.7f),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
             ) {
                 Row(
@@ -568,13 +609,20 @@ fun DailyChatFlipCard(
                             )
                             Surface(
                                 shape = MaterialTheme.shapes.extraSmall,
-                                color = colors.warmLampSoft,
-                                border = BorderStroke(0.75.dp, colors.warmLampBorder),
+                                color = if (showLiveSyncBadge) colors.accentSoft else colors.warmLampSoft,
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (showLiveSyncBadge) colors.accentBorder else colors.warmLampBorder,
+                                ),
                             ) {
                                 Text(
-                                    text = "日常互动",
+                                    text = when {
+                                        showLiveSyncBadge -> "实时同步"
+                                        cepKnownUnavailable -> "聊天可玩"
+                                        else -> "日常互动"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = colors.warmLamp,
+                                    color = if (showLiveSyncBadge) colors.accentPrimary else colors.warmLamp,
                                     maxLines = 1,
                                     softWrap = false,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
@@ -590,18 +638,18 @@ fun DailyChatFlipCard(
                         )
                     }
                     CompactActionPill(
-                        text = "翻牌",
+                        text = if (cepKnownUnavailable) "详情" else "翻牌",
                         leadingIcon = Icons.Rounded.FlipCameraAndroid,
                         onClick = {
                             onHaptic(HapticEmotion.TAB_TICK)
                             isFlipped = true
-                            if (cardState.resultBody.isBlank() && spec.promptPlaceholder.isBlank()) {
+                            if (!cepKnownUnavailable && cardState.resultBody.isBlank() && spec.promptPlaceholder.isBlank()) {
                                 onTriggerPlay("")
                             }
                         },
-                        containerColor = colors.warmLampSoft,
-                        borderColor = colors.warmLampBorder,
-                        contentColor = colors.warmLamp,
+                        containerColor = if (showLiveSyncBadge) colors.accentSoft else colors.warmLampSoft,
+                        borderColor = if (showLiveSyncBadge) colors.accentBorder else colors.warmLampBorder,
+                        contentColor = if (showLiveSyncBadge) colors.accentPrimary else colors.warmLamp,
                     )
                 }
             }
@@ -641,13 +689,18 @@ fun DailyChatFlipCard(
                             shape = CircleShape,
                             color = colors.surfaceElevated,
                             border = BorderStroke(1.dp, colors.hairlineRim),
+                            modifier = Modifier.heightIn(min = 44.dp),
                         ) {
-                            Text(
-                                text = "翻回",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+                            Box(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "翻回",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textSecondary,
+                                )
+                            }
                         }
                     }
 
@@ -693,7 +746,11 @@ fun DailyChatFlipCard(
                                 }
                                 Text(
                                     text = cardState.resultBody.ifBlank {
-                                        spec.localFallbackPrompts.firstOrNull() ?: spec.subtitle
+                                        if (cepKnownUnavailable) {
+                                            "可在聊天中直接向${roleName}发起「${spec.title}」；升级电脑端星光游戏伴侣扩展后可在此一键实时同步。"
+                                        } else {
+                                            spec.subtitle
+                                        }
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textPrimary,
@@ -709,7 +766,7 @@ fun DailyChatFlipCard(
                         }
                     }
 
-                    if (spec.promptPlaceholder.isNotBlank()) {
+                    if (spec.promptPlaceholder.isNotBlank() && !cepKnownUnavailable) {
                         OutlinedTextField(
                             value = draftInput,
                             onValueChange = { draftInput = it },
@@ -732,32 +789,59 @@ fun DailyChatFlipCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Button(
-                            onClick = {
-                                val toSend = draftInput.trim()
-                                draftInput = ""
-                                onTriggerPlay(toSend)
-                            },
-                            enabled = !cardState.isLoading,
-                            shape = MaterialTheme.shapes.small,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.accentPrimary,
-                                contentColor = colors.accentOnPrimary,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = spec.primaryActionLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                        if (cepKnownUnavailable) {
+                            OutlinedButton(
+                                onClick = { onTriggerPlay("") },
+                                enabled = !cardState.isLoading,
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(1.dp, colors.warmLampBorder),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = colors.warmLamp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "重新检测同步",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.warmLamp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    val toSend = draftInput.trim()
+                                    draftInput = ""
+                                    onTriggerPlay(toSend)
+                                },
+                                enabled = !cardState.isLoading,
+                                shape = MaterialTheme.shapes.small,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accentPrimary,
+                                    contentColor = colors.accentOnPrimary,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = spec.primaryActionLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }

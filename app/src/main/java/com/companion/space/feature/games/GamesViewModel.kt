@@ -12,12 +12,15 @@ import com.companion.space.core.model.HapticEmotion
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.network.NetworkErrorFormatter
+import com.companion.space.core.network.SafeWebViewResourceInterceptor
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.LocalJournalRepository
 import com.companion.space.data.repository.PrivacySettingsRepository
 import com.companion.space.data.repository.TogetherRepository
+import com.companion.space.di.WebViewCacheClient
 import dagger.hilt.android.lifecycle.HiltViewModel
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -57,6 +60,7 @@ data class DailyChatCardState(
     val resultBody: String = "",
     val resultChips: List<String> = emptyList(),
     val isLiveServerResult: Boolean = false,
+    val isServerUnavailableNotice: Boolean = false,
     val updatedAtMs: Long = 0L,
 )
 
@@ -108,10 +112,13 @@ data class GamesUiState(
     val avatarUrl: String = "",
     val isGamesServiceReady: Boolean = false,
     val isOnline: Boolean = true,
+    val isDailyChatCepSupported: Boolean = false,
+    val supportedDailyChatActions: Set<String> = emptySet(),
+    val extensionsProbed: Boolean = false,
     val selectedCategory: GameCategory = GameCategory.ALL,
     val searchQuery: String = "",
     val games: List<GameCatalogItem> = emptyList(),
-    val dailyChatGames: List<DailyChatCardState> = StarlightGamesCatalog.dailyChatGames.map { DailyChatCardState(it) },
+    val dailyChatGames: List<DailyChatCardState> = emptyList(),
     val recentlyPlayedGames: List<GameCatalogItem> = emptyList(),
     val totalUserWins: Int = 0,
     val totalCompanionWins: Int = 0,
@@ -204,6 +211,7 @@ class GamesViewModel private constructor(
     private val networkReconnectMonitor: NetworkReconnectMonitor?,
     private val authRepository: AuthRepository?,
     private val localJournalRepository: LocalJournalRepository?,
+    private val webViewCacheClient: OkHttpClient?,
     private val clockMs: () -> Long,
 ) : ViewModel() {
 
@@ -216,6 +224,7 @@ class GamesViewModel private constructor(
         networkReconnectMonitor: NetworkReconnectMonitor,
         authRepository: AuthRepository,
         localJournalRepository: LocalJournalRepository,
+        @WebViewCacheClient webViewCacheClient: OkHttpClient,
     ) : this(
         companionRepository = companionRepository,
         togetherRepository = togetherRepository,
@@ -224,6 +233,7 @@ class GamesViewModel private constructor(
         networkReconnectMonitor = networkReconnectMonitor,
         authRepository = authRepository,
         localJournalRepository = localJournalRepository,
+        webViewCacheClient = webViewCacheClient,
         clockMs = System::currentTimeMillis,
     )
 
@@ -244,8 +254,23 @@ class GamesViewModel private constructor(
         networkReconnectMonitor = null,
         authRepository = authRepository,
         localJournalRepository = localJournalRepository,
+        webViewCacheClient = null,
         clockMs = clockMs,
     )
+
+    /**
+     * Builds a bounded-disk-cache interceptor strictly scoped to static `/game-assets/` and
+     * `/assets/` bundles so repeat game-room launches avoid re-downloading ~1.5 MB JS/CSS while
+     * leaving live `/api/room/...` polling untouched.
+     */
+    fun createGameAssetCacheInterceptor(): SafeWebViewResourceInterceptor? {
+        val cachedClient = webViewCacheClient ?: return null
+        return SafeWebViewResourceInterceptor(
+            okHttpClient = cachedClient,
+            bearerTokenProvider = { authRepository?.peekCachedSessionToken() },
+            staticAssetsOnly = true,
+        )
+    }
 
     private val internal = MutableStateFlow(GamesInternalState())
     private val launchIdSeq = AtomicLong(1L)
@@ -295,14 +320,28 @@ class GamesViewModel private constructor(
         }
     }
 
+    private val extensionsProbeFlow = combine(
+        companionRepository.gameCompanionCepActions,
+        companionRepository.extensionsProbed,
+    ) { actions, probed ->
+        actions to probed
+    }
+
     val uiState: StateFlow<GamesUiState> = combine(
         companionRepository.presence,
         companionRepository.gatewayStatus,
         privacySettingsRepository.settings,
         togetherRepository.gameStats,
-        combine(internal, onlineFlow) { local, online -> local to online },
-    ) { presence: CompanionPresence, gateway: GatewayStatusData?, settings: PrivacySettings, stats: List<GameStatsRecord>, localOnline: Pair<GamesInternalState, Boolean> ->
-        val (local, isOnline) = localOnline
+        combine(internal, onlineFlow, extensionsProbeFlow) { local, online, ext -> Triple(local, online, ext) },
+    ) { presence: CompanionPresence, gateway: GatewayStatusData?, settings: PrivacySettings, stats: List<GameStatsRecord>, localBundle: Triple<GamesInternalState, Boolean, Pair<Set<String>, Boolean>> ->
+        val (local, isOnline, extInfo) = localBundle
+        val (cepActions, extProbed) = extInfo
+        val inlineStatusActions = gateway?.extensions?.extractActionsForNamespace(
+            "game_companion",
+            "astrbot_plugin_game_companion",
+        ).orEmpty()
+        val effectiveCepActions = if (cepActions.isNotEmpty()) cepActions else inlineStatusActions
+        val effectiveExtProbed = extProbed || gateway?.extensions != null
         val role = settings.customRoleAlias.trim()
             .ifBlank { presence.roleName.trim() }
             .ifBlank { "伙伴" }
@@ -328,15 +367,23 @@ class GamesViewModel private constructor(
         val totalCompanionWins = stats.sumOf { it.companionWins }
         val totalDraws = stats.sumOf { it.draws }
 
-        val dailyCards = StarlightGamesCatalog.dailyChatGames.map { spec ->
-            local.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
+        val hasGameCompanionInstalled = serverReady || dynamicGames.isNotEmpty() || effectiveCepActions.isNotEmpty()
+        val dailyCards = if (hasGameCompanionInstalled) {
+            StarlightGamesCatalog.dailyChatGames.map { spec ->
+                local.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
+            }
+        } else {
+            emptyList()
         }
 
         GamesUiState(
             roleName = role,
             avatarUrl = resolvedAvatar,
-            isGamesServiceReady = serverReady && dynamicGames.isNotEmpty(),
+            isGamesServiceReady = hasGameCompanionInstalled,
             isOnline = isOnline,
+            isDailyChatCepSupported = effectiveCepActions.isNotEmpty(),
+            supportedDailyChatActions = effectiveCepActions,
+            extensionsProbed = effectiveExtProbed,
             selectedCategory = local.selectedCategory,
             searchQuery = local.searchQuery,
             games = dynamicGames,
@@ -481,25 +528,33 @@ class GamesViewModel private constructor(
                         resultBody = body,
                         resultChips = chips,
                         isLiveServerResult = true,
+                        isServerUnavailableNotice = false,
                         updatedAtMs = nowMs,
                     )
                 }
                 is GatewayResult.Error -> {
-                    val prompts = spec.localFallbackPrompts
-                    val idx = if (prompts.isNotEmpty()) ((nowMs / 137L).toInt().and(0x7FFFFFFF) % prompts.size) else 0
-                    val fallbackText = prompts.getOrElse(idx) {
-                        "可在聊天中直接发起「${spec.title}」，或更新星光游戏伴侣以解锁 App 实时同步。"
-                    }
-                    val rendered = if (userInput.isNotBlank()) {
-                        "已记下你的互动「${userInput.trim()}」\n$fallbackText"
+                    val isUnsupported = res.httpCode in setOf(404, 405, 501) ||
+                        res.errorCode == "extension_action_unsupported"
+                    val noticeHeadline = if (isUnsupported) {
+                        "${spec.title} · 暂未接入 App 实时同步"
                     } else {
-                        fallbackText
+                        "${spec.title} · 暂时无法同步"
+                    }
+                    val noticeBadge = if (isUnsupported) "聊天可玩" else "待重试"
+                    val noticeBody = if (isUnsupported) {
+                        "当前电脑端星光游戏伴侣尚未注册 App 原生日常互动动作；你可以直接在聊天中发起「${spec.title}」，或在升级扩展版本后解锁 App 一键翻牌同步。"
+                    } else {
+                        val sanitized = NetworkErrorFormatter.sanitizeRawMessage(res.message)
+                        sanitized.ifBlank { "暂时无法连接电脑端小屋，恢复网络后点击下方按钮即可重试。" }
                     }
                     current.copy(
                         isLoading = false,
-                        resultHeadline = "${spec.title} · 暖纸体验卡",
-                        resultBody = rendered,
+                        resultHeadline = noticeHeadline,
+                        resultBadge = noticeBadge,
+                        resultBody = noticeBody,
+                        resultChips = emptyList(),
                         isLiveServerResult = false,
+                        isServerUnavailableNotice = true,
                         updatedAtMs = nowMs,
                     )
                 }

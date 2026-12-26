@@ -60,6 +60,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.companion.space.core.network.SafeWebViewProxyHelper
 import com.companion.space.core.network.SafeWebViewResourceInterceptor
 import com.companion.space.core.security.PrivateNetworkPolicy
@@ -107,22 +110,50 @@ internal object SafeWebViewOriginGuard {
         val target = extractOrigin(candidateUrl) ?: return false
         return trustedOrigin == target
     }
+
+    fun formatOriginRule(origin: WebOrigin): String {
+        val isDefaultPort = (origin.scheme == "https" && origin.port == 443) ||
+            (origin.scheme == "http" && origin.port == 80)
+        val formattedHost = if (origin.host.contains(':') && !origin.host.startsWith("[")) {
+            "[${origin.host}]"
+        } else {
+            origin.host
+        }
+        return if (isDefaultPort) {
+            "${origin.scheme}://$formattedHost"
+        } else {
+            "${origin.scheme}://$formattedHost:${origin.port}"
+        }
+    }
 }
 
 private const val SAFE_WEBVIEW_DESTROYED_TAG = "companion_safe_webview_destroyed"
 
 /**
  * Idempotent, leak-proof teardown for any [WebView] instance hosted inside [SafeWebView].
- * Guarantees JS interfaces are removed, timers/loading halted, view detached, and `destroy()`
- * called exactly once on Rematch, retry, render-process crash, or screen exit.
+ * Guarantees JS interfaces, origin-scoped WebMessageListeners, and document-start scripts are
+ * removed, timers/loading halted, view detached, and `destroy()` called exactly once on Rematch,
+ * retry, render-process crash, or screen exit.
  */
 internal fun teardownSafeWebView(
     webView: WebView,
     jsBridgeName: String?,
+    webMessageChannelName: String? = null,
+    documentStartScriptHandler: ScriptHandler? = null,
 ) {
     if (webView.tag === SAFE_WEBVIEW_DESTROYED_TAG) return
     webView.tag = SAFE_WEBVIEW_DESTROYED_TAG
     runCatching {
+        if (documentStartScriptHandler != null &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        ) {
+            runCatching { documentStartScriptHandler.remove() }
+        }
+        if (!webMessageChannelName.isNullOrBlank() &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        ) {
+            runCatching { WebViewCompat.removeWebMessageListener(webView, webMessageChannelName) }
+        }
         if (!jsBridgeName.isNullOrBlank()) {
             webView.removeJavascriptInterface(jsBridgeName)
         }
@@ -177,6 +208,11 @@ fun SafeWebView(
     resourceInterceptor: SafeWebViewResourceInterceptor? = null,
     onFatalAssetLoadFailure: (() -> Unit)? = null,
     jsBridge: Pair<String, Any>? = null,
+    webMessageChannelName: String? = null,
+    onWebMessage: ((rawJson: String) -> Unit)? = null,
+    documentStartScript: String? = null,
+    onLifecyclePauseScript: String? = null,
+    onLifecycleResumeScript: String? = null,
     onPageFinishedScript: String? = null,
     visibleDocumentScript: String? = null,
     onWebViewReady: ((WebView) -> Unit)? = null,
@@ -197,6 +233,8 @@ fun SafeWebView(
     var loadProgress by remember { mutableIntStateOf(0) }
     var pageErrorMessage by remember(logicalInputUrl, effectiveAttempt) { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var docStartScriptHandler by remember { mutableStateOf<ScriptHandler?>(null) }
+    var installedWebMessageChannel by remember { mutableStateOf<String?>(null) }
     var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
     var lastLoadedAttempt by remember { mutableIntStateOf(-1) }
     val preApprovedUrls = remember(logicalInputUrl) { Collections.synchronizedSet(mutableSetOf<String>()) }
@@ -204,6 +242,9 @@ fun SafeWebView(
     val latestOnFatalAssetFailure by rememberUpdatedState(onFatalAssetLoadFailure)
     val latestInterceptor by rememberUpdatedState(resourceInterceptor)
     val latestPageFinishedScript by rememberUpdatedState(onPageFinishedScript)
+    val latestOnWebMessage by rememberUpdatedState(onWebMessage)
+    val latestLifecyclePauseScript by rememberUpdatedState(onLifecyclePauseScript)
+    val latestLifecycleResumeScript by rememberUpdatedState(onLifecycleResumeScript)
     val latestOnImageDownload by rememberUpdatedState(onSameOriginImageDownload)
     val latestJsBridgeName by rememberUpdatedState(jsBridge?.first)
     val latestOnWebViewReleased by rememberUpdatedState(onWebViewReleased)
@@ -226,11 +267,20 @@ fun SafeWebView(
 
     fun release(view: WebView) {
         if (view.tag === SAFE_WEBVIEW_DESTROYED_TAG) return
+        val handlerToRemove = if (webViewRef === view) docStartScriptHandler else null
+        val channelToRemove = if (webViewRef === view) installedWebMessageChannel else null
         if (webViewRef === view) {
             webViewRef = null
+            docStartScriptHandler = null
+            installedWebMessageChannel = null
             invalidateDocument()
         }
-        teardownSafeWebView(view, latestJsBridgeName)
+        teardownSafeWebView(
+            webView = view,
+            jsBridgeName = latestJsBridgeName,
+            webMessageChannelName = channelToRemove,
+            documentStartScriptHandler = handlerToRemove,
+        )
         latestOnWebViewReleased?.invoke(view)
     }
 
@@ -275,9 +325,22 @@ fun SafeWebView(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             val wv = webViewRef ?: return@LifecycleEventObserver
+            val readyOrigin = (phase as? SafeWebViewPhase.Ready)?.trustedOrigin
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> runCatching { wv.onPause() }
-                Lifecycle.Event.ON_RESUME -> runCatching { wv.onResume() }
+                Lifecycle.Event.ON_PAUSE -> {
+                    val pauseJs = latestLifecyclePauseScript
+                    if (!pauseJs.isNullOrBlank() && SafeWebViewOriginGuard.isSameOrigin(readyOrigin, wv.url)) {
+                        runCatching { wv.evaluateJavascript(pauseJs, null) }
+                    }
+                    runCatching { wv.onPause() }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    runCatching { wv.onResume() }
+                    val resumeJs = latestLifecycleResumeScript
+                    if (!resumeJs.isNullOrBlank() && SafeWebViewOriginGuard.isSameOrigin(readyOrigin, wv.url)) {
+                        runCatching { wv.evaluateJavascript(resumeJs, null) }
+                    }
+                }
                 else -> Unit
             }
         }
@@ -590,7 +653,51 @@ fun SafeWebView(
                                 }
                             }
 
-                            if (jsBridge != null) {
+                            val originRule = trustedOrigin?.let(SafeWebViewOriginGuard::formatOriginRule)
+                            val webMessageInstalled = if (
+                                !webMessageChannelName.isNullOrBlank() &&
+                                latestOnWebMessage != null &&
+                                originRule != null &&
+                                WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+                            ) {
+                                runCatching {
+                                    WebViewCompat.addWebMessageListener(
+                                        this,
+                                        webMessageChannelName,
+                                        setOf(originRule),
+                                    ) { source, message, sourceOrigin, isMainFrame, _ ->
+                                        if (!isMainFrame || source !== created || webViewRef !== created) {
+                                            return@addWebMessageListener
+                                        }
+                                        if (!SafeWebViewOriginGuard.isSameOrigin(trustedOrigin, sourceOrigin.toString())) {
+                                            return@addWebMessageListener
+                                        }
+                                        val data = message.data ?: return@addWebMessageListener
+                                        latestOnWebMessage?.invoke(data)
+                                    }
+                                    installedWebMessageChannel = webMessageChannelName
+                                    true
+                                }.getOrDefault(false)
+                            } else {
+                                false
+                            }
+
+                            if (!documentStartScript.isNullOrBlank() &&
+                                originRule != null &&
+                                WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+                            ) {
+                                docStartScriptHandler = runCatching {
+                                    WebViewCompat.addDocumentStartJavaScript(
+                                        this,
+                                        documentStartScript,
+                                        setOf(originRule),
+                                    )
+                                }.getOrNull()
+                            }
+
+                            // Keep legacy @JavascriptInterface strictly as fallback when origin-scoped
+                            // WebMessageListener is not configured or unavailable on older OS WebViews.
+                            if (jsBridge != null && (!webMessageInstalled || webMessageChannelName.isNullOrBlank())) {
                                 addJavascriptInterface(jsBridge.second, jsBridge.first)
                             }
                             webViewRef = this

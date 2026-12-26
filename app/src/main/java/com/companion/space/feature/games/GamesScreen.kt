@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -171,8 +172,12 @@ fun GamesScreen(
                     Text(
                         text = if (!state.isOnline) {
                             "当前离线，正在显示上次同步的目录"
-                        } else if (state.isGamesServiceReady) {
+                        } else if (state.isGamesServiceReady && state.isDailyChatCepSupported) {
                             "已同步 ${state.games.size} 款房间游戏 + ${state.dailyChatGames.size} 款日常互动，随时开局"
+                        } else if (state.isGamesServiceReady && state.extensionsProbed) {
+                            "已同步 ${state.games.size} 款房间游戏 · 13 款日常互动可在聊天中直接发起"
+                        } else if (state.isGamesServiceReady) {
+                            "已同步 ${state.games.size} 款房间游戏，随时开局"
                         } else {
                             "连接陪伴小屋后，随时开启百款实时默契对局"
                         },
@@ -528,16 +533,27 @@ fun GamesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "日常轻互动翻牌（${state.filteredDailyChatGames.size} 款 · 零加载原生）",
+                        text = if (state.isDailyChatCepSupported) {
+                            "日常轻互动翻牌（${state.filteredDailyChatGames.size} 款 · 实时同步）"
+                        } else {
+                            "日常轻互动（${state.filteredDailyChatGames.size} 款）"
+                        },
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.accentPrimary,
                     )
+                }
+            }
+            if (state.extensionsProbed && !state.isDailyChatCepSupported) {
+                item(key = "daily_chat_cep_notice") {
+                    DailyChatCepUnavailableNoticeCard(roleName = state.roleName)
                 }
             }
             items(state.filteredDailyChatGames, key = { "daily_${it.spec.id}" }) { cardState ->
                 DailyChatFlipCard(
                     cardState = cardState,
                     roleName = state.roleName,
+                    isCepSupported = state.isDailyChatCepSupported,
+                    extensionsProbed = state.extensionsProbed,
                     onTriggerPlay = { input -> viewModel.triggerDailyChatGame(cardState.spec, userInput = input) },
                     onHaptic = viewModel::performHaptic,
                 )
@@ -578,16 +594,27 @@ fun GamesScreen(
         if (state.selectedCategory == GameCategory.ALL && state.filteredDailyChatGames.isNotEmpty()) {
             item(key = "daily_chat_all_header") {
                 Text(
-                    text = "日常轻互动（${state.filteredDailyChatGames.size} 款 · 原生暖纸翻牌）",
+                    text = if (state.isDailyChatCepSupported) {
+                        "日常轻互动（${state.filteredDailyChatGames.size} 款 · 实时同步翻牌）"
+                    } else {
+                        "日常轻互动（${state.filteredDailyChatGames.size} 款 · 聊天互动）"
+                    },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.warmLamp,
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
+            if (state.extensionsProbed && !state.isDailyChatCepSupported) {
+                item(key = "daily_chat_all_cep_notice") {
+                    DailyChatCepUnavailableNoticeCard(roleName = state.roleName)
+                }
+            }
             items(state.filteredDailyChatGames, key = { "daily_all_${it.spec.id}" }) { cardState ->
                 DailyChatFlipCard(
                     cardState = cardState,
                     roleName = state.roleName,
+                    isCepSupported = state.isDailyChatCepSupported,
+                    extensionsProbed = state.extensionsProbed,
                     onTriggerPlay = { input -> viewModel.triggerDailyChatGame(cardState.spec, userInput = input) },
                     onHaptic = viewModel::performHaptic,
                 )
@@ -819,9 +846,10 @@ private fun GameCategoryFilterRow(
                     1.dp,
                     if (isSelected) colors.accentPrimary else colors.hairlineRim,
                 ),
+                modifier = Modifier.heightIn(min = 44.dp),
             ) {
                 Box(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -944,16 +972,17 @@ private fun GameCatalogCard(
                     shape = MaterialTheme.shapes.small,
                     color = colors.surfaceElevated,
                     border = BorderStroke(1.dp, colors.hairlineRim),
+                    modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp),
                 ) {
                     Box(
-                        modifier = Modifier.padding(8.dp),
+                        modifier = Modifier.padding(10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
                             contentDescription = "执子与难度选项",
                             tint = colors.accentPrimary,
-                            modifier = Modifier.size(17.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }

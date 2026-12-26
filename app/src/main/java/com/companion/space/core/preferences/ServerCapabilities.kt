@@ -1,5 +1,6 @@
 package com.companion.space.core.preferences
 
+import com.companion.space.core.model.ExtensionsCatalogData
 import com.companion.space.core.model.GameDescriptor
 import com.companion.space.core.model.GatewayHealthData
 import com.companion.space.core.model.GatewayStatusData
@@ -25,6 +26,9 @@ data class ServerCapabilities(
     val gamesAvailable: Boolean = false,
     val availableGames: List<GameDescriptor> = emptyList(),
     val gameProviders: Set<String> = emptySet(),
+    val extensionActions: Map<String, Set<String>> = emptyMap(),
+    val gameCompanionCepActions: Set<String> = emptySet(),
+    val extensionsProbed: Boolean = false,
     val lifeSignalsSupported: Boolean = true,
     val travelEventsSupported: Boolean = true,
     val travelPlanSupported: Boolean = true,
@@ -36,6 +40,15 @@ data class ServerCapabilities(
     val retryMemoryAfterNanos: Long = 0L,
     val statusProbed: Boolean = false,
 ) {
+    val dailyChatGamesSupported: Boolean
+        get() = gameCompanionCepActions.isNotEmpty()
+
+    fun supportsGameCompanionAction(action: String): Boolean {
+        val clean = action.trim()
+        if (clean.isEmpty()) return false
+        return gameCompanionCepActions.any { it.equals(clean, ignoreCase = true) }
+    }
+
     fun isMapEffective(mode: MapFeatureMode): Boolean =
         mode.resolveEffectiveEnabled(mapAvailable)
 
@@ -69,6 +82,15 @@ class ServerCapabilityCache @Inject constructor() {
 
     private val _gameProviders = MutableStateFlow<Set<String>>(emptySet())
     val gameProviders: StateFlow<Set<String>> = _gameProviders.asStateFlow()
+
+    private val _gameCompanionCepActions = MutableStateFlow<Set<String>>(emptySet())
+    val gameCompanionCepActions: StateFlow<Set<String>> = _gameCompanionCepActions.asStateFlow()
+
+    private val _dailyChatGamesSupported = MutableStateFlow(false)
+    val dailyChatGamesSupported: StateFlow<Boolean> = _dailyChatGamesSupported.asStateFlow()
+
+    private val _extensionsProbed = MutableStateFlow(false)
+    val extensionsProbed: StateFlow<Boolean> = _extensionsProbed.asStateFlow()
 
     fun normalizeServerKey(serverUrl: String): String =
         PrivateNetworkPolicy.normalizeBaseUrl(serverUrl).lowercase()
@@ -166,15 +188,25 @@ class ServerCapabilityCache @Inject constructor() {
             }
         }
         val qrDeclared = caps.qrPairing ?: caps.qrRedeem
+        val inlineExtensions = status.extensions
+        val inlineExtActions = inlineExtensions?.extractAllActionsByNamespace()
+        val inlineGameCepActions = inlineExtensions?.extractActionsForNamespace(
+            "game_companion",
+            "astrbot_plugin_game_companion",
+        )
         // Respect explicit capabilities/features flags; NEVER blanket-disable
         // `/moment`, `/device/life-signals`, or `/travel/*` merely because `api_version == "1.0"`.
         // Legacy servers without those routes automatically degrade on their first HTTP 404/405.
         return updateServer(key) { cur ->
+            val mergedCepActions = inlineGameCepActions ?: cur.gameCompanionCepActions
             cur.copy(
                 mapAvailable = mapAvail,
-                gamesAvailable = gamesAvail,
+                gamesAvailable = gamesAvail || mergedCepActions.isNotEmpty(),
                 availableGames = enabledGames,
                 gameProviders = inferredProviders,
+                extensionActions = inlineExtActions ?: cur.extensionActions,
+                gameCompanionCepActions = mergedCepActions,
+                extensionsProbed = cur.extensionsProbed || inlineExtensions != null,
                 lifeSignalsSupported = when {
                     caps.lifeSignals != null -> caps.lifeSignals
                     feats.lifeSignals -> true
@@ -206,6 +238,27 @@ class ServerCapabilityCache @Inject constructor() {
                 memorySummarySupported = caps.memorySummary ?: cur.memorySummarySupported,
                 retryMemoryAfterNanos = if (caps.memorySummary != null) 0L else cur.retryMemoryAfterNanos,
                 statusProbed = true,
+            )
+        }
+    }
+
+    fun updateFromExtensions(
+        serverUrl: String,
+        catalog: ExtensionsCatalogData?,
+    ): ServerCapabilities {
+        val key = normalizeServerKey(serverUrl)
+        if (key.isBlank()) return ServerCapabilities()
+        val allActions = catalog?.extractAllActionsByNamespace().orEmpty()
+        val gameActions = catalog?.extractActionsForNamespace(
+            "game_companion",
+            "astrbot_plugin_game_companion",
+        ).orEmpty()
+        return updateServer(key) { cur ->
+            cur.copy(
+                gamesAvailable = cur.gamesAvailable || gameActions.isNotEmpty(),
+                extensionActions = allActions,
+                gameCompanionCepActions = gameActions,
+                extensionsProbed = true,
             )
         }
     }
@@ -301,5 +354,8 @@ class ServerCapabilityCache @Inject constructor() {
         _serverGamesAvailable.value = caps.gamesAvailable
         _availableGameCatalog.value = caps.availableGames
         _gameProviders.value = caps.gameProviders
+        _gameCompanionCepActions.value = caps.gameCompanionCepActions
+        _dailyChatGamesSupported.value = caps.dailyChatGamesSupported
+        _extensionsProbed.value = caps.extensionsProbed
     }
 }
