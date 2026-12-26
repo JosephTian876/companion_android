@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -258,13 +259,13 @@ fun GamesScreen(
                         if (state.searchQuery.isNotBlank()) {
                             IconButton(
                                 onClick = viewModel::clearSearchQuery,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "清除搜索",
                                     tint = colors.textSecondary,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -460,7 +461,7 @@ internal fun HandoffBannerCard(
                     contentColor = colors.accentOnPrimary,
                 ),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                modifier = Modifier.height(36.dp),
+                modifier = Modifier.heightIn(min = 44.dp),
             ) {
                 Text(
                     text = "一键接力",
@@ -471,7 +472,7 @@ internal fun HandoffBannerCard(
             }
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -669,7 +670,7 @@ internal fun LocationStatusCard(
                 horizontalPadding = 14.dp,
                 modifier = Modifier
                     .align(Alignment.CenterVertically)
-                    .heightIn(min = 42.dp),
+                    .heightIn(min = 48.dp),
             )
             if (travelState.isActivelyTraveling) {
                 CompactActionPill(
@@ -684,7 +685,7 @@ internal fun LocationStatusCard(
                     horizontalPadding = 14.dp,
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
-                        .heightIn(min = 42.dp),
+                        .heightIn(min = 48.dp),
                 )
             }
         }

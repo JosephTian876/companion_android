@@ -106,7 +106,7 @@ object BotanicalPalette {
     val LightOnSageAccent = Color(0xFFFFFFFF)
     val LightSageSoft = Color(0xFFEAF2EC)
     val LightSageBorder = Color(0xFFCBE0D3)
-    val LightWarmAmber = Color(0xFFB67B3E)
+    val LightWarmAmber = Color(0xFF8F5A20)
     val LightWarmAmberSoft = Color(0xFFFCF6EE)
     val LightWarmAmberBorder = Color(0xFFEEDCC3)
     val LightCoralAlert = Color(0xFFB42318)
@@ -360,6 +360,7 @@ object BotanicalPalette {
             textSecondary = checked(textSecondary),
             textTertiary = checked(textTertiary),
             accentPrimary = checked(accentPrimary),
+            warmLamp = checked(warmLamp),
         )
     }
 
