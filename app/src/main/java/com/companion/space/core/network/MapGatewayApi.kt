@@ -631,7 +631,7 @@ class MapGatewayApi internal constructor(
                 }
                 val root = raw.parseJsonObjectOrError() ?: return@with GatewayResult.Success(MapPostcardWidgetPayload())
                 val dataObj = (root["data"] as? JsonObject) ?: root
-                val cardObj = dataObj["card"] as? JsonObject
+                val cardObj = (dataObj["card"] as? JsonObject) ?: (dataObj["featured"] as? JsonObject)
                 val cardsArr = (dataObj["recent_cards"] as? JsonArray)
                     ?: (dataObj["cards"] as? JsonArray)
                     ?: (dataObj["items"] as? JsonArray)

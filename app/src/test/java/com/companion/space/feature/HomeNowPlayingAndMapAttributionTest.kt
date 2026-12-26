@@ -174,7 +174,7 @@ class HomeNowPlayingAndMapAttributionTest {
         val homeCardsSrc = File(mainJava, "feature/home/HomeCardsAndOverlays.kt").readText()
         assertTrue("Shared Bento header badge must use 28.dp + BotanicalRadius.ControlShape", homeCardsSrc.contains(".size(28.dp)") && homeCardsSrc.contains("BotanicalRadius.ControlShape"))
         assertTrue("LocationStatusCard FlowRows must center-align items vertically", homeCardsSrc.contains("align(Alignment.CenterVertically)"))
-        assertTrue("LocationStatusCard CTA pills must harmonize to 42.dp", homeCardsSrc.contains("heightIn(min = 42.dp)"))
+        assertTrue("LocationStatusCard CTA pills must harmonize to 48.dp", homeCardsSrc.contains("heightIn(min = 48.dp)"))
 
         val mapCanvasSrc = File(mainJava, "feature/map/DualCityTileMapCanvas.kt").readText()
         assertFalse("DualCityTileMapCanvas must NOT render black bottom-left attribution bar", mapCanvasSrc.contains("Color.Black.copy(alpha = 0.75f)"))
@@ -182,7 +182,7 @@ class HomeNowPlayingAndMapAttributionTest {
 
         val gpsChipSrc = File(mainJava, "ui/components/LiveGpsStatusChip.kt").readText()
         assertTrue("LiveGpsStatusChip must suppress boxy Material ripple indication over empty gutters", gpsChipSrc.contains("indication = null"))
-        assertTrue("QuickLocationUploadButton must harmonize height to 42.dp", gpsChipSrc.contains("heightIn(min = 42.dp)"))
+        assertTrue("QuickLocationUploadButton must harmonize height to 48.dp", gpsChipSrc.contains("heightIn(min = 48.dp)"))
 
         val hudSrc = File(mainJava, "feature/map/MapStageHudComponents.kt").readText()
         assertTrue("MapTopGpsHudBar must wrap LiveGpsStatusChip in Alignment.CenterStart Box", hudSrc.contains("contentAlignment = Alignment.CenterStart"))

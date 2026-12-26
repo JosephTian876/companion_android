@@ -118,46 +118,95 @@ data class ExtensionsCatalogData(
     @SerialName("cep_v2_version") val cepV2Version: String = "",
     @SerialName("gateway_extensions") val gatewayExtensions: List<JsonElement> = emptyList(),
     val actions: Map<String, JsonElement> = emptyMap(),
+    val extensions: JsonElement? = null,
     @SerialName("media_resolvers") val mediaResolvers: List<JsonElement> = emptyList(),
     @SerialName("game_providers") val gameProviders: List<JsonElement> = emptyList(),
 ) {
-    /**
-     * Extracts normalized registered action names for [namespace] (and any alias such as
-     * `astrbot_plugin_game_companion` -> `game_companion`), handling BOTH JSON array and
-     * JSON object action catalogs cleanly.
-     */
-    fun extractActionsForNamespace(vararg namespaces: String): Set<String> {
-        val out = linkedSetOf<String>()
-        for (ns in namespaces) {
-            val raw = actions[ns]
-                ?: actions.entries.firstOrNull { it.key.equals(ns, ignoreCase = true) }?.value
-                ?: continue
-            when (raw) {
-                is JsonArray -> raw.forEach { elem ->
-                    when (elem) {
-                        is JsonPrimitive -> elem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
-                        is JsonObject -> {
-                            val name = (elem["action"] as? JsonPrimitive)?.contentOrNull
-                                ?: (elem["name"] as? JsonPrimitive)?.contentOrNull
-                                ?: (elem["id"] as? JsonPrimitive)?.contentOrNull
-                            name?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
-                        }
-                        else -> Unit
+    private fun collectActionNames(raw: JsonElement?, out: MutableSet<String>) {
+        when (raw) {
+            is JsonArray -> raw.forEach { elem ->
+                when (elem) {
+                    is JsonPrimitive -> elem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+                    is JsonObject -> {
+                        val name = (elem["action"] as? JsonPrimitive)?.contentOrNull
+                            ?: (elem["name"] as? JsonPrimitive)?.contentOrNull
+                            ?: (elem["id"] as? JsonPrimitive)?.contentOrNull
+                        name?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+                    }
+                    else -> Unit
+                }
+            }
+            is JsonObject -> {
+                val nested = raw["actions"]
+                if (nested is JsonArray || nested is JsonObject) {
+                    collectActionNames(nested, out)
+                } else {
+                    raw.keys.forEach { key ->
+                        key.trim().takeIf { it.isNotEmpty() }?.let { out += it }
                     }
                 }
-                is JsonObject -> raw.keys.forEach { key ->
-                    key.trim().takeIf { it.isNotEmpty() }?.let { out += it }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun collectAllExtensionEntries(): Map<String, JsonElement> {
+        val merged = linkedMapOf<String, JsonElement>()
+        actions.forEach { (k, v) -> merged[k] = v }
+        fun ingestElement(el: JsonElement?) {
+            when (el) {
+                is JsonArray -> el.forEach { item ->
+                    val obj = item as? JsonObject ?: return@forEach
+                    val ns = ((obj["namespace"] ?: obj["id"] ?: obj["name"]) as? JsonPrimitive)
+                        ?.contentOrNull?.trim().orEmpty()
+                    val acts = obj["actions"]
+                    if (ns.isNotEmpty() && acts != null && !merged.containsKey(ns)) {
+                        merged[ns] = acts
+                    }
+                }
+                is JsonObject -> el.forEach { (k, v) ->
+                    if (!merged.containsKey(k)) {
+                        merged[k] = v
+                    }
                 }
                 else -> Unit
             }
+        }
+        ingestElement(extensions)
+        gatewayExtensions.forEach { item ->
+            val obj = item as? JsonObject ?: return@forEach
+            val ns = ((obj["namespace"] ?: obj["id"] ?: obj["name"]) as? JsonPrimitive)
+                ?.contentOrNull?.trim().orEmpty()
+            val acts = obj["actions"]
+            if (ns.isNotEmpty() && acts != null && !merged.containsKey(ns)) {
+                merged[ns] = acts
+            }
+        }
+        return merged
+    }
+
+    /**
+     * Extracts normalized registered action names for [namespace] (and any alias such as
+     * `astrbot_plugin_game_companion` -> `game_companion`), handling `actions` maps,
+     * `extensions` arrays/objects, and `gateway_extensions` entries cleanly.
+     */
+    fun extractActionsForNamespace(vararg namespaces: String): Set<String> {
+        val entries = collectAllExtensionEntries()
+        val out = linkedSetOf<String>()
+        for (ns in namespaces) {
+            val raw = entries[ns]
+                ?: entries.entries.firstOrNull { it.key.equals(ns, ignoreCase = true) }?.value
+                ?: continue
+            collectActionNames(raw, out)
         }
         return out
     }
 
     fun extractAllActionsByNamespace(): Map<String, Set<String>> {
-        if (actions.isEmpty()) return emptyMap()
+        val entries = collectAllExtensionEntries()
+        if (entries.isEmpty()) return emptyMap()
         val result = linkedMapOf<String, Set<String>>()
-        actions.keys.forEach { ns ->
+        entries.keys.forEach { ns ->
             val extracted = extractActionsForNamespace(ns)
             if (extracted.isNotEmpty()) {
                 result[ns] = extracted

@@ -530,6 +530,84 @@ class CompanionRepositoryImpl @Inject constructor(
 
     companion object {
         private const val MAP_EVENT_REFRESH_DEBOUNCE_MS = 180L
+
+        /**
+         * Pure single-source-of-truth merger aligning companion presence (city, coordinates,
+         * weather, distance, landmark, room, local time) with real-time [MapSceneState] so
+         * cross-city travel & commuting never mix hometown weather/coords/room with destination city.
+         */
+        internal fun mergePresenceWithMapScene(
+            raw: CompanionPresence,
+            scene: MapSceneState?,
+        ): CompanionPresence {
+            if (scene == null) return raw
+            val sceneHasLocation = scene.isCommuting ||
+                scene.city.isNotBlank() ||
+                scene.companionCoords != null
+            val cityChanged = scene.city.isNotBlank() &&
+                raw.localCity.isNotBlank() &&
+                !scene.city.trim().equals(raw.localCity.trim(), ignoreCase = true)
+            val sceneHasWeather = scene.weatherLabel.isNotBlank() ||
+                scene.weatherTempC != null ||
+                scene.weatherCode != null
+            val resolvedWeather = if (sceneHasLocation && (sceneHasWeather || cityChanged || scene.isCommuting)) {
+                raw.weather.copy(
+                    label = scene.weatherLabel.ifBlank { if (cityChanged || scene.isCommuting) "" else raw.weather.label },
+                    temperatureC = scene.weatherTempC ?: if (cityChanged || scene.isCommuting) null else raw.weather.temperatureC,
+                    weatherCode = scene.weatherCode ?: if (cityChanged || scene.isCommuting) null else raw.weather.weatherCode,
+                    adverseLevel = scene.weatherAdverseLevel ?: if (cityChanged || scene.isCommuting) null else raw.weather.adverseLevel,
+                )
+            } else {
+                raw.weather.copy(
+                    label = raw.weather.label.ifBlank { scene.weatherLabel },
+                    temperatureC = raw.weather.temperatureC ?: scene.weatherTempC,
+                    weatherCode = raw.weather.weatherCode ?: scene.weatherCode,
+                    adverseLevel = raw.weather.adverseLevel ?: scene.weatherAdverseLevel,
+                )
+            }
+            val resolvedCity = if (sceneHasLocation) scene.city.ifBlank { raw.localCity } else raw.localCity.ifBlank { scene.city }
+            val resolvedCoords = if (sceneHasLocation) {
+                scene.companionCoords ?: if (cityChanged) null else raw.companionCoords
+            } else {
+                raw.companionCoords ?: scene.companionCoords
+            }
+            val resolvedDistance = if (sceneHasLocation) {
+                scene.distanceKm ?: if (cityChanged) null else raw.distanceKm
+            } else {
+                raw.distanceKm ?: scene.distanceKm
+            }
+            val resolvedRoom = if ((scene.isCommuting || cityChanged) && scene.roomName.isBlank()) {
+                ""
+            } else {
+                scene.roomName.ifBlank { raw.room }
+            }
+            val resolvedPlace = if ((scene.isCommuting || cityChanged) && scene.placeName.isBlank()) {
+                ""
+            } else {
+                scene.placeName.ifBlank { raw.placeName }
+            }
+            val resolvedLocalTime = if (sceneHasLocation && scene.timeLabel.isNotBlank()) {
+                scene.timeLabel
+            } else {
+                raw.localTimeDisplay.ifBlank { scene.timeLabel }
+            }
+            val resolvedWorldMode = scene.worldMode.ifBlank { raw.worldMode }
+            return raw.copy(
+                localCity = resolvedCity,
+                companionCoords = resolvedCoords,
+                distanceKm = resolvedDistance,
+                weather = resolvedWeather,
+                room = resolvedRoom,
+                placeName = resolvedPlace,
+                worldMode = resolvedWorldMode,
+                worldName = scene.worldName.ifBlank { raw.worldName },
+                shortQuote = raw.shortQuote.ifBlank { scene.narrative },
+                localTimeDisplay = resolvedLocalTime,
+                moodLabel = raw.moodLabel.ifBlank { scene.characterMood },
+                userCity = raw.userCity.ifBlank { scene.userCity },
+                mapAvailable = true,
+            )
+        }
     }
 
     override suspend fun refreshMemorySummary(): GatewayResult<CompanionMemorySummary?> {
@@ -812,70 +890,7 @@ class CompanionRepositoryImpl @Inject constructor(
     internal fun enrichPresenceWithMapScene(
         raw: CompanionPresence,
         scene: MapSceneState?,
-    ): CompanionPresence {
-        if (scene == null) return raw
-        val sceneHasLocation = scene.isCommuting ||
-            scene.city.isNotBlank() ||
-            scene.companionCoords != null
-        val cityChanged = scene.city.isNotBlank() &&
-            raw.localCity.isNotBlank() &&
-            !scene.city.trim().equals(raw.localCity.trim(), ignoreCase = true)
-        val sceneHasWeather = scene.weatherLabel.isNotBlank() ||
-            scene.weatherTempC != null ||
-            scene.weatherCode != null
-        val resolvedWeather = if (sceneHasLocation && (sceneHasWeather || cityChanged || scene.isCommuting)) {
-            raw.weather.copy(
-                label = scene.weatherLabel.ifBlank { if (cityChanged || scene.isCommuting) "" else raw.weather.label },
-                temperatureC = scene.weatherTempC ?: if (cityChanged || scene.isCommuting) null else raw.weather.temperatureC,
-                weatherCode = scene.weatherCode ?: if (cityChanged || scene.isCommuting) null else raw.weather.weatherCode,
-                adverseLevel = scene.weatherAdverseLevel ?: if (cityChanged || scene.isCommuting) null else raw.weather.adverseLevel,
-            )
-        } else {
-            raw.weather.copy(
-                label = raw.weather.label.ifBlank { scene.weatherLabel },
-                temperatureC = raw.weather.temperatureC ?: scene.weatherTempC,
-                weatherCode = raw.weather.weatherCode ?: scene.weatherCode,
-                adverseLevel = raw.weather.adverseLevel ?: scene.weatherAdverseLevel,
-            )
-        }
-        val resolvedCity = if (sceneHasLocation) scene.city.ifBlank { raw.localCity } else raw.localCity.ifBlank { scene.city }
-        val resolvedCoords = if (sceneHasLocation) {
-            scene.companionCoords ?: if (cityChanged) null else raw.companionCoords
-        } else {
-            raw.companionCoords ?: scene.companionCoords
-        }
-        val resolvedDistance = if (sceneHasLocation) {
-            scene.distanceKm ?: if (cityChanged) null else raw.distanceKm
-        } else {
-            raw.distanceKm ?: scene.distanceKm
-        }
-        val resolvedRoom = if (scene.isCommuting && scene.roomName.isBlank()) {
-            ""
-        } else {
-            scene.roomName.ifBlank { raw.room }
-        }
-        val resolvedLocalTime = if (sceneHasLocation && scene.timeLabel.isNotBlank()) {
-            scene.timeLabel
-        } else {
-            raw.localTimeDisplay.ifBlank { scene.timeLabel }
-        }
-        val resolvedWorldMode = scene.worldMode.ifBlank { raw.worldMode }
-        return raw.copy(
-            localCity = resolvedCity,
-            companionCoords = resolvedCoords,
-            distanceKm = resolvedDistance,
-            weather = resolvedWeather,
-            room = resolvedRoom,
-            placeName = scene.placeName.ifBlank { raw.placeName },
-            worldMode = resolvedWorldMode,
-            worldName = scene.worldName.ifBlank { raw.worldName },
-            shortQuote = raw.shortQuote.ifBlank { scene.narrative },
-            localTimeDisplay = resolvedLocalTime,
-            moodLabel = raw.moodLabel.ifBlank { scene.characterMood },
-            userCity = raw.userCity.ifBlank { scene.userCity },
-            mapAvailable = true,
-        )
-    }
+    ): CompanionPresence = mergePresenceWithMapScene(raw, scene)
 
     override suspend fun buildAuthenticatedMapUrl(): String? =
         buildAuthenticatedMapUrl(isDarkTheme = false)

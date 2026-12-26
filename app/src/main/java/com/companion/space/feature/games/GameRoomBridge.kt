@@ -197,7 +197,7 @@ object GameRoomBridge {
 
     fun mapHapticStyleToEmotion(rawStyle: String?): HapticEmotion =
         when (rawStyle?.trim()?.lowercase().orEmpty()) {
-            "score", "win", "victory", "celebrate", "success", "heavy", "moment" -> HapticEmotion.MOMENT_SENT
+            "score", "win", "victory", "celebrate", "celebration", "success", "heavy", "moment" -> HapticEmotion.MOMENT_SENT
             "alert", "warn", "error", "loss", "defeat", "bomb", "hit", "danger" -> HapticEmotion.GENTLE_ALERT
             "reply", "turn", "chat", "medium" -> HapticEmotion.COMPANION_REPLY
             "connect", "start", "ready" -> HapticEmotion.CALL_CONNECT
@@ -1008,6 +1008,11 @@ object GameRoomBridge {
             document.documentElement.setAttribute('data-embed', '1');
             document.documentElement.setAttribute('data-lite-ui', liteUi);
             try { window.localStorage.setItem('game-companion:lite-ui', liteUi); } catch (_) {}
+            try {
+              if (window.GameCompanionMobileBridge && typeof window.GameCompanionMobileBridge.setTheme === 'function') {
+                window.GameCompanionMobileBridge.setTheme(isDark ? 'dark' : 'light');
+              }
+            } catch (_) {}
             try { window.dispatchEvent(new CustomEvent('gc:lite-ui', { detail: { lite: liteUi === '1' } })); } catch (_) {}
             var styleId = 'companion-native-game-theme';
             var v051TrimId = 'companion-v051-embed-trim';
@@ -1126,6 +1131,13 @@ object GameRoomBridge {
                   notifyFinished(d.outcome || d.winner || d.result || '', d.summary || '');
                 } else if (d.type === 'gc:haptic') {
                   emitHaptic(d.style || d.kind || d.intensity || 'tick');
+                } else if (d.type === 'gc:chat-preview' && d.text) {
+                  var msgPayload = JSON.stringify({ type: 'gc:chat-preview', sender: String(d.sender || ''), text: String(d.text || '').slice(0, 160) });
+                  if (window.$WEB_MESSAGE_CHANNEL_NAME && typeof window.$WEB_MESSAGE_CHANNEL_NAME.postMessage === 'function') {
+                    try { window.$WEB_MESSAGE_CHANNEL_NAME.postMessage(msgPayload); } catch (_) {}
+                  } else if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.postMessage === 'function') {
+                    try { window.$JS_BRIDGE_NAME.postMessage(msgPayload); } catch (_) {}
+                  }
                 }
               });
 
