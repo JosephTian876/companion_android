@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,15 +41,18 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.companion.space.core.icon.AppIconManager
 import com.companion.space.core.icon.AppIconPreset
+import com.companion.space.core.icon.ShortcutPermissionHelper
 import com.companion.space.core.model.AccentPalettePreset
 import com.companion.space.core.model.ConnectionState
 import com.companion.space.core.model.HapticIntensity
 import com.companion.space.core.model.ThemeMode
+import com.companion.space.core.network.AvatarSyncState
 import com.companion.space.core.search.SettingAnchorKey
 import com.companion.space.core.search.SettingsFocusCoordinator
 import com.companion.space.core.search.settingAnchor
@@ -75,8 +79,10 @@ internal fun SettingsAppearanceSectionCard(
     onSetFrostedDepth: (Float) -> Unit,
     interactionPreferences: @Composable () -> Unit,
     onSelectCropTarget: (LocalMediaCropTarget) -> Unit,
+    onResyncCompanionAvatar: () -> Unit = {},
     onOpenAppIconSheet: () -> Unit,
     onPinCompanionAvatar: (displayName: String, preferredAvatarUrl: String) -> Unit,
+    onDismissShortcutPermissionGuide: () -> Unit = {},
     onClearIconFeedback: () -> Unit,
     onSetAtmosphereParticlesEnabled: (Boolean) -> Unit,
     onSetShowCottageScheduleCapsule: (Boolean) -> Unit,
@@ -87,6 +93,7 @@ internal fun SettingsAppearanceSectionCard(
     focusCoordinator: SettingsFocusCoordinator?,
 ) {
     val colors = BotanicalTheme.colors
+    val context = LocalContext.current
     val activePaletteLabel = if (state.settings.dynamicAvatarThemeEnabled) {
         "随头像取色"
     } else {
@@ -312,16 +319,30 @@ internal fun SettingsAppearanceSectionCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        val isPairedSession = state.authState.connectionState != ConnectionState.UNPAIRED
+
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LocalMediaEntryRow(
                 icon = Icons.Rounded.AccountCircle,
                 title = "本地伙伴头像裁剪",
-                subtitle = if (state.settings.customAvatarPath.isNotBlank()) "已使用本机自选圆形头像" else "已自动同步电脑端伙伴头像",
+                subtitle = resolveCompanionAvatarSubtitle(
+                    customAvatarPath = state.settings.customAvatarPath,
+                    isPaired = isPairedSession,
+                    presenceAvatarUrl = state.presence.avatarUrl,
+                    syncState = state.avatarSyncState,
+                ),
                 onClick = { onSelectCropTarget(LocalMediaCropTarget.AVATAR) },
                 modifier = Modifier.settingAnchor(SettingAnchorKey.APP_CUSTOM_AVATAR, focusCoordinator),
             )
             if (state.settings.customAvatarPath.isNotBlank()) {
                 resetAvatarAction()
+            } else if (isPairedSession) {
+                val syncing = state.avatarSyncState is AvatarSyncState.Syncing
+                CompactActionPill(
+                    text = if (syncing) "正在同步电脑端头像…" else "重新同步电脑端头像",
+                    leadingIcon = Icons.Rounded.Refresh,
+                    onClick = { if (!syncing) onResyncCompanionAvatar() },
+                )
             }
             LocalMediaEntryRow(
                 icon = Icons.Rounded.WbSunny,
@@ -345,7 +366,6 @@ internal fun SettingsAppearanceSectionCard(
             .ifBlank { iconState.companionAvatarUrl }
             .ifBlank { state.presence.avatarUrl }
         val hasCompanionAvatar = effectiveAvatarUrl.isNotBlank() || iconState.hasSyncedCompanionAvatar
-        val isPairedSession = state.authState.connectionState != ConnectionState.UNPAIRED
 
         Surface(
             onClick = onOpenAppIconSheet,
@@ -378,7 +398,11 @@ internal fun SettingsAppearanceSectionCard(
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "当前：${iconState.activePreset.title} · ${AppIconPreset.entries.size} 款系统图标+自选照片",
+                        text = if (iconState.pendingPreset != null) {
+                            "当前：${iconState.activePreset.title}（切回桌面后生效）"
+                        } else {
+                            "当前：${iconState.activePreset.title} · ${AppIconPreset.entries.size} 款系统图标+自选照片"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -436,7 +460,7 @@ internal fun SettingsAppearanceSectionCard(
                         text = if (!iconState.isPinSupported) {
                             "当前桌面暂不支持添加快捷方式"
                         } else if (hasCompanionAvatar) {
-                            "自动裁切当前同步头像并润色边框，一键添加到手机桌面"
+                            "满幅适配系统图标尺寸，一键添加到手机桌面"
                         } else {
                             "配对并同步伙伴头像后即可使用"
                         },
@@ -467,6 +491,20 @@ internal fun SettingsAppearanceSectionCard(
                     }
                 }
             }
+        }
+
+        iconState.shortcutPermissionGuide?.let { guide ->
+            Spacer(modifier = Modifier.height(8.dp))
+            ShortcutPermissionGuideCard(
+                guide = guide,
+                onOpenSettings = {
+                    AppIconManager.beginExternalActivityFlow()
+                    if (!ShortcutPermissionHelper.openShortcutPermissionSettings(context, guide.romFamily)) {
+                        AppIconManager.endExternalActivityFlow()
+                    }
+                },
+                onDismiss = onDismissShortcutPermissionGuide,
+            )
         }
 
         iconState.feedbackMessage?.let { iconFeedback ->
@@ -586,5 +624,26 @@ internal fun SettingsAppearanceSectionCard(
             modifier = Modifier.settingAnchor(SettingAnchorKey.APP_LIVE_UPDATES, focusCoordinator),
         )
         interactionPreferences()
+    }
+}
+
+internal fun resolveCompanionAvatarSubtitle(
+    customAvatarPath: String,
+    isPaired: Boolean,
+    presenceAvatarUrl: String,
+    syncState: AvatarSyncState,
+): String {
+    if (customAvatarPath.isNotBlank()) return "已使用本机自选圆形头像"
+    if (!isPaired) return "配对电脑端后自动同步，也可点此从相册自选"
+    return when (syncState) {
+        AvatarSyncState.Syncing -> "正在同步电脑端伙伴头像…"
+        is AvatarSyncState.Synced -> "已同步电脑端伙伴头像"
+        AvatarSyncState.NoRemoteAvatar -> "电脑端暂未设置伙伴头像（可在电脑端设置或点此自选）"
+        is AvatarSyncState.Failed -> "电脑端头像同步失败：${syncState.reason}"
+        AvatarSyncState.Idle -> if (presenceAvatarUrl.isNotBlank()) {
+            "已同步电脑端伙伴头像"
+        } else {
+            "尚未同步电脑端头像，可点下方重新同步或从相册自选"
+        }
     }
 }

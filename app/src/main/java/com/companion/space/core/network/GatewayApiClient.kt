@@ -52,6 +52,8 @@ import javax.inject.Singleton
 data class PersonaInfo(
     val roleName: String = "伙伴",
     val source: String = "",
+    val avatarUrl: String = "",
+    val avatarVersion: String = "",
 )
 
 /**

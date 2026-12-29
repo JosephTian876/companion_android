@@ -254,11 +254,16 @@ fun SettingsScreen(
     // Re-check all real Android OS permissions every time user returns from System Settings!
     DisposableEffect(lifecycleOwner, showDiagnosticsSheet) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshSystemPermissions()
-                if (showDiagnosticsSheet) {
-                    viewModel.runDiagnostics()
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> iconViewModel.onHostPaused()
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.refreshSystemPermissions()
+                    iconViewModel.onHostResumed()
+                    if (showDiagnosticsSheet) {
+                        viewModel.runDiagnostics()
+                    }
                 }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -464,6 +469,7 @@ fun SettingsScreen(
                     InteractionPreferences(state.settings, focusCoordinator, viewModel::updateInteractionPreference)
                 },
                 onSelectCropTarget = { activeCropTarget = it },
+                onResyncCompanionAvatar = viewModel::resyncCompanionAvatar,
                 onOpenAppIconSheet = { showAppIconSheet = true },
                 onPinCompanionAvatar = { displayName, preferredAvatarUrl ->
                     iconViewModel.pinCompanionAvatarDirectly(
@@ -471,6 +477,7 @@ fun SettingsScreen(
                         preferredAvatarOverride = preferredAvatarUrl,
                     )
                 },
+                onDismissShortcutPermissionGuide = iconViewModel::dismissPermissionGuide,
                 onClearIconFeedback = iconViewModel::clearFeedback,
                 onSetAtmosphereParticlesEnabled = viewModel::setAtmosphereParticlesEnabled,
                 onSetShowCottageScheduleCapsule = viewModel::setShowCottageScheduleCapsule,

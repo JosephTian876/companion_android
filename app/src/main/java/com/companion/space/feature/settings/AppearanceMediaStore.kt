@@ -17,6 +17,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 
 internal fun LocalMediaCropTarget.path(settings: PrivacySettings) = when (this) {
     LocalMediaCropTarget.AVATAR -> settings.customAvatarPath
@@ -24,33 +25,173 @@ internal fun LocalMediaCropTarget.path(settings: PrivacySettings) = when (this) 
     LocalMediaCropTarget.NIGHT_WALLPAPER -> settings.nightWallpaperPath
 }
 
+internal data class CropGestureResult(
+    val zoom: Float,
+    val offset: Offset,
+)
+
+/**
+ * Pure math engine for full-screen crop gestures:
+ * - Centroid-anchored pinch zoom (`1.0x..5.0x`) keeping the pixel under the two-finger midpoint locked.
+ * - Asymptotic rubber-band overscroll during active drags so 1:1 images at `1.0x` still feel responsive.
+ * - Adaptive icon visible safe-zone ratio (`72dp / 108dp = 2/3`).
+ */
+internal object CropTransformMath {
+    const val MIN_ZOOM = 1f
+    const val MAX_ZOOM = 5f
+    const val DOUBLE_TAP_ZOOM = 2.5f
+    const val OVERSCROLL_RATIO = 0.20f
+    const val OVERSCROLL_DAMPING = 0.32f
+    const val ADAPTIVE_ICON_SAFE_ZONE_RATIO = 72f / 108f
+
+    fun isFiniteOffset(offset: Offset): Boolean =
+        offset != Offset.Unspecified && offset.x.isFinite() && offset.y.isFinite()
+
+    fun sanitizeOffset(offset: Offset, fallback: Offset = Offset.Zero): Offset =
+        if (isFiniteOffset(offset)) offset else fallback
+
+    fun applyPinchAndPan(
+        currentZoom: Float,
+        currentOffset: Offset,
+        zoomChange: Float,
+        panChange: Offset,
+        centroid: Offset,
+        cropCenter: Offset,
+        minZoom: Float = MIN_ZOOM,
+        maxZoom: Float = MAX_ZOOM,
+    ): CropGestureResult {
+        val safeCurrentZoom = if (currentZoom.isFinite()) currentZoom.coerceIn(minZoom, maxZoom) else minZoom
+        val safeCurrentOffset = sanitizeOffset(currentOffset)
+        val safeZoomChange = if (zoomChange.isFinite() && zoomChange > 0f) zoomChange else 1f
+        val safePan = sanitizeOffset(panChange)
+        val nextZoom = (safeCurrentZoom * safeZoomChange).coerceIn(minZoom, maxZoom)
+        val scaleFactor = nextZoom / safeCurrentZoom
+        val pivot = if (isFiniteOffset(centroid) && isFiniteOffset(cropCenter)) {
+            centroid - cropCenter
+        } else {
+            Offset.Zero
+        }
+        val rawNext = (safeCurrentOffset - pivot) * scaleFactor + pivot + safePan
+        return CropGestureResult(
+            zoom = nextZoom,
+            offset = sanitizeOffset(rawNext, fallback = safeCurrentOffset),
+        )
+    }
+
+    fun applyRubberBand(
+        rawOffset: Offset,
+        maxOffset: Offset,
+        maxOverscroll: Float,
+    ): Offset = Offset(
+        x = rubberBandAxis(rawOffset.x, maxOffset.x, maxOverscroll),
+        y = rubberBandAxis(rawOffset.y, maxOffset.y, maxOverscroll),
+    )
+
+    private fun rubberBandAxis(value: Float, limit: Float, maxOverscroll: Float): Float {
+        if (!value.isFinite()) return 0f
+        val safeLimit = if (limit.isFinite()) limit.coerceAtLeast(0f) else 0f
+        if (value in -safeLimit..safeLimit) return value
+        val sign = if (value >= 0f) 1f else -1f
+        val safeOverscroll = if (maxOverscroll.isFinite()) maxOverscroll else 0f
+        if (safeOverscroll <= 0f) return sign * safeLimit
+        val excess = abs(value) - safeLimit
+        val damped = safeOverscroll * (1f - 1f / (1f + (excess * OVERSCROLL_DAMPING) / safeOverscroll))
+        return sign * (safeLimit + damped)
+    }
+}
+
 internal data class CropFrame(
     val image: Bitmap,
     val zoom: Float,
     val offset: Offset,
     val preview: IntSize,
+    val rotationQuarterTurns: Int = 0,
 ) {
+    fun normalizedQuarterTurns(): Int = ((rotationQuarterTurns % 4) + 4) % 4
+
+    fun effectiveWidth(): Float =
+        if (normalizedQuarterTurns() % 2 == 1) image.height.toFloat() else image.width.toFloat()
+
+    fun effectiveHeight(): Float =
+        if (normalizedQuarterTurns() % 2 == 1) image.width.toFloat() else image.height.toFloat()
+
+    fun maxPanOffset(): Offset {
+        if (preview.width <= 0 || preview.height <= 0) return Offset.Zero
+        val clampedZoom = zoom.coerceIn(CropTransformMath.MIN_ZOOM, CropTransformMath.MAX_ZOOM)
+        val effW = effectiveWidth().coerceAtLeast(1f)
+        val effH = effectiveHeight().coerceAtLeast(1f)
+        val scale = maxOf(preview.width.toFloat() / effW, preview.height.toFloat() / effH) * clampedZoom
+        val x = ((effW * scale - preview.width) / 2f).coerceAtLeast(0f)
+        val y = ((effH * scale - preview.height) / 2f).coerceAtLeast(0f)
+        return Offset(x, y)
+    }
+
     fun boundedOffset(): Offset {
-        val scale = maxOf(preview.width.toFloat() / image.width, preview.height.toFloat() / image.height) * zoom
-        val x = ((image.width * scale - preview.width) / 2).coerceAtLeast(0f)
-        val y = ((image.height * scale - preview.height) / 2).coerceAtLeast(0f)
-        return Offset(offset.x.coerceIn(-x, x), offset.y.coerceIn(-y, y))
+        val max = maxPanOffset()
+        val safeX = if (offset.x.isFinite()) offset.x.coerceIn(-max.x, max.x) else 0f
+        val safeY = if (offset.y.isFinite()) offset.y.coerceIn(-max.y, max.y) else 0f
+        return Offset(safeX, safeY)
+    }
+
+    fun dampedOffset(rawOffset: Offset): Offset {
+        val max = maxPanOffset()
+        val maxOverscroll = minOf(preview.width, preview.height) * CropTransformMath.OVERSCROLL_RATIO
+        return CropTransformMath.applyRubberBand(CropTransformMath.sanitizeOffset(rawOffset), max, maxOverscroll)
+    }
+
+    /**
+     * Builds the exact bitmap-to-output [Matrix] shared by both the live Compose canvas preview
+     * and final high-resolution bitmap export, guaranteeing pixel-exact WYSIWYG parity.
+     */
+    fun buildMatrix(
+        outputWidth: Int,
+        outputHeight: Int,
+        useRawOffset: Boolean = false,
+    ): Matrix {
+        val clampedZoom = if (zoom.isFinite()) {
+            zoom.coerceIn(CropTransformMath.MIN_ZOOM, CropTransformMath.MAX_ZOOM)
+        } else {
+            CropTransformMath.MIN_ZOOM
+        }
+        val turns = normalizedQuarterTurns()
+        val effW = effectiveWidth().coerceAtLeast(1f)
+        val effH = effectiveHeight().coerceAtLeast(1f)
+        val outScale = maxOf(outputWidth.toFloat() / effW, outputHeight.toFloat() / effH) * clampedZoom
+        val pan = if (useRawOffset) CropTransformMath.sanitizeOffset(offset) else boundedOffset()
+        val panScaleX = if (preview.width > 0) outputWidth.toFloat() / preview.width else 1f
+        val panScaleY = if (preview.height > 0) outputHeight.toFloat() / preview.height else 1f
+        return Matrix().apply {
+            postTranslate(-image.width / 2f, -image.height / 2f)
+            if (turns != 0) postRotate(turns * 90f)
+            postScale(outScale, outScale)
+            postTranslate(
+                outputWidth / 2f + pan.x * panScaleX,
+                outputHeight / 2f + pan.y * panScaleY,
+            )
+        }
+    }
+
+    fun renderBitmap(outputWidth: Int, outputHeight: Int): Bitmap {
+        require(
+            preview.width > 0 &&
+                preview.height > 0 &&
+                outputWidth > 0 &&
+                outputHeight > 0 &&
+                zoom in CropTransformMath.MIN_ZOOM..CropTransformMath.MAX_ZOOM,
+        )
+        val rendered = Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
+        val matrix = buildMatrix(outputWidth, outputHeight, useRawOffset = false)
+        Canvas(rendered).drawBitmap(
+            image,
+            matrix,
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG),
+        )
+        return rendered
     }
 
     fun save(directory: File, target: LocalMediaCropTarget): File {
-        require(preview.width > 0 && preview.height > 0 && zoom in 1f..3.5f)
-        val width = target.outputWidth
-        val height = target.outputHeight
-        val scale = maxOf(width.toFloat() / image.width, height.toFloat() / image.height) * zoom
-        val pan = boundedOffset()
-        val matrix = Matrix().apply {
-            postTranslate(-image.width / 2f, -image.height / 2f)
-            postScale(scale, scale)
-            postTranslate(width / 2f + pan.x * width / preview.width, height / 2f + pan.y * height / preview.height)
-        }
-        val rendered = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val rendered = renderBitmap(target.outputWidth, target.outputHeight)
         return try {
-            Canvas(rendered).drawBitmap(image, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
             AppearanceImage.writeVerified(directory, target.fileName, rendered)
         } finally {
             rendered.recycle()

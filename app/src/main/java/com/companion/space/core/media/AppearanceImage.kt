@@ -2,8 +2,11 @@ package com.companion.space.core.media
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import androidx.exifinterface.media.ExifInterface
 import okio.buffer
 import okio.source
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -36,7 +39,58 @@ internal object AppearanceImage {
         opts.inSampleSize = 1
         while (edge / opts.inSampleSize > maxEdge) opts.inSampleSize *= 2
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        val orientation = resolveExifOrientation(bytes)
+        return applyExifOrientation(raw, orientation)
+    }
+
+    /**
+     * Reads JPEG/WebP/HEIF EXIF orientation safely from raw bytes, returning
+     * [ExifInterface.ORIENTATION_NORMAL] when absent or unsupported.
+     */
+    internal fun resolveExifOrientation(bytes: ByteArray): Int = runCatching {
+        ByteArrayInputStream(bytes).use { stream ->
+            ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    /**
+     * Builds the pixel-space transform matrix for any standard EXIF orientation tag,
+     * or returns `null` when no rotation/mirroring is required.
+     */
+    internal fun exifTransformMatrix(orientation: Int): Matrix? = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> Matrix().apply { postRotate(90f) }
+        ExifInterface.ORIENTATION_ROTATE_180 -> Matrix().apply { postRotate(180f) }
+        ExifInterface.ORIENTATION_ROTATE_270 -> Matrix().apply { postRotate(270f) }
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> Matrix().apply { postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> Matrix().apply { postScale(1f, -1f) }
+        ExifInterface.ORIENTATION_TRANSPOSE -> Matrix().apply {
+            postRotate(90f)
+            postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> Matrix().apply {
+            postRotate(270f)
+            postScale(-1f, 1f)
+        }
+        else -> null
+    }
+
+    /**
+     * Applies EXIF rotation/mirroring and recycles the intermediate [bitmap] if a new
+     * oriented bitmap instance is allocated.
+     */
+    internal fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = exifTransformMatrix(orientation) ?: return bitmap
+        val oriented = runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrNull() ?: return bitmap
+        if (oriented !== bitmap) {
+            bitmap.recycle()
+        }
+        return oriented
     }
 
     /** The caller publishes this path only after the new file has closed and decoded successfully. */

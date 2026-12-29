@@ -35,6 +35,7 @@ import com.companion.space.core.model.RoomCreateResult
 import com.companion.space.core.model.RoomInviteResult
 import com.companion.space.core.model.SavedPlace
 import com.companion.space.core.model.WatchResumeRecord
+import com.companion.space.core.network.AvatarSyncState
 import com.companion.space.core.network.CompanionPushEvent
 import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.preferences.MapFeatureMode
@@ -183,8 +184,11 @@ interface CompanionRepository {
         get() = MutableStateFlow(null)
     val serverClockSkewSeconds: StateFlow<Long?>
         get() = MutableStateFlow(null)
+    val avatarSyncState: StateFlow<AvatarSyncState>
+        get() = MutableStateFlow(AvatarSyncState.Idle)
 
     suspend fun refreshAll(): GatewayResult<CompanionPresence>
+    suspend fun forceSyncCompanionAvatar(): AvatarSyncState = AvatarSyncState.Idle
     suspend fun refreshMemorySummary(): GatewayResult<CompanionMemorySummary?> = GatewayResult.Success(null)
     suspend fun updateRoleAlias(alias: String): GatewayResult<String>
     fun startRealtimePush()

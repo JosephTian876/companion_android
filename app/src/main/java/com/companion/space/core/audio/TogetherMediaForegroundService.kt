@@ -734,6 +734,10 @@ class TogetherMediaForegroundService : Service() {
 
         fun isRunningFor(kind: TogetherMediaSessionKind): Boolean = runningSessionKind == kind
 
+        fun isAnySessionActiveOrPending(): Boolean = synchronized(sessionStateLock) {
+            runningSessionKind != null || pendingStartKind != null
+        }
+
         internal fun isActiveOrPendingFor(kind: TogetherMediaSessionKind): Boolean = synchronized(sessionStateLock) {
             runningSessionKind == kind || pendingStartKind == kind
         }

@@ -6,10 +6,14 @@ import android.os.Looper
 import android.os.StrictMode
 import android.view.Choreographer
 import androidx.hilt.work.HiltWorkerFactory
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.Configuration
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.companion.space.core.activity.DeviceContextSyncManager
+import com.companion.space.core.audio.TogetherMediaForegroundService
+import com.companion.space.core.icon.AppIconManager
+import com.companion.space.core.icon.BackgroundAppIconApplier
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.network.GatewayImageAuthInterceptor
 import com.companion.space.core.network.GatewayImageTokenAuthenticator
@@ -104,12 +108,14 @@ class CompanionSpaceApp : Application(), Configuration.Provider, ImageLoaderFact
     @Inject lateinit var systemContextSignalManager: Lazy<SystemContextSignalManager>
     @Inject lateinit var travelCompanionCoordinator: Lazy<TravelCompanionCoordinator>
     @Inject lateinit var offlineOutboxDrainer: Lazy<OfflineOutboxDrainer>
+    @Inject lateinit var appIconManager: Lazy<AppIconManager>
 
     internal var deferredIoDispatcher: CoroutineDispatcher = Dispatchers.IO
     private val appScope by lazy { CoroutineScope(SupervisorJob() + deferredIoDispatcher) }
 
     internal var deferredStartupCoordinator: DeferredBackgroundStartupCoordinator? = null
         private set
+    private var backgroundAppIconApplier: BackgroundAppIconApplier? = null
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -177,6 +183,7 @@ class CompanionSpaceApp : Application(), Configuration.Provider, ImageLoaderFact
         }
         CrashReportStore.installUncaughtHandler(this)
         notificationManager.ensureChannels()
+        registerBackgroundAppIconApplier()
 
         val coordinator = DeferredBackgroundStartupCoordinator(
             ioScope = appScope,
@@ -193,6 +200,21 @@ class CompanionSpaceApp : Application(), Configuration.Provider, ImageLoaderFact
         )
         deferredStartupCoordinator = coordinator
         coordinator.schedule(::scheduleAfterFirstFrame)
+    }
+
+    private fun registerBackgroundAppIconApplier() {
+        val applier = BackgroundAppIconApplier(
+            ioScope = appScope,
+            appIconManager = appIconManager,
+            isMediaSessionBusy = {
+                TogetherMediaForegroundService.isAnySessionActiveOrPending() ||
+                    AppIconManager.isExternalActivityFlowActive()
+            },
+        )
+        backgroundAppIconApplier = applier
+        runCatching {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(applier)
+        }
     }
 
     private fun scheduleAfterFirstFrame(action: () -> Unit) {

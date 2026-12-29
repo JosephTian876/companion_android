@@ -27,6 +27,7 @@ import com.companion.space.core.model.SystemPermissionChecker
 import com.companion.space.core.model.SystemPermissionSnapshot
 import com.companion.space.core.model.ThemeMode
 import com.companion.space.core.model.TravelReactionMode
+import com.companion.space.core.network.AvatarSyncState
 import com.companion.space.core.network.CompanionAvatarSyncer
 import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.preferences.ServerCapabilities
@@ -57,12 +58,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 data class SettingsUiState(
     val settings: PrivacySettings = PrivacySettings(),
     val authState: AuthState = AuthState(),
     val presence: CompanionPresence = CompanionPresence(),
+    val avatarSyncState: AvatarSyncState = AvatarSyncState.Idle,
     val healthSummary: HealthSummarySnapshot = HealthSummarySnapshot(),
     val isHealthConnectAvailable: Boolean = false,
     val isPromotedLiveUpdatesSupported: Boolean = false,
@@ -101,6 +104,7 @@ data class SettingsUiState(
 
 private data class SettingsLocalState(
     val deviceListPairing: String = "",
+    val avatarSyncState: AvatarSyncState = AvatarSyncState.Idle,
     val isHealthConnectAvailable: Boolean = false,
     val isPromotedLiveUpdatesSupported: Boolean = false,
     val permissions: SystemPermissionSnapshot = SystemPermissionSnapshot(),
@@ -245,6 +249,7 @@ class SettingsViewModel private constructor(
             settings = settings,
             authState = auth,
             presence = presence,
+            avatarSyncState = extra.avatarSyncState,
             healthSummary = health,
             isHealthConnectAvailable = extra.isHealthConnectAvailable,
             isPromotedLiveUpdatesSupported = extra.isPromotedLiveUpdatesSupported,
@@ -310,6 +315,35 @@ class SettingsViewModel private constructor(
                 mgr.snapshot.collect { snap ->
                     local.update { it.copy(systemContext = snap) }
                 }
+            }
+        }
+        viewModelScope.launch {
+            companionRepository.avatarSyncState.collect { syncState ->
+                local.update { it.copy(avatarSyncState = syncState) }
+            }
+        }
+    }
+
+    private val avatarResyncInFlight = AtomicBoolean(false)
+
+    fun resyncCompanionAvatar() {
+        if (!avatarResyncInFlight.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val result = companionRepository.forceSyncCompanionAvatar()
+                val message = when (result) {
+                    is AvatarSyncState.Synced -> "已重新同步电脑端伙伴头像"
+                    AvatarSyncState.NoRemoteAvatar -> "电脑端暂未设置伙伴头像"
+                    is AvatarSyncState.Failed -> "头像同步失败：${result.reason}"
+                    AvatarSyncState.Syncing -> "正在同步电脑端伙伴头像…"
+                    AvatarSyncState.Idle -> "尚未同步电脑端伙伴头像"
+                }
+                showStatusHint(message)
+                hapticEngine.perform(
+                    if (result is AvatarSyncState.Synced) HapticEmotion.MOMENT_SENT else HapticEmotion.GENTLE_ALERT,
+                )
+            } finally {
+                avatarResyncInFlight.set(false)
             }
         }
     }

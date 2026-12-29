@@ -1,6 +1,7 @@
 package com.companion.space.feature.settings
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -9,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,8 +39,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,11 +54,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -78,13 +87,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.companion.space.core.icon.AppIconManager
 import com.companion.space.core.icon.AppIconPreset
+import com.companion.space.core.icon.ShortcutPermissionGuide
+import com.companion.space.core.icon.ShortcutPermissionHelper
 import com.companion.space.ui.components.CompanionAvatar
 import com.companion.space.ui.components.CompanionBottomSheet
 import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Dual-mode App Icon Customizer Sheet:
@@ -99,9 +115,26 @@ fun AppIconCustomizerSheet(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = BotanicalTheme.colors
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var iconLabel by rememberSaveable { mutableStateOf(AppIconManager.DEFAULT_APP_LABEL) }
+    var lastGallerySourceUri by remember { mutableStateOf<Uri?>(null) }
+    var cropGalleryUri by remember { mutableStateOf<Uri?>(null) }
+    var cropPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> viewModel.onHostPaused()
+                Lifecycle.Event.ON_RESUME -> viewModel.onHostResumed()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     @Composable
     fun IconFeedback() {
@@ -132,8 +165,11 @@ fun AppIconCustomizerSheet(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
+        AppIconManager.endExternalActivityFlow()
         if (uri != null) {
-            viewModel.loadFromGalleryUri(uri)
+            lastGallerySourceUri = uri
+            cropPreviewBitmap = null
+            cropGalleryUri = uri
         }
     }
 
@@ -197,6 +233,7 @@ fun AppIconCustomizerSheet(
                                     IconPresetTile(
                                         preset = preset,
                                         selected = preset == state.activePreset,
+                                        pending = preset == state.pendingPreset,
                                         enabled = !state.isSaving,
                                         onClick = { viewModel.selectPreset(preset) },
                                         modifier = Modifier.weight(1f),
@@ -210,9 +247,9 @@ fun AppIconCustomizerSheet(
                 if (state.feedbackForPreset) IconFeedback()
                 Text(
                     text = if (state.customNotification) {
-                        "通知正在使用自选头像。选择任意系统图标可让通知重新跟随预设。"
+                        "通知正在使用自选头像。选择任意系统图标可让通知重新跟随预设；切回桌面后图标将自动无感生效。"
                     } else {
-                        "通知头像跟随桌面预设。部分设备的小徽标由系统决定。"
+                        "为防止系统强退，切换桌面图标将在切回桌面后自动无感生效；通知头像会立即同步更新。"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textTertiary,
@@ -268,7 +305,7 @@ fun AppIconCustomizerSheet(
                                 text = if (!state.isPinSupported) {
                                     "当前桌面不支持添加快捷方式，仍可设置通知头像。"
                                 } else if (state.hasSyncedCompanionAvatar) {
-                                    "自动裁切并添加植物微光边框，直接添加到手机桌面"
+                                    "满幅适配系统图标比例，直接添加到手机桌面"
                                 } else {
                                     "完成配对并同步头像后即可一键创建专属桌面图标"
                                 },
@@ -315,15 +352,31 @@ fun AppIconCustomizerSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        // Live Squircle Preview
+                        // Live Squircle Preview (displays the 72/108 desktop visible region 1:1)
+                        val customBmp: Bitmap? = state.customPreviewBitmap
                         Box(
                             modifier = Modifier
                                 .size(72.dp)
                                 .clip(MaterialTheme.shapes.medium)
-                                .border(1.5.dp, colors.accentBorder, MaterialTheme.shapes.medium),
+                                .border(1.5.dp, colors.accentBorder, MaterialTheme.shapes.medium)
+                                .then(
+                                    if (customBmp != null && !state.isLoadingImage) {
+                                        Modifier.clickable {
+                                            val originalUri = lastGallerySourceUri
+                                            if (originalUri != null) {
+                                                cropPreviewBitmap = null
+                                                cropGalleryUri = originalUri
+                                            } else {
+                                                cropGalleryUri = null
+                                                cropPreviewBitmap = customBmp
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            val customBmp: Bitmap? = state.customPreviewBitmap
                             when {
                                 state.isLoadingImage -> {
                                     Box(
@@ -343,9 +396,15 @@ fun AppIconCustomizerSheet(
                                 customBmp != null -> {
                                     Image(
                                         bitmap = customBmp.asImageBitmap(),
-                                        contentDescription = "自定义图标预览",
+                                        contentDescription = "自定义图标预览（点击可重新裁切）",
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                val launcherScale = 1f / CropTransformMath.ADAPTIVE_ICON_SAFE_ZONE_RATIO
+                                                scaleX = launcherScale
+                                                scaleY = launcherScale
+                                            },
                                     )
                                 }
 
@@ -361,13 +420,32 @@ fun AppIconCustomizerSheet(
 
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
                                 text = AppIconManager.shortcutLabel(iconLabel),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                             )
+                            if (customBmp != null && !state.isLoadingImage) {
+                                TextButton(
+                                    onClick = {
+                                        val originalUri = lastGallerySourceUri
+                                        if (originalUri != null) {
+                                            cropPreviewBitmap = null
+                                            cropGalleryUri = originalUri
+                                        } else {
+                                            cropGalleryUri = null
+                                            cropPreviewBitmap = customBmp
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("缩放/拖动微调裁切", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -379,9 +457,14 @@ fun AppIconCustomizerSheet(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                    )
+                                    AppIconManager.beginExternalActivityFlow()
+                                    runCatching {
+                                        photoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        )
+                                    }.onFailure {
+                                        AppIconManager.endExternalActivityFlow()
+                                    }
                                 },
                                 shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
@@ -395,7 +478,10 @@ fun AppIconCustomizerSheet(
                                 Text("选相册", style = MaterialTheme.typography.labelMedium)
                             }
                             OutlinedButton(
-                                onClick = viewModel::loadFromCompanionAvatar,
+                                onClick = {
+                                    lastGallerySourceUri = null
+                                    viewModel.loadFromCompanionAvatar()
+                                },
                                 enabled = state.hasSyncedCompanionAvatar,
                                 shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
@@ -413,6 +499,18 @@ fun AppIconCustomizerSheet(
                 }
 
                 if (!state.feedbackForPreset) IconFeedback()
+                state.shortcutPermissionGuide?.let { guide ->
+                    ShortcutPermissionGuideCard(
+                        guide = guide,
+                        onOpenSettings = {
+                            AppIconManager.beginExternalActivityFlow()
+                            if (!ShortcutPermissionHelper.openShortcutPermissionSettings(context, guide.romFamily)) {
+                                AppIconManager.endExternalActivityFlow()
+                            }
+                        },
+                        onDismiss = viewModel::dismissPermissionGuide,
+                    )
+                }
                 OutlinedButton(
                     onClick = { viewModel.usePreviewForNotifications() },
                     enabled = state.customPreviewBitmap != null && !state.isLoadingImage && !state.isSaving,
@@ -464,12 +562,143 @@ fun AppIconCustomizerSheet(
             Spacer(modifier = Modifier.height(10.dp))
         }
     }
+
+    if (cropGalleryUri != null || cropPreviewBitmap != null) {
+        FullScreenImageCropDialog(
+            title = "裁切桌面应用图标",
+            subtitle = "双指缩放、单指拖动构图；铺满外框导出 432×432 满幅自适应图标",
+            mode = CropDialogMode.ADAPTIVE_APP_ICON,
+            initialUri = cropGalleryUri,
+            initialBitmap = cropPreviewBitmap,
+            allowReset = false,
+            confirmLabel = "使用裁切结果",
+            onConfirmFrame = { frame ->
+                val rendered = withContext(Dispatchers.IO) {
+                    runCatching {
+                        frame.renderBitmap(
+                            AppIconManager.TARGET_ICON_SIZE_PX,
+                            AppIconManager.TARGET_ICON_SIZE_PX,
+                        )
+                    }.getOrNull()
+                }
+                if (rendered == null) {
+                    "裁切失败，请重新选择图片"
+                } else {
+                    viewModel.applyCroppedCustomPreview(rendered)
+                    null
+                }
+            },
+            onConfirmSourceUri = { committedUri ->
+                lastGallerySourceUri = resolveGallerySourceUriAfterCrop(
+                    previousUri = lastGallerySourceUri,
+                    committedUri = committedUri,
+                    confirmed = true,
+                )
+            },
+            onDismiss = {
+                cropGalleryUri = null
+                cropPreviewBitmap = null
+            },
+        )
+    }
+}
+
+internal fun resolveGallerySourceUriAfterCrop(
+    previousUri: Uri?,
+    committedUri: Uri?,
+    confirmed: Boolean,
+): Uri? = if (confirmed) committedUri else previousUri
+
+@Composable
+internal fun ShortcutPermissionGuideCard(
+    guide: ShortcutPermissionGuide,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BotanicalTheme.colors
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = colors.warmLampSoft,
+        border = BorderStroke(1.dp, colors.warmLamp.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = guide.title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭权限引导",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Text(
+                text = guide.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = guide.steps,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSecondary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onOpenSettings,
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentPrimary,
+                        contentColor = colors.accentOnPrimary,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp),
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(guide.buttonLabel, style = MaterialTheme.typography.labelLarge)
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, colors.hairlineRim),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text("稍后再说", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun IconPresetTile(
     preset: AppIconPreset,
     selected: Boolean,
+    pending: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -522,9 +751,9 @@ private fun IconPresetTile(
                 color = if (selected) colors.accentPrimary else colors.textPrimary,
             )
             Text(
-                text = preset.subtitle,
+                text = if (pending) "切回桌面生效" else preset.subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.textTertiary,
+                color = if (pending) colors.accentPrimary else colors.textTertiary,
             )
         }
     }

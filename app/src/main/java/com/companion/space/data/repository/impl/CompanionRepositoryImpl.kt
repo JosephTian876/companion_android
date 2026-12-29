@@ -16,6 +16,7 @@ import com.companion.space.core.model.MapSceneState
 import com.companion.space.core.model.SceneAction
 import com.companion.space.core.model.SceneReply
 import com.companion.space.core.model.NowPlayingInfo
+import com.companion.space.core.network.AvatarSyncState
 import com.companion.space.core.network.CompanionAvatarSyncer
 import com.companion.space.core.network.CompanionEventsSocket
 import com.companion.space.core.network.CompanionPushEvent
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.companion.space.widget.WidgetStateStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -171,6 +173,8 @@ class CompanionRepositoryImpl @Inject constructor(
 
     override val nowPlaying: StateFlow<NowPlayingInfo?> = NowPlayingListenerService.nowPlaying
 
+    override val avatarSyncState: StateFlow<AvatarSyncState> = avatarSyncer.syncState
+
     private val foreground = MutableStateFlow(false)
     private var mapRefreshJob: Job? = null
 
@@ -225,7 +229,7 @@ class CompanionRepositoryImpl @Inject constructor(
             // Dual-probe discovery: if `/status` did not inline `extensions`, probe `GET /extensions`
             // so App accurately discovers all 13 chat-interactive CEP actions without fake 404 fallbacks.
             if (statusRes.data.extensions == null) {
-                val extRes = runCatching {
+                val extRes = runCatchingNonCancellation {
                     withAutoAuthRetry(baseUrl) { activeBase, token ->
                         apiClient.fetchExtensions(activeBase, token)
                     }
@@ -266,7 +270,7 @@ class CompanionRepositoryImpl @Inject constructor(
         }
         val canQueryMapBackend = mapEnabledNow && serverActuallyHasMap
         val sceneRes = if (canQueryMapBackend) {
-            runCatching {
+            runCatchingNonCancellation {
                 withAutoAuthRetry(baseUrl) { activeBase, token ->
                     apiClient.fetchMapScene(activeBase, token)
                 }
@@ -282,9 +286,9 @@ class CompanionRepositoryImpl @Inject constructor(
         }
         if (canQueryMapBackend) {
             if (fetchedScene == null || fetchedScene.stepFogProgress == null || fetchedScene.dualCityResonance == null) {
-                scope.launch { runCatching { refreshMapWindowSnapshot() } }
+                scope.launch { runCatchingNonCancellation { refreshMapWindowSnapshot() } }
             }
-            scope.launch { runCatching { refreshPostcardWidgetSnapshot() } }
+            scope.launch { runCatchingNonCancellation { refreshPostcardWidgetSnapshot() } }
         }
 
         if (presenceRes is GatewayResult.Success) {
@@ -293,7 +297,7 @@ class CompanionRepositoryImpl @Inject constructor(
             if (pairingChanged(pairing)) return stalePairing()
             _presence.value = resolved
             WidgetStateStore.updateFromPresence(context, resolved)
-            scope.launch { runCatching { refreshMemorySummary() } }
+            scope.launch { runCatchingNonCancellation { refreshMemorySummary() } }
             return GatewayResult.Success(resolved)
         }
         if (fetchedScene != null) {
@@ -1028,16 +1032,75 @@ class CompanionRepositoryImpl @Inject constructor(
         return if (pairingChanged(pairing)) stalePairing() else result
     }
 
+    override suspend fun forceSyncCompanionAvatar(): AvatarSyncState {
+        val pairing = authRepository.authState.value.pairingId
+        val baseUrl = authRepository.getGatewayBaseUrl()
+        val token = authRepository.getActiveSessionToken()
+        if (pairing.isBlank() || baseUrl.isBlank() || token.isNullOrBlank()) {
+            return AvatarSyncState.Failed("尚未配对电脑端")
+        }
+        avatarSyncer.resetAvatarProbeCache()
+        val presenceRes = authRepository.executeWithAutoAuthRetry(allowEndpointFailover = true) { activeBase, activeToken ->
+            apiClient.fetchCompanionPresence(activeBase, activeToken, _gatewayStatus.value)
+        }
+        if (pairingChanged(pairing)) return avatarSyncer.syncState.value
+        val activeBase = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
+        val activeToken = authRepository.getActiveSessionToken() ?: token
+        val rawPresence = (presenceRes as? GatewayResult.Success)?.data
+        val rawUrl = rawPresence?.let {
+            CompanionAvatarSyncer.appendVersionHint(it.avatarUrl, it.avatarVersion)
+        }.orEmpty()
+        val syncedPath = runCatchingNonCancellation {
+            avatarSyncer.syncAndCacheAvatar(
+                baseUrl = activeBase,
+                bearerToken = activeToken,
+                rawAvatarUrl = rawUrl,
+                expectedOwner = pairing,
+                forceRefresh = true,
+            )
+        }.getOrElse {
+            avatarSyncer.getExistingCachedAvatarPath(pairing)
+        }
+        if (!pairingChanged(pairing)) {
+            if (rawPresence != null && !serverCapabilityCache.get(activeBase).statusProbed) {
+                serverCapabilityCache.markMapAvailability(activeBase, rawPresence.mapAvailable)
+            }
+            val mapEnabledNow = mapFeatureGate.currentEffectiveMapEnabled(activeBase)
+            val serverCaps = serverCapabilityCache.get(activeBase)
+            val serverHasMap = if (serverCaps.statusProbed) {
+                serverCaps.mapAvailable
+            } else {
+                rawPresence?.mapAvailable ?: _presence.value.mapAvailable
+            }
+            val effectiveMapAvailable = mapEnabledNow && serverHasMap
+            val fused = enrichPresenceWithMapScene(
+                rawPresence ?: _presence.value,
+                if (effectiveMapAvailable) _mapSceneState.value else null,
+            )
+            val settings = privacySettingsStore.currentSettings()
+            val resolvedRole = fused.roleName.ifBlank { settings.customRoleAlias.ifBlank { "伙伴" } }
+            val updated = fused.copy(
+                roleName = resolvedRole,
+                avatarUrl = syncedPath,
+                mapAvailable = effectiveMapAvailable,
+            )
+            _presence.value = updated
+            runCatchingNonCancellation { WidgetStateStore.updateFromPresence(context, updated) }
+        }
+        return avatarSyncer.syncState.value
+    }
+
     private suspend fun normalizePresence(baseUrl: String, raw: CompanionPresence): CompanionPresence {
         val pairing = authRepository.authState.value.pairingId
         val settings = privacySettingsStore.currentSettings()
         val token = authRepository.getActiveSessionToken()
         if (pairingChanged(pairing) || token == null) return CompanionPresence()
-        val syncedAvatar = runCatching {
+        val versionedRawUrl = CompanionAvatarSyncer.appendVersionHint(raw.avatarUrl, raw.avatarVersion)
+        val syncedAvatar = runCatchingNonCancellation {
             avatarSyncer.syncAndCacheAvatar(
                 baseUrl = baseUrl,
                 bearerToken = token,
-                rawAvatarUrl = raw.avatarUrl,
+                rawAvatarUrl = versionedRawUrl,
                 expectedOwner = pairing,
             )
         }.getOrElse {
@@ -1050,6 +1113,14 @@ class CompanionRepositoryImpl @Inject constructor(
             roleName = resolvedRole,
             avatarUrl = syncedAvatar,
         )
+    }
+
+    private inline fun <T> runCatchingNonCancellation(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Throwable) {
+        Result.failure(failure)
     }
 
     private suspend fun <T> withAutoAuthRetry(

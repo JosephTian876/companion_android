@@ -77,21 +77,29 @@ class AppIconManagerTest {
         val result = manager.switchPreset(AppIconPreset.STARLIGHT)
 
         assertTrue(result.isSuccess)
-        assertEquals(AppIconPreset.entries.size, recordedCalls.size)
+        // ZERO foreground setComponentEnabledSetting calls (prevents MIUI/HyperOS foreground crash!)
+        assertTrue("Foreground switchPreset must NOT call setComponentEnabledSetting", recordedCalls.isEmpty())
+        assertEquals(AppIconPreset.STARLIGHT, manager.getCurrentPreset())
+        assertEquals(AppIconPreset.STARLIGHT, manager.getPendingPreset())
+
+        // Background apply performs minimal diff: target enabled FIRST, only active old alias disabled, never MainActivity
+        val applied = manager.applyPendingPresetIfNeeded()
+        assertTrue(applied is com.companion.space.core.icon.PendingIconApplyResult.Applied)
+        assertTrue(recordedCalls.isNotEmpty())
 
         // CRITICAL SAFETY RULE: First call MUST enable the target alias!
         val firstCall = recordedCalls.first()
         assertEquals(AppIconPreset.STARLIGHT.componentName(context.packageName), firstCall.first)
         assertTrue("Target alias MUST be enabled before disabling others", firstCall.second)
 
-        // Remaining calls MUST disable only the other aliases, never MainActivity
+        // Remaining calls MUST disable only active other aliases, never MainActivity
         val remaining = recordedCalls.drop(1)
-        assertEquals(AppIconPreset.entries.size - 1, remaining.size)
         assertTrue(remaining.all { !it.second })
         assertTrue(recordedCalls.none { it.first.className.endsWith(".MainActivity") })
 
-        // Active preset persists & reads back cleanly
+        // Active preset persists & pending cleared cleanly
         assertEquals(AppIconPreset.STARLIGHT, manager.getCurrentPreset())
+        assertNull(manager.getPendingPreset())
     }
 
     @Test
@@ -149,11 +157,16 @@ class AppIconManagerTest {
             calls.clear()
             val res = manager.switchPreset(target)
             assertTrue(res.isSuccess)
+            assertTrue("Foreground switch must stay silent", calls.isEmpty())
+            assertEquals(target, manager.getCurrentPreset())
+
+            val bgApplied = manager.applyPendingPresetIfNeeded()
+            assertTrue(bgApplied is com.companion.space.core.icon.PendingIconApplyResult.Applied)
             assertEquals(target.componentName(context.packageName), calls.first().first)
             assertTrue(calls.first().second)
-            assertEquals(AppIconPreset.entries.size - 1, calls.drop(1).size)
             assertTrue(calls.drop(1).all { !it.second })
             assertEquals(target, manager.getCurrentPreset())
+            assertNull(manager.getPendingPreset())
         }
     }
 
@@ -185,7 +198,7 @@ class AppIconManagerTest {
     }
 
     @Test
-    fun createCompanionAvatarAdaptiveBitmap_appliesSquircleFramingAndBotanicalRimPolish() {
+    fun createCompanionAvatarAdaptiveBitmap_rendersFullBleedOpaqueSquareWithoutBorders() {
         val avatarColor = Color.rgb(220, 140, 150)
         val portrait = Bitmap.createBitmap(180, 320, Bitmap.Config.ARGB_8888).apply {
             eraseColor(avatarColor)
@@ -194,29 +207,29 @@ class AppIconManagerTest {
             eraseColor(Color.rgb(90, 150, 130))
         }
 
-        val polishedPortrait = AppIconManager.createCompanionAvatarAdaptiveBitmap(portrait, 256)
-        val polishedLandscape = AppIconManager.createCompanionAvatarAdaptiveBitmap(landscape, 999)
+        val fullBleedPortrait = AppIconManager.createCompanionAvatarAdaptiveBitmap(portrait, 256)
+        val fullBleedLandscape = AppIconManager.createCompanionAvatarAdaptiveBitmap(landscape, 999)
 
-        assertEquals(256, polishedPortrait.width)
-        assertEquals(256, polishedPortrait.height)
-        assertEquals(Bitmap.Config.ARGB_8888, polishedPortrait.config)
-        assertFalse(polishedPortrait.isRecycled)
+        assertEquals(256, fullBleedPortrait.width)
+        assertEquals(256, fullBleedPortrait.height)
+        assertEquals(Bitmap.Config.ARGB_8888, fullBleedPortrait.config)
+        assertFalse(fullBleedPortrait.isRecycled)
         assertFalse("Source bitmap must remain intact for caller", portrait.isRecycled)
 
-        // Outer adaptive bleed corner uses opaque deep botanical backdrop (never transparent or white)
-        val outerCorner = polishedPortrait.getPixel(4, 4)
+        // Outer adaptive bleed corner uses opaque full-bleed source pixels (never transparent or white border)
+        val outerCorner = fullBleedPortrait.getPixel(4, 4)
         assertEquals(255, Color.alpha(outerCorner))
-        assertNotEquals(Color.WHITE, outerCorner)
+        assertEquals(avatarColor, outerCorner)
 
         // Clamps oversize requests safely to 512x512
-        assertEquals(512, polishedLandscape.width)
-        assertEquals(512, polishedLandscape.height)
-        assertEquals(Bitmap.Config.ARGB_8888, polishedLandscape.config)
+        assertEquals(512, fullBleedLandscape.width)
+        assertEquals(512, fullBleedLandscape.height)
+        assertEquals(Bitmap.Config.ARGB_8888, fullBleedLandscape.config)
 
         portrait.recycle()
         landscape.recycle()
-        polishedPortrait.recycle()
-        polishedLandscape.recycle()
+        fullBleedPortrait.recycle()
+        fullBleedLandscape.recycle()
     }
 
     @Test
@@ -266,7 +279,7 @@ class AppIconManagerTest {
         val requested = supportedManager.pinCustomDesktopIcon("   ", sample)
         assertTrue(requested is PinIconResult.Requested)
         assertEquals(AppIconManager.DEFAULT_APP_LABEL, pinnedLabel)
-        assertEquals(256, pinnedSize)
+        assertEquals(AppIconManager.TARGET_ICON_SIZE_PX, pinnedSize)
         assertNull((requested as PinIconResult.Requested).savedPath)
         assertEquals(originalFile, supportedManager.getCustomBrandIconFile())
         assertTrue(originalBytes.contentEquals(originalFile.readBytes()))
@@ -327,12 +340,12 @@ class AppIconManagerTest {
         val namedResult = manager.pinCompanionAvatarDesktopIcon("林晚", avatar)
         assertTrue(namedResult is PinIconResult.Requested)
         assertEquals("林晚", (namedResult as PinIconResult.Requested).label)
-        assertEquals("林晚" to 256, pinnedRequests.last())
+        assertEquals("林晚" to AppIconManager.TARGET_ICON_SIZE_PX, pinnedRequests.last())
 
         val fallbackResult = manager.pinCompanionAvatarDesktopIcon("伙伴", avatar)
         assertTrue(fallbackResult is PinIconResult.Requested)
         assertEquals(AppIconManager.DEFAULT_APP_LABEL, (fallbackResult as PinIconResult.Requested).label)
-        assertEquals(AppIconManager.DEFAULT_APP_LABEL to 256, pinnedRequests.last())
+        assertEquals(AppIconManager.DEFAULT_APP_LABEL to AppIconManager.TARGET_ICON_SIZE_PX, pinnedRequests.last())
 
         avatar.recycle()
     }

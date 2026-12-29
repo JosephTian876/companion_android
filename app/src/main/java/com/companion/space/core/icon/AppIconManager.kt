@@ -1,8 +1,11 @@
 package com.companion.space.core.icon
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -12,11 +15,12 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.Shader
-import android.net.Uri
 import android.icu.text.BreakIterator
+import android.net.Uri
+import android.os.Build
 import androidx.annotation.DrawableRes
+import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -29,6 +33,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -162,18 +168,45 @@ enum class AppIconPreset(
     );
 
     fun componentName(packageName: String): ComponentName =
-        ComponentName(packageName, "$packageName$aliasSuffix")
+        ComponentName(packageName, "$MANIFEST_NAMESPACE$aliasSuffix")
 
     fun accentColorInt(): Int = notificationAccentHex.toInt()
 
     companion object {
+        const val MANIFEST_NAMESPACE = "com.companion.space"
+
         fun fromId(id: String?): AppIconPreset =
             entries.firstOrNull { it.id == id } ?: DEFAULT
     }
 }
 
+enum class AliasComponentState {
+    ENABLED,
+    DISABLED,
+    DEFAULT,
+}
+
+data class AliasStateChange(
+    val component: ComponentName,
+    val enabled: Boolean,
+)
+
+sealed interface PendingIconApplyResult {
+    data object NoPending : PendingIconApplyResult
+    data class AlreadyInProgress(val target: AppIconPreset?) : PendingIconApplyResult
+    data class DeferredMediaActive(val target: AppIconPreset) : PendingIconApplyResult
+    data class AlreadyApplied(val target: AppIconPreset) : PendingIconApplyResult
+    data class Applied(val target: AppIconPreset, val changedComponentsCount: Int) : PendingIconApplyResult
+    data class Failed(val target: AppIconPreset, val error: Throwable) : PendingIconApplyResult
+}
+
 sealed interface PinIconResult {
-    data class Requested(val label: String, val savedPath: String?) : PinIconResult
+    data class Requested(
+        val label: String,
+        val savedPath: String?,
+        val requestId: String = "",
+    ) : PinIconResult
+    data class PermissionDenied(val guide: ShortcutPermissionGuide) : PinIconResult
     data class Unsupported(val message: String) : PinIconResult
     data class Failed(val message: String) : PinIconResult
 }
@@ -181,20 +214,40 @@ sealed interface PinIconResult {
 interface LauncherAliasBridge {
     fun setEnabled(component: ComponentName, enabled: Boolean)
     fun isExplicitlyEnabled(component: ComponentName): Boolean
+    fun getState(component: ComponentName): AliasComponentState =
+        if (isExplicitlyEnabled(component)) AliasComponentState.ENABLED else AliasComponentState.DISABLED
+
+    fun applyChangesAtomically(changes: List<AliasStateChange>) {
+        changes.forEach { setEnabled(it.component, it.enabled) }
+    }
 }
 
 interface PinnedShortcutBridge {
     fun isPinSupported(): Boolean
     fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean
+    fun checkPermissionState(): ShortcutPermissionState = ShortcutPermissionState.UNKNOWN
+    fun requestPinWithCallback(
+        label: String,
+        adaptiveBitmap: Bitmap,
+        requestId: String,
+    ): Boolean = requestPin(label, adaptiveBitmap)
+
+    fun registerPinResultReceiver(
+        requestId: String,
+        onConfirmed: () -> Unit,
+    ): () -> Unit = {}
 }
 
 /**
  * Safe Android launcher icon manager supporting:
- * 1. Official 9-preset adaptive launcher icon switching via `<activity-alias>`
- *    (STRICTLY enables target alias FIRST, then disables all other aliases using `DONT_KILL_APP`;
- *    NEVER disables `MainActivity`!).
+ * 1. Official 9-preset adaptive launcher icon switching via `<activity-alias>` using a
+ *    zero-crash deferred strategy: foreground selection persists `pending_icon_preset` and
+ *    updates in-app preview + notifications immediately, while actual `PackageManager` alias
+ *    switching runs silently in the background (`ProcessLifecycleOwner.ON_STOP`) with minimal
+ *    diff and API 33+ atomic `setComponentEnabledSettings`. NEVER disables `MainActivity`.
  * 2. Custom photo / 1-click live companion avatar desktop icon creation via
- *    `ShortcutManagerCompat.requestPinShortcut` with 256x256 adaptive squircle & botanical rim polish.
+ *    `ShortcutManagerCompat.requestPinShortcut` with true `432x432` (`108dp @ 4x`) full-bleed
+ *    adaptive bitmaps, MIUI/OEM `OP_INSTALL_SHORTCUT` detection, and real `PendingIntent` callbacks.
  */
 @Singleton
 class AppIconManager(
@@ -216,45 +269,147 @@ class AppIconManager(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
+    private val applyInProgress = AtomicBoolean(false)
+
     @Volatile private var selectedPreset: AppIconPreset? = null
 
-    fun getCurrentPreset(): AppIconPreset = selectedPreset ?: readPreset().also { selectedPreset = it }
+    fun getCurrentPreset(): AppIconPreset =
+        selectedPreset ?: getPendingPreset() ?: readActualLauncherPreset().also { selectedPreset = it }
 
-    private fun readPreset(): AppIconPreset {
-        val pkg = context.packageName
-        return AppIconPreset.entries.firstOrNull {
-            runCatching { aliasBridge.isExplicitlyEnabled(it.componentName(pkg)) }.getOrDefault(false)
-        } ?: AppIconPreset.fromId(prefs.getString(KEY_ACTIVE_PRESET, AppIconPreset.DEFAULT.id))
+    fun getPendingPreset(): AppIconPreset? {
+        val raw = prefs.getString(KEY_PENDING_PRESET, null)?.takeIf { it.isNotBlank() } ?: return null
+        return AppIconPreset.entries.firstOrNull { it.id == raw }
     }
 
-    private fun applyAliases(target: AppIconPreset) {
+    fun hasPendingPresetSwitch(): Boolean {
+        val pending = getPendingPreset() ?: return false
+        return pending != readActualLauncherPreset()
+    }
+
+    internal fun readActualLauncherPreset(): AppIconPreset {
         val pkg = context.packageName
-        aliasBridge.setEnabled(target.componentName(pkg), enabled = true)
-        AppIconPreset.entries.filter { it != target }.forEach {
-            aliasBridge.setEnabled(it.componentName(pkg), enabled = false)
+        AppIconPreset.entries.firstOrNull {
+            runCatching { aliasBridge.getState(it.componentName(pkg)) == AliasComponentState.ENABLED }
+                .getOrDefault(false)
+        }?.let { return it }
+
+        val defaultState = runCatching {
+            aliasBridge.getState(AppIconPreset.DEFAULT.componentName(pkg))
+        }.getOrDefault(AliasComponentState.DISABLED)
+        if (defaultState == AliasComponentState.DEFAULT) {
+            return AppIconPreset.DEFAULT
+        }
+        return AppIconPreset.fromId(prefs.getString(KEY_ACTIVE_PRESET, AppIconPreset.DEFAULT.id))
+    }
+
+    /**
+     * Computes the minimal list of `<activity-alias>` changes to transition to [target].
+     * Always enables [target] FIRST (when not already enabled), then disables ONLY aliases that
+     * are currently active (explicitly enabled, or `DEFAULT` manifest-enabled). Never touches
+     * `MainActivity`.
+     */
+    internal fun computeMinimalAliasDiff(target: AppIconPreset): List<AliasStateChange> {
+        val pkg = context.packageName
+        val changes = mutableListOf<AliasStateChange>()
+        val targetComponent = target.componentName(pkg)
+        val targetState = runCatching { aliasBridge.getState(targetComponent) }
+            .getOrDefault(AliasComponentState.DISABLED)
+        if (targetState != AliasComponentState.ENABLED) {
+            changes += AliasStateChange(targetComponent, enabled = true)
+        }
+        AppIconPreset.entries.forEach { preset ->
+            if (preset == target) return@forEach
+            val comp = preset.componentName(pkg)
+            val state = runCatching { aliasBridge.getState(comp) }
+                .getOrDefault(AliasComponentState.DISABLED)
+            val isCurrentlyActive = state == AliasComponentState.ENABLED ||
+                (preset == AppIconPreset.DEFAULT && state == AliasComponentState.DEFAULT)
+            if (isCurrentlyActive) {
+                changes += AliasStateChange(comp, enabled = false)
+            }
+        }
+        return changes
+    }
+
+    /**
+     * Foreground-safe preset selection: persists `pending_icon_preset` & active notification preset
+     * without calling `PackageManager.setComponentEnabledSetting` in the foreground, preventing
+     * MIUI / HyperOS and Android 10+ immediate foreground task/process kills.
+     */
+    @Synchronized
+    fun schedulePresetSwitch(target: AppIconPreset): Result<AppIconPreset> = runCatching {
+        val actual = readActualLauncherPreset()
+        val needsAliasApply = target != actual
+        val editor = prefs.edit()
+            .putString(KEY_ACTIVE_PRESET, target.id)
+            .putBoolean(KEY_USE_CUSTOM_NOTIF_ICON, false)
+        if (needsAliasApply) {
+            editor.putString(KEY_PENDING_PRESET, target.id)
+        } else {
+            editor.remove(KEY_PENDING_PRESET)
+        }
+        check(editor.commit())
+        selectedPreset = target
+        target
+    }
+
+    /**
+     * Schedules the launcher icon switch to take effect seamlessly once the app enters background.
+     * Kept under the legacy entry name so no foreground caller can trigger a synchronous crash.
+     */
+    @Synchronized
+    fun switchPreset(target: AppIconPreset): Result<AppIconPreset> = schedulePresetSwitch(target)
+
+    /**
+     * Commits any pending `<activity-alias>` change when the app is safely in the background.
+     * Idempotent, reentrancy-protected, and skips execution if [canApplyNow] returns `false`
+     * (e.g. during an active voice call or media playback foreground service).
+     */
+    fun applyPendingPresetIfNeeded(
+        canApplyNow: () -> Boolean = { true },
+    ): PendingIconApplyResult {
+        if (!applyInProgress.compareAndSet(false, true)) {
+            return PendingIconApplyResult.AlreadyInProgress(getPendingPreset())
+        }
+        try {
+            return applyPendingLocked(canApplyNow)
+        } finally {
+            applyInProgress.set(false)
         }
     }
 
     @Synchronized
-    fun switchPreset(target: AppIconPreset): Result<AppIconPreset> = runCatching {
-        val previous = getCurrentPreset()
-        val wasCustom = usingCustomNotification()
-        try {
-            applyAliases(target)
-            check(prefs.edit()
-                .putString(KEY_ACTIVE_PRESET, target.id)
-                .putBoolean(KEY_USE_CUSTOM_NOTIF_ICON, false)
-                .commit())
-            selectedPreset = target
-            target
-        } catch (failure: Exception) {
-            runCatching { applyAliases(previous) }
+    private fun applyPendingLocked(canApplyNow: () -> Boolean): PendingIconApplyResult {
+        val target = getPendingPreset() ?: return PendingIconApplyResult.NoPending
+        if (!canApplyNow()) {
+            return PendingIconApplyResult.DeferredMediaActive(target)
+        }
+        val previous = readActualLauncherPreset()
+        val diff = computeMinimalAliasDiff(target)
+        if (diff.isEmpty()) {
             prefs.edit()
-                .putString(KEY_ACTIVE_PRESET, previous.id)
-                .putBoolean(KEY_USE_CUSTOM_NOTIF_ICON, wasCustom)
+                .putString(KEY_ACTIVE_PRESET, target.id)
+                .remove(KEY_PENDING_PRESET)
                 .apply()
-            selectedPreset = null
-            throw failure
+            selectedPreset = target
+            return PendingIconApplyResult.AlreadyApplied(target)
+        }
+        return try {
+            aliasBridge.applyChangesAtomically(diff)
+            prefs.edit()
+                .putString(KEY_ACTIVE_PRESET, target.id)
+                .remove(KEY_PENDING_PRESET)
+                .commit()
+            selectedPreset = target
+            PendingIconApplyResult.Applied(target, diff.size)
+        } catch (failure: Exception) {
+            runCatching {
+                val rollbackDiff = computeMinimalAliasDiff(previous)
+                if (rollbackDiff.isNotEmpty()) {
+                    aliasBridge.applyChangesAtomically(rollbackDiff)
+                }
+            }
+            PendingIconApplyResult.Failed(target, failure)
         }
     }
 
@@ -323,6 +478,16 @@ class AppIconManager(
     fun isPinShortcutSupported(): Boolean =
         runCatching { shortcutBridge.isPinSupported() }.getOrDefault(false)
 
+    fun checkShortcutPermission(): ShortcutPermissionState =
+        runCatching { shortcutBridge.checkPermissionState() }.getOrDefault(ShortcutPermissionState.UNKNOWN)
+
+    fun registerPinResultListener(
+        requestId: String,
+        onConfirmed: () -> Unit,
+    ): () -> Unit = runCatching {
+        shortcutBridge.registerPinResultReceiver(requestId, onConfirmed)
+    }.getOrDefault({})
+
     fun usingCustomNotification(): Boolean = prefs.getBoolean(KEY_USE_CUSTOM_NOTIF_ICON, false)
 
     fun getCustomBrandIconFile(): File? {
@@ -365,18 +530,38 @@ class AppIconManager(
         }
     }.getOrNull()
 
-    fun pinCustomDesktopIcon(label: String, sourceBitmap: Bitmap): PinIconResult =
-        requestShortcut(shortcutLabel(label)) { createAdaptiveIconBitmap(sourceBitmap) }
+    fun pinCustomDesktopIcon(
+        label: String,
+        sourceBitmap: Bitmap,
+        requestId: String = UUID.randomUUID().toString(),
+    ): PinIconResult = requestShortcut(shortcutLabel(label), requestId) {
+        createAdaptiveIconBitmap(sourceBitmap, TARGET_ICON_SIZE_PX)
+    }
 
-    fun pinCompanionAvatarDesktopIcon(companionDisplayName: String, sourceBitmap: Bitmap): PinIconResult =
-        requestShortcut(resolveCompanionShortcutLabel(companionDisplayName)) {
-            createCompanionAvatarAdaptiveBitmap(sourceBitmap)
-        }
+    fun pinCompanionAvatarDesktopIcon(
+        companionDisplayName: String,
+        sourceBitmap: Bitmap,
+        requestId: String = UUID.randomUUID().toString(),
+    ): PinIconResult = requestShortcut(resolveCompanionShortcutLabel(companionDisplayName), requestId) {
+        createCompanionAvatarAdaptiveBitmap(sourceBitmap, TARGET_ICON_SIZE_PX)
+    }
 
-    private fun requestShortcut(label: String, artwork: () -> Bitmap): PinIconResult {
+    private fun requestShortcut(
+        label: String,
+        requestId: String,
+        artwork: () -> Bitmap,
+    ): PinIconResult {
         if (!isPinShortcutSupported()) return PinIconResult.Unsupported(MSG_PIN_UNSUPPORTED)
-        val requested = runCatching { shortcutBridge.requestPin(label, artwork()) }.getOrDefault(false)
-        return if (requested) PinIconResult.Requested(label, savedPath = null)
+        if (checkShortcutPermission() == ShortcutPermissionState.DENIED) {
+            return PinIconResult.PermissionDenied(
+                ShortcutPermissionHelper.buildGuide(timedOutAfterRequest = false),
+            )
+        }
+        val bitmap = artwork()
+        val requested = runCatching {
+            shortcutBridge.requestPinWithCallback(label, bitmap, requestId)
+        }.getOrDefault(false)
+        return if (requested) PinIconResult.Requested(label, savedPath = null, requestId = requestId)
         else PinIconResult.Failed(MSG_PIN_FAILED)
     }
 
@@ -413,12 +598,32 @@ class AppIconManager(
     companion object {
         private const val PREFS_NAME = "companion_app_icon_prefs"
         private const val KEY_ACTIVE_PRESET = "active_preset_id"
+        private const val KEY_PENDING_PRESET = "pending_icon_preset"
         private const val KEY_CUSTOM_ICON_PATH = "custom_brand_icon_path"
         private const val KEY_USE_CUSTOM_NOTIF_ICON = "use_custom_notification_icon"
         private const val CUSTOM_BRAND_ICON_FILENAME = "custom_brand_icon.png"
         private const val MAX_DECODE_EDGE_PX = 1024
         const val DEFAULT_NOTIFICATION_ICON_SIZE_PX = 128
-        const val TARGET_ICON_SIZE_PX = 256
+
+        /** Standard Android Adaptive Icon full-bleed canvas (`108dp @ 4x xxxhdpi`). */
+        const val TARGET_ICON_SIZE_PX = 432
+        private const val FALLBACK_TRANSPARENT_BACKDROP = 0xFFF2EEE6.toInt()
+        private val activeExternalFlowDepth = java.util.concurrent.atomic.AtomicInteger(0)
+
+        /** Temporarily suppresses background alias switches while an in-app picker or settings intent is open. */
+        fun beginExternalActivityFlow() {
+            activeExternalFlowDepth.incrementAndGet()
+        }
+
+        fun endExternalActivityFlow() {
+            activeExternalFlowDepth.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        }
+
+        fun resetExternalActivityFlow() {
+            activeExternalFlowDepth.set(0)
+        }
+
+        fun isExternalActivityFlowActive(): Boolean = activeExternalFlowDepth.get() > 0
 
         /**
          * Renders any [AppIconPreset]'s adaptive botanical emblem cleanly into a `sizePx x sizePx`
@@ -489,6 +694,7 @@ class AppIconManager(
             canvas.drawPath(star, starPaint)
             return bmp
         }
+
         const val DEFAULT_APP_LABEL = "陪伴空间"
         const val MSG_PIN_UNSUPPORTED =
             "当前手机桌面暂不支持添加自定义图标，请在系统设置中开启本应用的「桌面快捷方式」权限后重试"
@@ -527,8 +733,10 @@ class AppIconManager(
         }
 
         /**
-         * Center-crops any portrait/landscape source [Bitmap] to a full-bleed square adaptive icon
-         * bitmap at [targetSizePx] x [targetSizePx] so launchers mask it cleanly with zero white borders.
+         * Center-crops any portrait/landscape source [Bitmap] to a full-bleed opaque square
+         * adaptive icon bitmap at [targetSizePx] x [targetSizePx] (default `432x432` = `108dp @ 4x`)
+         * so MIUI/HyperOS, Pixel, and OneUI launchers mask it cleanly at 100% native icon size
+         * with zero inner frames, white borders, or black margins.
          */
         fun createAdaptiveIconBitmap(
             source: Bitmap,
@@ -542,6 +750,7 @@ class AppIconManager(
             val cropTop = (srcH - cropEdge) / 2
 
             val output = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+            output.eraseColor(sampleOpaqueBackdropColor(source, cropLeft, cropTop, cropEdge))
             val canvas = Canvas(output)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             val srcRect = Rect(cropLeft, cropTop, cropLeft + cropEdge, cropTop + cropEdge)
@@ -551,114 +760,51 @@ class AppIconManager(
         }
 
         /**
-         * Crops the live companion avatar bitmap into a crisp adaptive squircle icon with subtle
-         * botanical emerald-and-warm-gold rim polish sized cleanly for Android adaptive icon masks
-         * (108dp full bleed with 72dp visible mask zone).
+         * Renders the live companion avatar into a standard `432x432` (`108dp @ 4x`) full-bleed
+         * adaptive icon bitmap with ZERO artificial inset, ZERO pre-rounded corner clipping, and
+         * ZERO outer rim frame. The launcher applies its native `72/108` squircle/circle mask
+         * directly over the full-bleed artwork so the pinned desktop icon matches native system
+         * app icon dimensions pixel-for-pixel.
          */
         fun createCompanionAvatarAdaptiveBitmap(
             source: Bitmap,
             targetSizePx: Int = TARGET_ICON_SIZE_PX,
-        ): Bitmap {
-            val safeSize = targetSizePx.coerceIn(72, 512)
-            val sizeF = safeSize.toFloat()
-            val srcW = source.width.coerceAtLeast(1)
-            val srcH = source.height.coerceAtLeast(1)
-            val cropEdge = min(srcW, srcH)
-            val cropLeft = (srcW - cropEdge) / 2
-            val cropTop = (srcH - cropEdge) / 2
+        ): Bitmap = createAdaptiveIconBitmap(source, targetSizePx)
 
-            val output = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
-            output.eraseColor(Color.rgb(18, 43, 35))
-            val canvas = Canvas(output)
-
-            // 1. Deep botanical backdrop filling full 108dp bleed canvas (zero white borders on parallax/alpha)
-            val backdropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f,
-                    0f,
-                    sizeF,
-                    sizeF,
-                    intArrayOf(
-                        Color.rgb(16, 39, 32),
-                        Color.rgb(27, 58, 47),
-                        Color.rgb(34, 68, 53),
-                    ),
-                    floatArrayOf(0f, 0.55f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
+        private fun sampleOpaqueBackdropColor(
+            source: Bitmap,
+            cropLeft: Int,
+            cropTop: Int,
+            cropEdge: Int,
+        ): Int {
+            var rSum = 0L
+            var gSum = 0L
+            var bSum = 0L
+            var count = 0L
+            val step = max(1, cropEdge / 8)
+            val maxX = (cropLeft + cropEdge - 1).coerceAtMost(source.width - 1)
+            val maxY = (cropTop + cropEdge - 1).coerceAtMost(source.height - 1)
+            var y = cropTop
+            while (y <= maxY) {
+                var x = cropLeft
+                while (x <= maxX) {
+                    val px = source.getPixel(x, y)
+                    if (Color.alpha(px) >= 200) {
+                        rSum += Color.red(px)
+                        gSum += Color.green(px)
+                        bSum += Color.blue(px)
+                        count++
+                    }
+                    x += step
+                }
+                y += step
             }
-            canvas.drawRect(0f, 0f, sizeF, sizeF, backdropPaint)
-
-            // 2. Center-cropped avatar framed inside a generous adaptive squircle (extends past 72dp mask edge
-            //    at 13.5% inset so circular/squircle/rounded-square launcher masks get 100% photo fill while
-            //    preserving head/portrait framing instead of zooming 1.5x).
-            val photoInset = sizeF * 0.135f
-            val photoRect = RectF(photoInset, photoInset, sizeF - photoInset, sizeF - photoInset)
-            val photoCorner = sizeF * 0.21f
-            val photoClipPath = Path().apply {
-                addRoundRect(photoRect, photoCorner, photoCorner, Path.Direction.CW)
-            }
-            val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            canvas.save()
-            canvas.clipPath(photoClipPath)
-            canvas.drawBitmap(
-                source,
-                Rect(cropLeft, cropTop, cropLeft + cropEdge, cropTop + cropEdge),
-                photoRect,
-                bitmapPaint,
+            if (count == 0L) return FALLBACK_TRANSPARENT_BACKDROP
+            return Color.rgb(
+                (rSum / count).toInt().coerceIn(0, 255),
+                (gSum / count).toInt().coerceIn(0, 255),
+                (bSum / count).toInt().coerceIn(0, 255),
             )
-            canvas.restore()
-
-            // 3. Subtle botanical emerald-to-warm-gold rim polish right inside the 72dp safe squircle boundary
-            val rimInset = sizeF * 0.178f
-            val rimRect = RectF(rimInset, rimInset, sizeF - rimInset, sizeF - rimInset)
-            val rimCorner = sizeF * 0.195f
-
-            val shadowRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = max(3f, sizeF * 0.022f)
-                color = Color.argb(48, 10, 26, 20)
-            }
-            canvas.drawRoundRect(rimRect, rimCorner, rimCorner, shadowRimPaint)
-
-            val botanicalRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = max(2.2f, sizeF * 0.014f)
-                shader = LinearGradient(
-                    rimRect.left,
-                    rimRect.top,
-                    rimRect.right,
-                    rimRect.bottom,
-                    intArrayOf(
-                        Color.argb(215, 136, 201, 161), // botanical sage-mint
-                        Color.argb(230, 232, 202, 138), // warm starlight gold
-                        Color.argb(210, 82, 183, 136),  // lush emerald
-                    ),
-                    floatArrayOf(0f, 0.5f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            canvas.drawRoundRect(rimRect, rimCorner, rimCorner, botanicalRimPaint)
-
-            // 4. Delicate warm sparkle accent tucked unobtrusively near bottom-right corner of rim
-            val sx = sizeF * 0.748f
-            val sy = sizeF * 0.748f
-            val sr = sizeF * 0.028f
-            val sparklePath = Path().apply {
-                moveTo(sx, sy - sr)
-                quadTo(sx + sr * 0.22f, sy - sr * 0.22f, sx + sr, sy)
-                quadTo(sx + sr * 0.22f, sy + sr * 0.22f, sx, sy + sr)
-                quadTo(sx - sr * 0.22f, sy + sr * 0.22f, sx - sr, sy)
-                quadTo(sx - sr * 0.22f, sy - sr * 0.22f, sx, sy - sr)
-                close()
-            }
-            val sparklePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.FILL
-                color = Color.argb(228, 255, 245, 214)
-            }
-            canvas.drawPath(sparklePath, sparklePaint)
-
-            return output
         }
     }
 }
@@ -666,6 +812,7 @@ class AppIconManager(
 private class AndroidLauncherAliasBridge(
     private val context: Context,
 ) : LauncherAliasBridge {
+
     override fun setEnabled(component: ComponentName, enabled: Boolean) {
         val state = if (enabled) {
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
@@ -682,15 +829,60 @@ private class AndroidLauncherAliasBridge(
     override fun isExplicitlyEnabled(component: ComponentName): Boolean =
         context.packageManager.getComponentEnabledSetting(component) ==
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+
+    override fun getState(component: ComponentName): AliasComponentState =
+        when (context.packageManager.getComponentEnabledSetting(component)) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> AliasComponentState.ENABLED
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED,
+            -> AliasComponentState.DISABLED
+            else -> AliasComponentState.DEFAULT
+        }
+
+    override fun applyChangesAtomically(changes: List<AliasStateChange>) {
+        if (changes.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val settings = changes.map { change ->
+                val state = if (change.enabled) {
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                } else {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                }
+                PackageManager.ComponentEnabledSetting(
+                    change.component,
+                    state,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+            val committedAtomically = runCatching {
+                context.packageManager.setComponentEnabledSettings(settings)
+                true
+            }.getOrDefault(false)
+            if (committedAtomically) return
+        }
+        changes.forEach { setEnabled(it.component, it.enabled) }
+    }
 }
 
 private class AndroidPinnedShortcutBridge(
     private val context: Context,
 ) : PinnedShortcutBridge {
+
     override fun isPinSupported(): Boolean =
         ShortcutManagerCompat.isRequestPinShortcutSupported(context)
 
-    override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean {
+    override fun checkPermissionState(): ShortcutPermissionState =
+        ShortcutPermissionHelper.checkShortcutPermission(context)
+
+    override fun requestPin(label: String, adaptiveBitmap: Bitmap): Boolean =
+        requestPinWithCallback(label, adaptiveBitmap, UUID.randomUUID().toString())
+
+    override fun requestPinWithCallback(
+        label: String,
+        adaptiveBitmap: Bitmap,
+        requestId: String,
+    ): Boolean {
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -705,6 +897,53 @@ private class AndroidPinnedShortcutBridge(
             .setIcon(IconCompat.createWithAdaptiveBitmap(adaptiveBitmap))
             .setIntent(launchIntent)
             .build()
-        return ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+
+        val callbackIntent = Intent(ShortcutPermissionHelper.ACTION_SHORTCUT_PINNED).apply {
+            setPackage(context.packageName)
+            putExtra(ShortcutPermissionHelper.EXTRA_PIN_REQUEST_ID, requestId)
+        }
+        val callbackPendingIntent = PendingIntent.getBroadcast(
+            context,
+            requestId.hashCode(),
+            callbackIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return ShortcutManagerCompat.requestPinShortcut(
+            context,
+            shortcut,
+            callbackPendingIntent.intentSender,
+        )
+    }
+
+    override fun registerPinResultReceiver(
+        requestId: String,
+        onConfirmed: () -> Unit,
+    ): () -> Unit {
+        val appContext = context.applicationContext
+        val unregistered = AtomicBoolean(false)
+        lateinit var receiver: BroadcastReceiver
+        val cleanup: () -> Unit = {
+            if (unregistered.compareAndSet(false, true)) {
+                runCatching { appContext.unregisterReceiver(receiver) }
+            }
+        }
+        receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != ShortcutPermissionHelper.ACTION_SHORTCUT_PINNED) return
+                val incomingId = intent.getStringExtra(ShortcutPermissionHelper.EXTRA_PIN_REQUEST_ID)
+                if (incomingId == requestId) {
+                    cleanup()
+                    onConfirmed()
+                }
+            }
+        }
+        val filter = IntentFilter(ShortcutPermissionHelper.ACTION_SHORTCUT_PINNED)
+        ContextCompat.registerReceiver(
+            appContext,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        return cleanup
     }
 }

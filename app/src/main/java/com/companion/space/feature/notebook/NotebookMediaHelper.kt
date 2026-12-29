@@ -2,12 +2,12 @@ package com.companion.space.feature.notebook
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import com.companion.space.core.media.AppearanceImage
 import com.companion.space.core.model.DiaryEntry
 import com.companion.space.core.model.LocationSnapshot
 import com.companion.space.core.model.MomentLocationPayload
@@ -143,22 +143,8 @@ object NotebookMediaStorage {
 
     suspend fun copyPickedPhotoToLocal(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-            var sample = 1
-            val longest = max(bounds.outWidth, bounds.outHeight)
-            while (longest / sample > MAX_PHOTO_EDGE_PX) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
             val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, opts)
+                AppearanceImage.read(stream, MAX_PHOTO_EDGE_PX)
             } ?: return@runCatching null
             val outFile = File.createTempFile("note_img_", ".jpg", mediaDir(context))
             try {

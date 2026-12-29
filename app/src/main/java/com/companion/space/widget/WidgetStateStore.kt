@@ -575,9 +575,26 @@ object WidgetStateStore {
         }
         val pairedPath = CompanionAvatarSyncer.localPath(context, current.pairingId)
         val version = File(pairedPath).name.takeIf { pairedPath.isNotBlank() }.orEmpty()
+        val shouldClearStaleRemoteAvatar = !current.customAvatar &&
+            pairedPath.isBlank() &&
+            presence.avatarUrl.isBlank() &&
+            current.cachedAvatarLocalPath.isNotBlank()
         val needsAvatar = !current.customAvatar && pairedPath.isNotBlank() && pairedPath == presence.avatarUrl &&
             (current.avatarVersion != version || current.cachedAvatarLocalPath.isBlank())
-        val nextAvatar = if (needsAvatar) prepareWidgetAvatarCache(context, pairedPath) else ""
+        val preparedAvatar = if (needsAvatar) prepareWidgetAvatarCache(context, pairedPath) else ""
+        val nextAvatar = when {
+            shouldClearStaleRemoteAvatar -> {
+                clearWidgetAvatarCache(context)
+                ""
+            }
+            needsAvatar -> preparedAvatar.ifBlank { current.cachedAvatarLocalPath }
+            else -> current.cachedAvatarLocalPath
+        }
+        val nextVersion = when {
+            shouldClearStaleRemoteAvatar -> ""
+            needsAvatar && preparedAvatar.isNotBlank() -> version
+            else -> current.avatarVersion
+        }
         val resolvedSchedule = CottageScheduleCapsuleResolver.resolveFromPresence(
             presence = presence,
             enabled = true,
@@ -613,8 +630,8 @@ object WidgetStateStore {
             },
             userCity = presence.userCity.ifBlank { current.userCity },
             distanceKm = presence.distanceKm ?: current.distanceKm,
-            cachedAvatarLocalPath = nextAvatar.ifBlank { current.cachedAvatarLocalPath },
-            avatarVersion = if (nextAvatar.isNotBlank()) version else current.avatarVersion,
+            cachedAvatarLocalPath = nextAvatar,
+            avatarVersion = nextVersion,
             updatedAtMs = System.currentTimeMillis(),
         )
         persistAndRefresh(context, updated)

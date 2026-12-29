@@ -116,7 +116,28 @@ class CompanionGatewayApi internal constructor(
                     root.stringField("source"),
                     dataObj?.stringField("source"),
                 ).orEmpty()
-                GatewayResult.Success(PersonaInfo(roleName = name, source = source))
+                val avatarUrl = firstNonBlank(
+                    root.stringField("avatar_url"),
+                    root.stringField("avatarUrl"),
+                    root.stringField("avatar_data_url"),
+                    dataObj?.stringField("avatar_url"),
+                    dataObj?.stringField("avatarUrl"),
+                    dataObj?.stringField("avatar_data_url"),
+                ).orEmpty()
+                val avatarVersion = firstNonBlank(
+                    root.stringField("avatar_version"),
+                    root.stringField("avatarVersion"),
+                    dataObj?.stringField("avatar_version"),
+                    dataObj?.stringField("avatarVersion"),
+                ).orEmpty()
+                GatewayResult.Success(
+                    PersonaInfo(
+                        roleName = name,
+                        source = source,
+                        avatarUrl = avatarUrl,
+                        avatarVersion = avatarVersion,
+                    ),
+                )
             }
         }
     }
@@ -204,7 +225,8 @@ class CompanionGatewayApi internal constructor(
         if (personaRes is GatewayResult.Error && statusRes is GatewayResult.Error) {
             return statusRes
         }
-        val roleName = (personaRes as? GatewayResult.Success)?.data?.roleName?.takeIf { it.isNotBlank() }
+        val personaData = (personaRes as? GatewayResult.Success)?.data
+        val roleName = personaData?.roleName?.takeIf { it.isNotBlank() }
             ?: "伙伴"
         val status = (statusRes as? GatewayResult.Success)?.data
         val userCity = status?.location?.resolvedAmap?.city
@@ -213,7 +235,8 @@ class CompanionGatewayApi internal constructor(
         return GatewayResult.Success(
             CompanionPresence(
                 roleName = roleName,
-                avatarUrl = "",
+                avatarUrl = personaData?.avatarUrl.orEmpty(),
+                avatarVersion = personaData?.avatarVersion.orEmpty(),
                 mood = "calm_warm",
                 moodLabel = "安静陪伴中",
                 moodEmoji = "🌿",

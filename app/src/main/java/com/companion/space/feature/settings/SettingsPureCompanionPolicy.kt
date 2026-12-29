@@ -207,6 +207,9 @@ object LocationTileComponentController {
         LOCATION_TILE_CLASSES.forEach { className ->
             runCatching {
                 val component = ComponentName(context.packageName, className)
+                if (pm.getComponentEnabledSetting(component) == targetState) {
+                    return@forEach
+                }
                 pm.setComponentEnabledSetting(
                     component,
                     targetState,

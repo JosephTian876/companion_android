@@ -372,6 +372,7 @@ data class CottageScheduleItem(
 data class CompanionPresence(
     @SerialName("role_name") val roleName: String = "伙伴",
     @SerialName("avatar_url") val avatarUrl: String = "",
+    @SerialName("avatar_version") val avatarVersion: String = "",
     val mood: String = "calm_warm",
     @SerialName("mood_label") val moodLabel: String = "安静陪伴中",
     @SerialName("mood_emoji") val moodEmoji: String = "🌿",
