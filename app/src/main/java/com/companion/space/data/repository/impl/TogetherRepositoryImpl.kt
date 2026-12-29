@@ -246,6 +246,7 @@ class TogetherRepositoryImpl(
             return createGameRoom(gameType, side = side, difficulty = difficulty)
         }
         val reqKey = "rematch_${normalizeGameRequestKey(gameType)}_${cleanRoomId}_${if (force) "f" else "n"}"
+        requestStore.clearAllWithPrefix("rematch_", exceptKey = reqKey)
         val requestId = requestStore.getOrCreate(reqKey, "rematch")
         var result = withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.rematchGameRoom(

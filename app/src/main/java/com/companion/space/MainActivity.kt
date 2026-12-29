@@ -107,9 +107,11 @@ class MainActivity : ComponentActivity() {
         if (pendingAction is IncomingAppAction.OpenPairingQr) intent.data = null
 
         setContent {
-            val settings by privacySettingsRepository.settings.collectAsStateWithLifecycle(
-                initialValue = PrivacySettings(),
+            val settingsOrNull by privacySettingsRepository.settings.collectAsStateWithLifecycle(
+                initialValue = null,
             )
+            val settingsLoaded = settingsOrNull != null
+            val settings = settingsOrNull ?: PrivacySettings()
             val presence by companionRepository.presence.collectAsStateWithLifecycle()
             val auth by authRepository.authState.collectAsStateWithLifecycle()
             val gatewayStatus by companionRepository.gatewayStatus.collectAsStateWithLifecycle()
@@ -190,8 +192,8 @@ class MainActivity : ComponentActivity() {
                 else -> true
             }
             var deepLinkProbeTimedOut by remember(pendingAction) { mutableStateOf(false) }
-            LaunchedEffect(pendingAction, capabilitiesProbed, gatesSettled, explicitlyDisabled) {
-                if (isCapabilityGatedAction(pendingAction) && !explicitlyDisabled && (!capabilitiesProbed || !gatesSettled)) {
+            LaunchedEffect(pendingAction, capabilitiesProbed, gatesSettled, explicitlyDisabled, settingsLoaded) {
+                if (isCapabilityGatedAction(pendingAction) && !explicitlyDisabled && (!settingsLoaded || !capabilitiesProbed || !gatesSettled)) {
                     delay(COLD_START_DEEP_LINK_PROBE_TIMEOUT_MS)
                     deepLinkProbeTimedOut = true
                 }
@@ -211,6 +213,7 @@ class MainActivity : ComponentActivity() {
                 timedOut = deepLinkProbeTimedOut,
                 gatesSettled = gatesSettled,
                 explicitlyDisabled = explicitlyDisabled,
+                settingsLoaded = settingsLoaded,
             )
             val guardedIncomingAction = if (deferDeepLink) {
                 null
@@ -410,9 +413,12 @@ class MainActivity : ComponentActivity() {
             timedOut: Boolean,
             gatesSettled: Boolean = true,
             explicitlyDisabled: Boolean = false,
+            settingsLoaded: Boolean = true,
         ): Boolean {
             if (!isCapabilityGatedAction(action)) return false
-            if (explicitlyDisabled || timedOut) return false
+            if (timedOut) return false
+            if (!settingsLoaded) return true
+            if (explicitlyDisabled) return false
             if (!gatesSettled) return true
             if (capabilityReadyNow || capabilitiesProbed) return false
             return true

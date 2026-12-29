@@ -1185,6 +1185,7 @@ class Wave2ESpaceGamesFlagshipTest {
             every { companionRepo.gameCompanionLiveEvents } returns liveEventsFlow
             every { companionRepo.availableGameCatalog } returns MutableStateFlow(emptyList())
             every { companionRepo.serverGamesAvailable } returns MutableStateFlow(true)
+            every { companionRepo.serverClockSkewSeconds } returns MutableStateFlow(null)
 
             val slowGate = kotlinx.coroutines.CompletableDeferred<GatewayResult<kotlinx.serialization.json.JsonObject>>()
             coEvery {
@@ -1255,6 +1256,7 @@ class Wave2ESpaceGamesFlagshipTest {
             every { companionRepo.gameCompanionLiveEvents } returns liveEventsFlow
             every { companionRepo.availableGameCatalog } returns MutableStateFlow(emptyList())
             every { companionRepo.serverGamesAvailable } returns MutableStateFlow(true)
+            every { companionRepo.serverClockSkewSeconds } returns MutableStateFlow(null)
 
             val rewardsGate = kotlinx.coroutines.CompletableDeferred<GatewayResult<kotlinx.serialization.json.JsonObject>>()
             val badInputGate = kotlinx.coroutines.CompletableDeferred<GatewayResult<kotlinx.serialization.json.JsonObject>>()
@@ -1407,5 +1409,215 @@ class Wave2ESpaceGamesFlagshipTest {
                 catalog = dualCatalog,
             ),
         )
+
+        // 5. All 13 fallback categories align with mobile_catalog.py (via parseExplicitCategory)
+        for (boardGame in listOf("ludo", "laser_chess", "tsuro", "blokus")) {
+            assertEquals(
+                com.companion.space.feature.games.GameCategory.BOARD,
+                StarlightGamesCatalog.webUiById.getValue(boardGame).category,
+            )
+        }
+        for (stratGame in listOf("custom_board", "chain_reaction")) {
+            assertEquals(
+                com.companion.space.feature.games.GameCategory.STRATEGY,
+                StarlightGamesCatalog.webUiById.getValue(stratGame).category,
+            )
+        }
+        for (cardGame in listOf("liars_dice", "mahjong", "love_letter", "wavelength", "fake_artist")) {
+            assertEquals(
+                com.companion.space.feature.games.GameCategory.CARD_PARTY,
+                StarlightGamesCatalog.webUiById.getValue(cardGame).category,
+            )
+        }
+        for (dedGame in listOf("da_vinci_code", "word_connections")) {
+            assertEquals(
+                com.companion.space.feature.games.GameCategory.DEDUCTION_COOP,
+                StarlightGamesCatalog.webUiById.getValue(dedGame).category,
+            )
+        }
+
+        // 6. DataStore first-frame gate holds deep links until settingsLoaded=true
+        assertTrue(
+            MainActivity.shouldDeferIncomingActionUntilProbed(
+                action = IncomingAppAction.OpenGamesTab,
+                capabilitiesProbed = true,
+                capabilityReadyNow = true,
+                timedOut = false,
+                gatesSettled = true,
+                explicitlyDisabled = false,
+                settingsLoaded = false,
+            ),
+        )
+        assertFalse(
+            "surprise_box peek mutates boxes and must NOT be classified as read-only",
+            GamesViewModel.isReadOnlyDailyChatAction("chat_games.play", "peek"),
+        )
+    }
+
+    @Test
+    fun dailyChatCards_clientReqIdCorrelationIsImmuneToClockSkewAndRematchKeepsIdempotentKey() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val liveEventsFlow = MutableSharedFlow<CompanionPushEvent.GameCompanionEvent>(extraBufferCapacity = 8)
+            val companionRepo = mockk<CompanionRepository>(relaxed = true)
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.gatewayStatus } returns MutableStateFlow(
+                GatewayStatusData(
+                    paired = true,
+                    games = GamesStatus(available = true, ready = true, providers = listOf("game_companion")),
+                ),
+            )
+            every { companionRepo.gameProviders } returns MutableStateFlow(setOf("game_companion"))
+            every { companionRepo.gameCompanionCepActions } returns MutableStateFlow(setOf("chat_games.play"))
+            every { companionRepo.extensionsProbed } returns MutableStateFlow(true)
+            every { companionRepo.gameCompanionLiveEvents } returns liveEventsFlow
+            every { companionRepo.availableGameCatalog } returns MutableStateFlow(emptyList())
+            every { companionRepo.serverGamesAvailable } returns MutableStateFlow(true)
+            every { companionRepo.serverClockSkewSeconds } returns MutableStateFlow(null)
+
+            val capturedReqIds = mutableListOf<String>()
+            val gate1 = kotlinx.coroutines.CompletableDeferred<GatewayResult<kotlinx.serialization.json.JsonObject>>()
+            val gate2 = kotlinx.coroutines.CompletableDeferred<GatewayResult<kotlinx.serialization.json.JsonObject>>()
+            var invokeCount = 0
+            coEvery {
+                companionRepo.invokeExtensionAction("game_companion", any(), any())
+            } coAnswers {
+                val payload = arg<kotlinx.serialization.json.JsonObject>(2)
+                capturedReqIds += (payload["client_req_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                when (invokeCount++) {
+                    0 -> gate1.await()
+                    else -> gate2.await()
+                }
+            }
+
+            // Use a real TogetherRepositoryImpl with in-memory IdempotentRequestStore to verify rematch retry preserves request_id!
+            val inMemoryStore = object : com.companion.space.data.repository.impl.IdempotentRequestStore {
+                val map = linkedMapOf<String, String>()
+                override fun getOrCreate(key: String, prefix: String): String =
+                    map.getOrPut(key) { "${prefix}_${map.size + 1}" }
+                override fun clear(key: String) {
+                    map.remove(key)
+                }
+                override fun clearAllWithPrefix(prefix: String, exceptKey: String?) {
+                    map.keys.filter { it.startsWith(prefix) && it != exceptKey }.toList().forEach { map.remove(it) }
+                }
+            }
+            val authRepo = mockk<AuthRepository>(relaxed = true)
+            every { authRepo.authState } returns MutableStateFlow(
+                AuthState(pairingId = "pair-1", baseUrl = "http://127.0.0.1:6322"),
+            )
+            coEvery { authRepo.getGatewayBaseUrl() } returns "http://127.0.0.1:6322"
+            coEvery { authRepo.getActiveSessionToken() } returns "tok"
+            val capturedRematchReqIds = mutableListOf<String>()
+            val apiClient = mockk<GatewayApiClient>(relaxed = true)
+            var rematchCall = 0
+            coEvery {
+                apiClient.rematchGameRoom(
+                    baseUrl = any(),
+                    sessionToken = any(),
+                    roomId = any(),
+                    requestId = any(),
+                    gameType = any(),
+                    side = any(),
+                    difficulty = any(),
+                    force = any(),
+                )
+            } coAnswers {
+                capturedRematchReqIds += arg<String>(3)
+                if (rematchCall++ == 0) {
+                    GatewayResult.Error("timeout", httpCode = 504, uncertain = true)
+                } else {
+                    GatewayResult.Success(
+                        com.companion.space.core.model.RoomCreateResult(
+                            url = "http://127.0.0.1:6322/game-proxy/room/r1",
+                            roomId = "r1",
+                            roundNumber = 2,
+                        ),
+                    )
+                }
+            }
+            val gameStatsDao = mockk<com.companion.space.core.database.GameStatsDao>(relaxed = true)
+            every { gameStatsDao.observeAll() } returns MutableStateFlow(emptyList())
+            val togetherRepo = com.companion.space.data.repository.impl.TogetherRepositoryImpl(
+                authRepository = authRepo,
+                apiClient = apiClient,
+                hostValidator = IoHostValidator(),
+                togetherSocketClient = mockk(relaxed = true),
+                watchResumeDao = mockk(relaxed = true),
+                localBookDao = mockk(relaxed = true),
+                gameStatsDao = gameStatsDao,
+                requestStore = inMemoryStore,
+            )
+            val privacyRepo = mockk<PrivacySettingsRepository>(relaxed = true)
+            every { privacyRepo.settings } returns MutableStateFlow(PrivacySettings())
+
+            val fakeNowMs = 1_700_000_010_000L
+            val vm = GamesViewModel(
+                companionRepository = companionRepo,
+                togetherRepository = togetherRepo,
+                privacySettingsRepository = privacyRepo,
+                hapticEngine = noOpHaptics,
+                clockMs = { fakeNowMs },
+            )
+            val collectJob = backgroundScope.launch { vm.uiState.collect {} }
+            advanceUntilIdle()
+
+            val spec = StarlightGamesCatalog.dailyChatById.getValue("daily_fortune")
+
+            // 1. PC clock is 5 seconds BEHIND phone clock, but client_req_id matches -> MUST apply WS & preserve on 504!
+            vm.triggerDailyChatGame(spec, actionOverride = "draw")
+            advanceUntilIdle()
+            assertEquals(1, capturedReqIds.size)
+            val reqId1 = capturedReqIds[0]
+            assertTrue(reqId1.isNotBlank())
+            liveEventsFlow.emit(
+                CompanionPushEvent.GameCompanionEvent(
+                    eventType = "ext.game_companion.card_updated",
+                    gameId = "daily_fortune",
+                    rawPayloadJson = """{"game_id":"daily_fortune","client_req_id":"$reqId1","updated_at_ms":${fakeNowMs - 5_000L},"card":{"title":"慢钟运势","badge":"大吉","body":"慢钟PC匹配成功"}}""",
+                ),
+            )
+            advanceUntilIdle()
+            gate1.complete(GatewayResult.Error("timeout", httpCode = 504))
+            advanceUntilIdle()
+            val afterSlowClock = vm.uiState.value.dailyChatGames.first { it.spec.id == "daily_fortune" }
+            assertEquals("慢钟PC匹配成功", afterSlowClock.resultBody)
+            assertFalse(afterSlowClock.isServerUnavailableNotice)
+
+            // 2. PC clock is 5 seconds AHEAD of phone clock, delayed old client_req_id arrives -> MUST NOT swallow 503!
+            vm.triggerDailyChatGame(spec, actionOverride = "reroll")
+            advanceUntilIdle()
+            liveEventsFlow.emit(
+                CompanionPushEvent.GameCompanionEvent(
+                    eventType = "ext.game_companion.card_updated",
+                    gameId = "daily_fortune",
+                    rawPayloadJson = """{"game_id":"daily_fortune","client_req_id":"dc_stale_999","updated_at_ms":${fakeNowMs + 5_000L},"card":{"title":"快钟旧回声","badge":"中吉","body":"旧回声不应覆盖"}}""",
+                ),
+            )
+            advanceUntilIdle()
+            gate2.complete(GatewayResult.Error("service unavailable", httpCode = 503))
+            advanceUntilIdle()
+            val afterFastClock = vm.uiState.value.dailyChatGames.first { it.spec.id == "daily_fortune" }
+            assertTrue("Mismatched stale WS echo must NOT swallow real HTTP 503 error", afterFastClock.isServerUnavailableNotice)
+            assertNotEquals("旧回声不应覆盖", afterFastClock.resultBody)
+
+            // 3. Rematch retry after uncertain=true MUST preserve identical rematch_* request_id!
+            vm.createRematchRoom(gameType = "ext:gomoku", gameTitle = "五子棋", roomId = "r1", force = true)
+            advanceUntilIdle()
+            vm.createRematchRoom(gameType = "ext:gomoku", gameTitle = "五子棋", roomId = "r1", force = true)
+            advanceUntilIdle()
+            assertEquals(2, capturedRematchReqIds.size)
+            assertEquals(
+                "Retry after uncertain=true MUST reuse identical rematch request_id",
+                capturedRematchReqIds[0],
+                capturedRematchReqIds[1],
+            )
+            assertTrue("Idempotency key should be cleared after success", inMemoryStore.map.isEmpty())
+
+            collectJob.cancel()
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }

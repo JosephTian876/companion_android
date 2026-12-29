@@ -143,9 +143,9 @@ class V110FlagshipSuiteTest {
             assertEquals("Expected clean lucideIcon separation", "gamepad-2", item.lucideIcon)
         }
 
-        // All 5 WebUI concrete categories are cleanly populated (not dumped into party!)
+        // All 5 WebUI concrete categories are cleanly populated (aligned with mobile_catalog.py)
         assertTrue(resolved94.count { it.category == GameCategory.BOARD } >= 15)
-        assertTrue(resolved94.count { it.category == GameCategory.STRATEGY } >= 20)
+        assertTrue(resolved94.count { it.category == GameCategory.STRATEGY } >= 18)
         assertTrue(resolved94.count { it.category == GameCategory.CARD_PARTY } >= 20)
         assertTrue(resolved94.count { it.category == GameCategory.ARCADE } >= 12)
         assertTrue(resolved94.count { it.category == GameCategory.DEDUCTION_COOP } >= 18)

@@ -348,6 +348,7 @@ class GamesViewModel private constructor(
     private data class InFlightDailyRequest(
         val seq: Long,
         val isReadOnly: Boolean,
+        val clientReqId: String,
         val startedAtMs: Long,
     )
 
@@ -355,6 +356,7 @@ class GamesViewModel private constructor(
     private val dailyChatRequestSeq = ConcurrentHashMap<String, AtomicLong>()
     private val dailyChatInFlight = ConcurrentHashMap<String, InFlightDailyRequest>()
     private val dailyChatWsDeliveredSeq = ConcurrentHashMap<String, Long>()
+    private val dailyChatLastServerUpdatedAtMs = ConcurrentHashMap<String, Long>()
 
     private fun nextDailyChatSeq(gameId: String): Long =
         dailyChatRequestSeq.computeIfAbsent(gameId) { AtomicLong(0L) }.incrementAndGet()
@@ -383,17 +385,38 @@ class GamesViewModel private constructor(
                     (payload["game_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 }.trim()
                 val spec = StarlightGamesCatalog.dailyChatById[resolvedGameId] ?: return@collect
+                val wsClientReqId = (payload["client_req_id"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                val wsUpdatedAtMs = (payload["updated_at_ms"] as? JsonPrimitive)
+                    ?.contentOrNull
+                    ?.toLongOrNull()
+                    ?: 0L
+                val lastServerTs = dailyChatLastServerUpdatedAtMs[spec.id] ?: 0L
                 val activeReq = dailyChatInFlight[spec.id]
                 if (activeReq != null) {
-                    // Delayed WS echo from an earlier write must NEVER swallow an in-flight read-only query
-                    // (rewards / catalog / suggest / history / state) or an older-timestamp event.
+                    // Delayed WS echo from an earlier write must NEVER swallow an in-flight read-only query.
                     if (activeReq.isReadOnly) return@collect
-                    val wsUpdatedAtMs = (payload["updated_at_ms"] as? JsonPrimitive)
-                        ?.contentOrNull
-                        ?.toLongOrNull()
-                        ?: 0L
-                    if (wsUpdatedAtMs in 1L until activeReq.startedAtMs) return@collect
-                    dailyChatWsDeliveredSeq[spec.id] = activeReq.seq
+                    if (wsClientReqId.isNotEmpty()) {
+                        // Exact client_req_id correlation (100% immune to PC-vs-phone wall-clock skew!).
+                        if (wsClientReqId != activeReq.clientReqId) return@collect
+                        dailyChatWsDeliveredSeq[spec.id] = activeReq.seq
+                    } else {
+                        // Legacy server without client_req_id: compare monotonic server timestamps only
+                        // (and optionally skew-calibrated timestamp when serverClockSkewSeconds is known).
+                        if (wsUpdatedAtMs > 0L && lastServerTs > 0L && wsUpdatedAtMs <= lastServerTs) {
+                            return@collect
+                        }
+                        val skewSec: Long? = runCatching { companionRepository.serverClockSkewSeconds.value }.getOrNull()
+                        if (wsUpdatedAtMs > 0L && skewSec != null) {
+                            val calibratedLocalMs = wsUpdatedAtMs + skewSec * 1_000L
+                            if (calibratedLocalMs < activeReq.startedAtMs - 2_000L) return@collect
+                        }
+                        dailyChatWsDeliveredSeq[spec.id] = activeReq.seq
+                    }
+                } else if (wsUpdatedAtMs > 0L && lastServerTs > 0L && wsUpdatedAtMs < lastServerTs) {
+                    return@collect
+                }
+                if (wsUpdatedAtMs > 0L) {
+                    dailyChatLastServerUpdatedAtMs.merge(spec.id, wsUpdatedAtMs, ::maxOf)
                 }
                 val current = internal.value.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
                 val updated = parseDailyChatCardPayload(current, payload, clockMs())
@@ -581,9 +604,11 @@ class GamesViewModel private constructor(
             currentSubmitAction = current.submitAction,
             trimmedInput = trimmedInput,
         )
+        val clientReqId = "dc_${reqSeq}_${java.util.UUID.randomUUID().toString().replace("-", "").take(8)}"
         val inFlightToken = InFlightDailyRequest(
             seq = reqSeq,
             isReadOnly = isReadOnlyDailyChatAction(cepAction, innerAction),
+            clientReqId = clientReqId,
             startedAtMs = clockMs(),
         )
         dailyChatInFlight[spec.id] = inFlightToken
@@ -597,6 +622,7 @@ class GamesViewModel private constructor(
             try {
                 val payload = buildJsonObject {
                     put("game_id", JsonPrimitive(spec.id))
+                    put("client_req_id", JsonPrimitive(clientReqId))
                     extraParams.forEach { (k, v) -> put(k, v) }
                     if (!innerAction.isNullOrBlank()) {
                         put("action", JsonPrimitive(innerAction))
@@ -642,6 +668,13 @@ class GamesViewModel private constructor(
                 val latest = internal.value.dailyChatStates[spec.id] ?: current
                 val updated = when (res) {
                     is GatewayResult.Success -> {
+                        val respServerTs = (res.data["updated_at_ms"] as? JsonPrimitive)
+                            ?.contentOrNull
+                            ?.toLongOrNull()
+                            ?: 0L
+                        if (respServerTs > 0L) {
+                            dailyChatLastServerUpdatedAtMs.merge(spec.id, respServerTs, ::maxOf)
+                        }
                         hapticEngine.perform(HapticEmotion.MOMENT_SENT)
                         parseDailyChatCardPayload(latest, res.data, nowMs)
                     }
@@ -1025,7 +1058,6 @@ class GamesViewModel private constructor(
     ) {
         if (internal.value.isCreatingRematch) return
         rematchJob?.cancel()
-        togetherRepository.clearPendingGameRequestId(gameType)
         rematchJob = viewModelScope.launch {
             internal.update { it.copy(isCreatingRematch = true, rematchError = null) }
             val res = withTimeoutOrNull(ROOM_CREATE_UX_TIMEOUT_MS) {
@@ -1506,7 +1538,6 @@ class GamesViewModel private constructor(
             "themes",
             "genres",
             "list_packs",
-            "peek",
             "replay",
             "状态",
             "战绩",

@@ -50,7 +50,7 @@ object StarlightGamesCatalog {
         StarlightWebUiMeta("tictactoe", "井字棋", "⭕", GameCategory.BOARD, supportsSideChoice = true),
         StarlightWebUiMeta("othello", "黑白棋", "⚪", GameCategory.BOARD, supportsSideChoice = true),
         StarlightWebUiMeta("connect4", "四子棋", "🔴", GameCategory.BOARD, supportsSideChoice = true),
-        StarlightWebUiMeta("custom_board", "自由棋盘", "🧭", GameCategory.BOARD),
+        StarlightWebUiMeta("custom_board", "自由棋盘", "🧭", GameCategory.STRATEGY),
         StarlightWebUiMeta("chess", "国际象棋", "♛", GameCategory.BOARD, supportsSideChoice = true),
         StarlightWebUiMeta("go", "围棋", "☯️", GameCategory.BOARD, supportsSideChoice = true),
         StarlightWebUiMeta("hive", "昆虫棋", "🐝", GameCategory.BOARD, supportsSideChoice = true),
@@ -64,18 +64,18 @@ object StarlightGamesCatalog {
 
         // --- 策略桌游 (Strategy & Tabletop, 23) ---
         StarlightWebUiMeta("battleship", "海战棋", "🚢", GameCategory.STRATEGY),
-        StarlightWebUiMeta("ludo", "飞行棋", "✈️", GameCategory.STRATEGY),
+        StarlightWebUiMeta("ludo", "飞行棋", "✈️", GameCategory.BOARD),
         StarlightWebUiMeta("pig_dice", "贪心骰子", "🎲", GameCategory.STRATEGY),
-        StarlightWebUiMeta("laser_chess", "星镜折射", "🪞", GameCategory.STRATEGY, supportsSideChoice = true),
+        StarlightWebUiMeta("laser_chess", "星镜折射", "🪞", GameCategory.BOARD, supportsSideChoice = true),
         StarlightWebUiMeta("azul", "琉璃花窗", "💠", GameCategory.STRATEGY),
-        StarlightWebUiMeta("tsuro", "星河航道", "🌌", GameCategory.STRATEGY),
+        StarlightWebUiMeta("tsuro", "星河航道", "🌌", GameCategory.BOARD),
         StarlightWebUiMeta("splendor", "璀璨宝石", "💎", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
         StarlightWebUiMeta("spire_climb", "星穹爬塔", "🗼", GameCategory.STRATEGY, supportsSolo = true, supportsCoop = true),
         StarlightWebUiMeta("starlight_auction", "星穹拍卖行", "🔨", GameCategory.STRATEGY, aiFill = true, minPlayers = 3, maxPlayers = 5),
         StarlightWebUiMeta("mini_monopoly", "迷你星际大富翁", "🏦", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
         StarlightWebUiMeta("starlight_settlers", "星海拓荒", "🏝️", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
         StarlightWebUiMeta("auto_battler", "星穹迷你自走棋", "⚔️", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
-        StarlightWebUiMeta("blokus", "星界拼砖", "🟪", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
+        StarlightWebUiMeta("blokus", "星界拼砖", "🟪", GameCategory.BOARD, aiFill = true, minPlayers = 2, maxPlayers = 4),
         StarlightWebUiMeta("carcassonne", "星界卡卡颂", "🏰", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
         StarlightWebUiMeta("rummikub", "拉密", "🔢", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
         StarlightWebUiMeta("jaipur", "斋浦尔", "🐪", GameCategory.STRATEGY),
@@ -83,9 +83,9 @@ object StarlightGamesCatalog {
         StarlightWebUiMeta("hanamikoji", "花见小路", "🌸", GameCategory.STRATEGY),
         StarlightWebUiMeta("yahtzee", "快艇骰子", "🎯", GameCategory.STRATEGY),
         StarlightWebUiMeta("starlight_duel", "星穹双城对决", "🏛️", GameCategory.STRATEGY),
-        StarlightWebUiMeta("love_letter", "星穹密信", "💌", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
-        StarlightWebUiMeta("da_vinci_code", "达芬奇密码", "🗝️", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
-        StarlightWebUiMeta("mahjong", "星穹麻将", "🀄", GameCategory.STRATEGY, aiFill = true, minPlayers = 2, maxPlayers = 4),
+        StarlightWebUiMeta("love_letter", "星穹密信", "💌", GameCategory.CARD_PARTY, aiFill = true, minPlayers = 2, maxPlayers = 4),
+        StarlightWebUiMeta("da_vinci_code", "达芬奇密码", "🗝️", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 2, maxPlayers = 4),
+        StarlightWebUiMeta("mahjong", "星穹麻将", "🀄", GameCategory.CARD_PARTY, aiFill = true, minPlayers = 2, maxPlayers = 4),
 
         // --- 扑克派对 (Card & Party, 21) ---
         StarlightWebUiMeta("blackjack", "二十一点", "🃏", GameCategory.CARD_PARTY, maxPlayers = 6),
@@ -111,11 +111,11 @@ object StarlightGamesCatalog {
         StarlightWebUiMeta("starlight_dixit", "星穹画语", "🖼️", GameCategory.CARD_PARTY, aiFill = true, minPlayers = 3, maxPlayers = 6),
 
         // --- 街机竞技 (Arcade & Action, 14) ---
-        StarlightWebUiMeta("chain_reaction", "量子链爆", "⚛️", GameCategory.ARCADE),
+        StarlightWebUiMeta("chain_reaction", "量子链爆", "⚛️", GameCategory.STRATEGY),
         StarlightWebUiMeta("peggle", "星辉弹珠", "🔮", GameCategory.ARCADE),
         StarlightWebUiMeta("game_2048", "星穹2048", "🧩", GameCategory.ARCADE, supportsSolo = true),
         StarlightWebUiMeta("planet_merge", "行星大合成", "🪐", GameCategory.ARCADE, supportsSolo = true),
-        StarlightWebUiMeta("word_connections", "星穹连词", "🔤", GameCategory.ARCADE, supportsSolo = true, supportsCoop = true),
+        StarlightWebUiMeta("word_connections", "星穹连词", "🔤", GameCategory.DEDUCTION_COOP, supportsSolo = true, supportsCoop = true),
         StarlightWebUiMeta("starlight_echo", "星盘回响", "🔔", GameCategory.ARCADE, supportsCoop = true),
         StarlightWebUiMeta("starlight_rhythm", "星轨节拍", "🎵", GameCategory.ARCADE, supportsSolo = true),
         StarlightWebUiMeta("tetris_vs", "星穹俄罗斯方块对战", "🧱", GameCategory.ARCADE, supportsSolo = true),
@@ -127,7 +127,7 @@ object StarlightGamesCatalog {
         StarlightWebUiMeta("memory_duel", "技能记忆翻牌", "🃏", GameCategory.ARCADE),
 
         // --- 推理合作 (Deduction & Co-op, 20) ---
-        StarlightWebUiMeta("liars_dice", "大话骰", "🎲", GameCategory.DEDUCTION_COOP),
+        StarlightWebUiMeta("liars_dice", "大话骰", "🎲", GameCategory.CARD_PARTY),
         StarlightWebUiMeta("mastermind", "珠玑妙算", "🔐", GameCategory.DEDUCTION_COOP, supportsSolo = true),
         StarlightWebUiMeta("turtle_soup", "海龟汤", "🥣", GameCategory.DEDUCTION_COOP, supportsCoop = true, maxPlayers = 6),
         StarlightWebUiMeta("twenty_questions", "二十问", "❓", GameCategory.DEDUCTION_COOP),
@@ -140,13 +140,13 @@ object StarlightGamesCatalog {
         StarlightWebUiMeta("werewolf", "月影狼人杀", "🐺", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 6, maxPlayers = 9),
         StarlightWebUiMeta("avalon", "阿瓦隆", "🏰", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 5, maxPlayers = 8),
         StarlightWebUiMeta("undercover", "谁是卧底", "🕶️", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 3, maxPlayers = 8),
-        StarlightWebUiMeta("wavelength", "星盘波长", "📡", GameCategory.DEDUCTION_COOP, supportsCoop = true, aiFill = true, minPlayers = 2, maxPlayers = 6),
+        StarlightWebUiMeta("wavelength", "星盘波长", "📡", GameCategory.CARD_PARTY, supportsCoop = true, aiFill = true, minPlayers = 2, maxPlayers = 6),
         StarlightWebUiMeta("micro_mystery", "迷你搜证推理", "🔍", GameCategory.DEDUCTION_COOP, supportsCoop = true, aiFill = true, minPlayers = 2, maxPlayers = 5),
         StarlightWebUiMeta("starlight_chase", "星海追凶", "🚨", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 2, maxPlayers = 5),
         StarlightWebUiMeta("handle_idiom", "汉兜成语", "📖", GameCategory.DEDUCTION_COOP, supportsSolo = true),
         StarlightWebUiMeta("nonogram", "星图数织", "🖼️", GameCategory.DEDUCTION_COOP, supportsSolo = true, supportsCoop = true),
         StarlightWebUiMeta("mirror_escape", "星穹镜像密室", "🪞", GameCategory.DEDUCTION_COOP, supportsCoop = true, aiFill = true, minPlayers = 2, maxPlayers = 2),
-        StarlightWebUiMeta("fake_artist", "伪装画家", "🎭", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 3, maxPlayers = 6),
+        StarlightWebUiMeta("fake_artist", "伪装画家", "🎭", GameCategory.CARD_PARTY, aiFill = true, minPlayers = 3, maxPlayers = 6),
     )
 
     val webUiById: Map<String, StarlightWebUiMeta> by lazy {
