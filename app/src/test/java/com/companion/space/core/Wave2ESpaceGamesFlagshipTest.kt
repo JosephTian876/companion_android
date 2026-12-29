@@ -285,17 +285,30 @@ class Wave2ESpaceGamesFlagshipTest {
             assertEquals(3, recordedRounds.size)
             assertEquals(3, recordedRounds[2].second)
 
-            // Reused / handoff room initializes roundEpoch=2 and blocks duplicate legacy onGameFinished + gc:finished!
-            vm.initializeActiveRoomIfNeeded("http://127.0.0.1:6322/game-proxy/room/reused_rm", "reused_rm", roundNumber = 2)
-            assertEquals(2, vm.matchState.value.roundEpoch)
-            assertEquals("win", vm.recordAutomaticMatchResult("reused_rm", "gomoku", "五子棋", "win", roundNumber = 0))
+            // Reused / handoff room (fresh ViewModel entry) initializes roundEpoch=2 and blocks duplicate finish events!
+            val reusedVm = GamesViewModel(
+                companionRepository = companionRepo,
+                togetherRepository = togetherRepo,
+                privacySettingsRepository = privacyRepo,
+                hapticEngine = noOpHaptics,
+            )
+            reusedVm.initializeActiveRoomIfNeeded("http://127.0.0.1:6322/game-proxy/room/reused_rm", "reused_rm", roundNumber = 2)
+            assertEquals(2, reusedVm.matchState.value.roundEpoch)
+            assertEquals("win", reusedVm.recordAutomaticMatchResult("reused_rm", "gomoku", "五子棋", "win", roundNumber = 0))
             assertNull(
                 "Duplicate finish event before rematch MUST be ignored even with higher roundNumber",
-                vm.recordAutomaticMatchResult("reused_rm", "gomoku", "五子棋", "win", roundNumber = 2),
+                reusedVm.recordAutomaticMatchResult("reused_rm", "gomoku", "五子棋", "win", roundNumber = 2),
             )
             advanceUntilIdle()
             assertEquals(4, recordedRounds.size)
             assertEquals(2, recordedRounds[3].second)
+
+            // After force-rematching to new room-2, a config-change re-invocation with stale initial room-1 MUST NOT roll back room-2!
+            reusedVm.changeActiveRoom("http://127.0.0.1:6322/game-proxy/room/room_2", sameRound = false, roomId = "room_2", roundNumber = 1)
+            reusedVm.initializeActiveRoomIfNeeded("http://127.0.0.1:6322/game-proxy/room/reused_rm", "reused_rm", roundNumber = 2)
+            assertEquals("room_2", reusedVm.matchState.value.roomId)
+            assertEquals("http://127.0.0.1:6322/game-proxy/room/room_2", reusedVm.matchState.value.roomUrl)
+            assertEquals(1, reusedVm.matchState.value.roundEpoch)
         } finally {
             Dispatchers.resetMain()
         }
@@ -1052,6 +1065,38 @@ class Wave2ESpaceGamesFlagshipTest {
                 "custom_board must not advertise unsupported side choice",
                 StarlightGamesCatalog.webUiById.getValue("custom_board").supportsSideChoice,
             )
+            assertTrue(
+                "wavelength fallback metadata must enable aiFill for 2-6 player private launches",
+                StarlightGamesCatalog.webUiById.getValue("wavelength").aiFill,
+            )
+            // Cold-start deep links MUST stay deferred when /status landed on Main before IO FeatureGate StateFlow settles!
+            for (action in listOf(
+                IncomingAppAction.OpenGamesTab,
+                IncomingAppAction.OpenMapTab,
+                IncomingAppAction.OpenMapScene,
+                IncomingAppAction.OpenPostcard("pin-1"),
+            )) {
+                assertTrue(
+                    "Deep link $action MUST remain deferred while gatesSettled=false even after capabilitiesProbed=true",
+                    MainActivity.shouldDeferIncomingActionUntilProbed(
+                        action = action,
+                        capabilitiesProbed = true,
+                        capabilityReadyNow = false,
+                        timedOut = false,
+                        gatesSettled = false,
+                    ),
+                )
+                assertFalse(
+                    "Deep link $action MUST release once capabilitiesProbed=true and gatesSettled=true",
+                    MainActivity.shouldDeferIncomingActionUntilProbed(
+                        action = action,
+                        capabilitiesProbed = true,
+                        capabilityReadyNow = true,
+                        timedOut = false,
+                        gatesSettled = true,
+                    ),
+                )
+            }
             // All 13 daily chat cards MUST use strictly read-only chat_games.state on initial flip and retry!
             assertEquals(13, StarlightGamesCatalog.dailyChatGames.size)
             for (spec in StarlightGamesCatalog.dailyChatGames) {
@@ -1117,6 +1162,76 @@ class Wave2ESpaceGamesFlagshipTest {
         } finally {
             socket.stop()
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun dailyChatCards_staleHttpResponseCannotOverwriteNewerWsUpdateOrLaterAction() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val liveEventsFlow = MutableSharedFlow<CompanionPushEvent.GameCompanionEvent>(extraBufferCapacity = 8)
+            val companionRepo = mockk<CompanionRepository>(relaxed = true)
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.gatewayStatus } returns MutableStateFlow(
+                GatewayStatusData(
+                    paired = true,
+                    games = GamesStatus(available = true, ready = true, providers = listOf("game_companion")),
+                ),
+            )
+            every { companionRepo.gameProviders } returns MutableStateFlow(setOf("game_companion"))
+            every { companionRepo.gameCompanionCepActions } returns MutableStateFlow(setOf("chat_games.play"))
+            every { companionRepo.extensionsProbed } returns MutableStateFlow(true)
+            every { companionRepo.gameCompanionLiveEvents } returns liveEventsFlow
+            every { companionRepo.availableGameCatalog } returns MutableStateFlow(emptyList())
+            every { companionRepo.serverGamesAvailable } returns MutableStateFlow(true)
+
+            val slowGate = kotlinx.coroutines.CompletableDeferred<GatewayResult<kotlinx.serialization.json.JsonObject>>()
+            coEvery {
+                companionRepo.invokeExtensionAction("game_companion", any(), any())
+            } coAnswers {
+                slowGate.await()
+            }
+
+            val togetherRepo = mockk<TogetherRepository>(relaxed = true)
+            every { togetherRepo.gameStats } returns MutableStateFlow(emptyList())
+            val privacyRepo = mockk<PrivacySettingsRepository>(relaxed = true)
+            every { privacyRepo.settings } returns MutableStateFlow(PrivacySettings())
+
+            val vm = GamesViewModel(
+                companionRepository = companionRepo,
+                togetherRepository = togetherRepo,
+                privacySettingsRepository = privacyRepo,
+                hapticEngine = noOpHaptics,
+            )
+            val collectJob = backgroundScope.launch { vm.uiState.collect {} }
+            advanceUntilIdle()
+
+            val spec = StarlightGamesCatalog.dailyChatById.getValue("daily_fortune")
+            vm.triggerDailyChatGame(spec, actionOverride = "draw")
+            advanceUntilIdle()
+
+            // A fresher WS card_updated arrives while the slow HTTP call is still in flight
+            liveEventsFlow.emit(
+                CompanionPushEvent.GameCompanionEvent(
+                    eventType = "ext.game_companion.card_updated",
+                    gameId = "daily_fortune",
+                    rawPayloadJson = """{"game_id":"daily_fortune","card":{"title":"最新运势","badge":"大吉","body":"来自WS的最新结果"}}""",
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals("来自WS的最新结果", vm.uiState.value.dailyChatGames.first { it.spec.id == "daily_fortune" }.resultBody)
+
+            // Now the slow stale HTTP call completes with an error -> MUST be ignored and NEVER overwrite the fresher WS card!
+            slowGate.complete(GatewayResult.Error("stale timeout", httpCode = 504))
+            advanceUntilIdle()
+            val afterStale = vm.uiState.value.dailyChatGames.first { it.spec.id == "daily_fortune" }
+            assertEquals("来自WS的最新结果", afterStale.resultBody)
+            assertFalse("Stale HTTP error must not overwrite fresher WS card", afterStale.isServerUnavailableNotice)
+
+            collectJob.cancel()
+        } finally {
+            Dispatchers.resetMain()
         }
     }
 }

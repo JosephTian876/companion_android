@@ -139,7 +139,7 @@ object StarlightGamesCatalog {
         StarlightWebUiMeta("werewolf", "月影狼人杀", "🐺", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 6, maxPlayers = 9),
         StarlightWebUiMeta("avalon", "阿瓦隆", "🏰", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 5, maxPlayers = 8),
         StarlightWebUiMeta("undercover", "谁是卧底", "🕶️", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 3, maxPlayers = 8),
-        StarlightWebUiMeta("wavelength", "星盘波长", "📡", GameCategory.DEDUCTION_COOP, supportsCoop = true, minPlayers = 2, maxPlayers = 6),
+        StarlightWebUiMeta("wavelength", "星盘波长", "📡", GameCategory.DEDUCTION_COOP, supportsCoop = true, aiFill = true, minPlayers = 2, maxPlayers = 6),
         StarlightWebUiMeta("micro_mystery", "迷你搜证推理", "🔍", GameCategory.DEDUCTION_COOP, supportsCoop = true, aiFill = true, minPlayers = 2, maxPlayers = 4),
         StarlightWebUiMeta("starlight_chase", "星海追凶", "🚨", GameCategory.DEDUCTION_COOP, aiFill = true, minPlayers = 2, maxPlayers = 6),
         StarlightWebUiMeta("handle_idiom", "汉兜成语", "📖", GameCategory.DEDUCTION_COOP),

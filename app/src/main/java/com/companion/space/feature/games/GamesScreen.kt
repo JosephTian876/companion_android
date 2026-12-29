@@ -157,12 +157,20 @@ fun GamesScreen(
         }
         onConsumeFocusGameId()
     }
+    LaunchedEffect(pendingFocusGameId) {
+        if (pendingFocusGameId != null) {
+            delay(4_000L)
+            pendingFocusGameId = null
+        }
+    }
     LaunchedEffect(
         pendingFocusGameId,
         state.selectedCategory,
         state.searchQuery,
         state.filteredGames.size,
         state.filteredDailyChatGames.size,
+        state.isGamesServiceReady,
+        state.isOnline,
     ) {
         val targetGameId = pendingFocusGameId ?: return@LaunchedEffect
         if (state.selectedCategory != GameCategory.ALL || state.searchQuery.isNotBlank()) return@LaunchedEffect
@@ -180,7 +188,12 @@ fun GamesScreen(
             -1
         }
         if (idxInFiltered < 0 && idxInDaily < 0) {
-            pendingFocusGameId = null
+            val waitingForWebUiCatalog = state.filteredGames.isEmpty() &&
+                state.isOnline &&
+                (!state.isGamesServiceReady || state.games.isEmpty())
+            if (!waitingForWebUiCatalog) {
+                pendingFocusGameId = null
+            }
             return@LaunchedEffect
         }
         val headerOffset = computeGamesListHeaderOffset(

@@ -127,16 +127,19 @@ fun GameRoomScreen(
     var showExitConfirm by remember { mutableStateOf(false) }
     var showForceRematchConfirm by remember { mutableStateOf(false) }
     var hasExited by remember { mutableStateOf(false) }
+    var initialRoomBound by rememberSaveable(roomUrl, roomId, initialRoundNumber) { mutableStateOf(false) }
     val activeRoomId = remember(currentMatch.roomId, roomId, activeRoomUrl) {
         currentMatch.roomId.ifBlank { roomId }.ifBlank { GameRoomBridge.extractRoomId(activeRoomUrl) }
     }
-    LaunchedEffect(roomUrl, roomId, initialRoundNumber) {
+    LaunchedEffect(roomUrl, roomId, initialRoundNumber, initialRoomBound) {
+        if (initialRoomBound) return@LaunchedEffect
         val resolvedInitRoomId = roomId.ifBlank { GameRoomBridge.extractRoomId(roomUrl) }
         viewModel.initializeActiveRoomIfNeeded(
             url = roomUrl,
             roomId = resolvedInitRoomId,
             roundNumber = initialRoundNumber,
         )
+        initialRoomBound = true
     }
     val finishedResult = currentMatch.result?.takeIf { it.roomId == activeRoomId }
     val savedJournalNoteId = currentMatch.noteId
@@ -1106,7 +1109,7 @@ fun GameRoomScreen(
             },
             text = {
                 Text(
-                    text = "当前对局尚未结束，重开将清空本局进度并立即开启新一局。",
+                    text = "将立即为你开启新一局；如果当前棋局仍在进行中，未完成的进度将被清空。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },

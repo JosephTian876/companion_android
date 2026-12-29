@@ -220,8 +220,8 @@ class CompanionRepositoryImpl @Inject constructor(
         if (pairingChanged(pairing)) return stalePairing()
         if (statusRes is GatewayResult.Success) {
             if (!authRepository.confirmStatus(pairing, statusRes.data)) return stalePairing()
-            _gatewayStatus.value = statusRes.data
             serverCapabilityCache.updateFromStatus(baseUrl, statusRes.data)
+            _gatewayStatus.value = statusRes.data
             // Dual-probe discovery: if `/status` did not inline `extensions`, probe `GET /extensions`
             // so App accurately discovers all 13 chat-interactive CEP actions without fake 404 fallbacks.
             if (statusRes.data.extensions == null) {

@@ -48,6 +48,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
@@ -345,6 +346,13 @@ class GamesViewModel private constructor(
     private val onlineFlow: StateFlow<Boolean> = networkReconnectMonitor?.isOnline ?: MutableStateFlow(true)
 
     private val eventJson = Json { ignoreUnknownKeys = true }
+    private val dailyChatRequestSeq = ConcurrentHashMap<String, AtomicLong>()
+
+    private fun nextDailyChatSeq(gameId: String): Long =
+        dailyChatRequestSeq.computeIfAbsent(gameId) { AtomicLong(0L) }.incrementAndGet()
+
+    private fun currentDailyChatSeq(gameId: String): Long =
+        dailyChatRequestSeq[gameId]?.get() ?: 0L
 
     init {
         if (networkReconnectMonitor != null && authRepository != null) {
@@ -367,6 +375,7 @@ class GamesViewModel private constructor(
                     (payload["game_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 }.trim()
                 val spec = StarlightGamesCatalog.dailyChatById[resolvedGameId] ?: return@collect
+                nextDailyChatSeq(spec.id)
                 val current = internal.value.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
                 val updated = parseDailyChatCardPayload(current, payload, clockMs())
                 internal.update { st ->
@@ -544,6 +553,7 @@ class GamesViewModel private constructor(
         extraParams: JsonObject = buildJsonObject {},
     ) {
         hapticEngine.perform(HapticEmotion.TAB_TICK)
+        val reqSeq = nextDailyChatSeq(spec.id)
         val current = internal.value.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
         internal.update { st ->
             st.copy(
@@ -598,11 +608,15 @@ class GamesViewModel private constructor(
                 action = cepAction,
                 payload = payload,
             )
+            if (currentDailyChatSeq(spec.id) != reqSeq) {
+                return@launch
+            }
             val nowMs = clockMs()
+            val latest = internal.value.dailyChatStates[spec.id] ?: current
             val updated = when (res) {
                 is GatewayResult.Success -> {
                     hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                    parseDailyChatCardPayload(current, res.data, nowMs)
+                    parseDailyChatCardPayload(latest, res.data, nowMs)
                 }
                 is GatewayResult.Error -> {
                     val isUnsupported = res.httpCode in setOf(404, 405, 501) ||
@@ -610,9 +624,9 @@ class GamesViewModel private constructor(
                     val isValidationError = res.httpCode == 400 ||
                         res.errorCode == "invalid_argument"
                     val sanitized = NetworkErrorFormatter.sanitizeRawMessage(res.message)
-                    if (isValidationError && current.isLiveServerResult) {
+                    if (isValidationError && latest.isLiveServerResult) {
                         // Business/input validation error (HTTP 400): preserve active controls & interactive state
-                        current.copy(
+                        latest.copy(
                             isLoading = false,
                             resultBadge = "需调整",
                             resultBody = sanitized.ifBlank { "请调整输入后再试一次。" },
@@ -633,7 +647,7 @@ class GamesViewModel private constructor(
                         } else {
                             sanitized.ifBlank { "暂时无法连接电脑端小屋，恢复网络后点击下方按钮即可重试。" }
                         }
-                        current.copy(
+                        latest.copy(
                             isLoading = false,
                             resultHeadline = noticeHeadline,
                             resultBadge = noticeBadge,
@@ -656,6 +670,9 @@ class GamesViewModel private constructor(
                         )
                     }
                 }
+            }
+            if (currentDailyChatSeq(spec.id) != reqSeq) {
+                return@launch
             }
             internal.update { st ->
                 st.copy(dailyChatStates = st.dailyChatStates + (spec.id to updated))
@@ -1125,13 +1142,17 @@ class GamesViewModel private constructor(
         val cleanRoomId = roomId.trim()
         val safeRound = roundNumber.coerceAtLeast(1)
         match.update { prev ->
-            if (prev.roomId.isBlank() || (cleanRoomId.isNotBlank() && prev.roomId != cleanRoomId)) {
+            if (prev.roomId.isBlank() && prev.roomUrl.isBlank()) {
                 MatchRecordState(
-                    roomUrl = cleanUrl.ifBlank { prev.roomUrl },
+                    roomUrl = cleanUrl,
                     roomId = cleanRoomId,
                     roundEpoch = safeRound,
                 )
-            } else if (prev.result == null && safeRound > prev.roundEpoch) {
+            } else if (
+                (cleanRoomId.isBlank() || prev.roomId == cleanRoomId) &&
+                prev.result == null &&
+                safeRound > prev.roundEpoch
+            ) {
                 prev.copy(
                     roomUrl = cleanUrl.ifBlank { prev.roomUrl },
                     roundEpoch = safeRound,

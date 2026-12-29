@@ -27,6 +27,8 @@ import com.companion.space.core.activity.NowPlayingListenerService
 import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.PrivacySettings
+import com.companion.space.core.preferences.GameFeatureGate
+import com.companion.space.core.preferences.MapFeatureGate
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.HealthTelemetryRepository
@@ -144,25 +146,52 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val rawServerGamesAvailable = serverCapabilities.gamesAvailable ||
+                (
+                    gatewayStatus != null &&
+                        (gatewayStatus?.games?.ready == true || gatewayStatus?.games?.available == true) &&
+                        gatewayStatus?.games?.games.orEmpty().any { it.enabled && it.resolvedId.isNotBlank() }
+                )
+            val rawServerMapAvailable = serverCapabilities.mapAvailable ||
+                gatewayStatus?.map?.available == true ||
+                gatewayStatus?.capabilities?.map == true ||
+                gatewayStatus?.capabilities?.mapProxy == true ||
+                gatewayStatus?.features?.mapProxy == true
+            val resolvedGamesEnabled = GameFeatureGate.computeEffectiveGamesEnabled(
+                mode = settings.gameFeatureMode,
+                serverGamesAvailable = rawServerGamesAvailable,
+            )
+            val resolvedMapEnabled = MapFeatureGate.computeEffectiveMapEnabled(
+                mode = settings.mapFeatureMode,
+                serverMapAvailable = rawServerMapAvailable,
+            )
             val mapDeepLinkAllowed = resolveMapDeepLinkAllowed(
                 presenceMapAvailable = presence.mapAvailable,
-                gatewayMapAvailable = gatewayStatus?.map?.available == true,
-                explicitMapFeatureEnabled = effectiveMapEnabled,
+                gatewayMapAvailable = rawServerMapAvailable,
+                explicitMapFeatureEnabled = resolvedMapEnabled,
             )
             val capabilitiesProbed = serverCapabilities.statusProbed || gatewayStatus != null
+            val gatesSettled = when (pendingAction) {
+                is IncomingAppAction.OpenGamesTab -> effectiveGamesEnabled == resolvedGamesEnabled
+                is IncomingAppAction.OpenMapTab,
+                is IncomingAppAction.OpenMapScene,
+                is IncomingAppAction.OpenPostcard,
+                -> effectiveMapEnabled == resolvedMapEnabled
+                else -> true
+            }
             var deepLinkProbeTimedOut by remember(pendingAction) { mutableStateOf(false) }
-            LaunchedEffect(pendingAction, capabilitiesProbed) {
-                if (isCapabilityGatedAction(pendingAction) && !capabilitiesProbed) {
+            LaunchedEffect(pendingAction, capabilitiesProbed, gatesSettled) {
+                if (isCapabilityGatedAction(pendingAction) && (!capabilitiesProbed || !gatesSettled)) {
                     delay(COLD_START_DEEP_LINK_PROBE_TIMEOUT_MS)
                     deepLinkProbeTimedOut = true
                 }
             }
             val capabilityReadyNow = when (pendingAction) {
-                is IncomingAppAction.OpenGamesTab -> effectiveGamesEnabled
+                is IncomingAppAction.OpenGamesTab -> resolvedGamesEnabled && effectiveGamesEnabled
                 is IncomingAppAction.OpenMapTab,
                 is IncomingAppAction.OpenMapScene,
                 is IncomingAppAction.OpenPostcard,
-                -> mapDeepLinkAllowed
+                -> mapDeepLinkAllowed && effectiveMapEnabled
                 else -> true
             }
             val deferDeepLink = shouldDeferIncomingActionUntilProbed(
@@ -170,6 +199,7 @@ class MainActivity : ComponentActivity() {
                 capabilitiesProbed = capabilitiesProbed,
                 capabilityReadyNow = capabilityReadyNow,
                 timedOut = deepLinkProbeTimedOut,
+                gatesSettled = gatesSettled,
             )
             val guardedIncomingAction = if (deferDeepLink) {
                 null
@@ -256,7 +286,8 @@ class MainActivity : ComponentActivity() {
                         togetherRepository = togetherRepository,
                         companionDisplayName = resolvedDisplayName,
                         customRoleAliasSet = settings.customRoleAlias.isNotBlank(),
-                        effectiveMapEnabledOverride = effectiveMapEnabled,
+                        effectiveMapEnabledOverride = resolvedMapEnabled,
+                        effectiveGamesEnabledOverride = resolvedGamesEnabled,
                     )
                 }
             }
@@ -366,9 +397,12 @@ class MainActivity : ComponentActivity() {
             capabilitiesProbed: Boolean,
             capabilityReadyNow: Boolean,
             timedOut: Boolean,
+            gatesSettled: Boolean = true,
         ): Boolean {
             if (!isCapabilityGatedAction(action)) return false
-            if (capabilityReadyNow || capabilitiesProbed || timedOut) return false
+            if (timedOut) return false
+            if (!gatesSettled) return true
+            if (capabilityReadyNow || capabilitiesProbed) return false
             return true
         }
 

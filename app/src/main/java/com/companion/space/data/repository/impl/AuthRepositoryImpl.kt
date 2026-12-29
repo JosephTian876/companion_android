@@ -275,22 +275,25 @@ class AuthRepositoryImpl internal constructor(
                 val hasLanTier = validUrls.any(isLanEndpoint)
                 val jobs = validUrls.map { candidateUrl ->
                     launch {
-                        val isLan = isLanEndpoint(candidateUrl)
-                        if (hasLanTier && !isLan && lanHeadStartDelayMs > 0L) {
-                            delay(lanHeadStartDelayMs)
-                        }
-                        val probe = try {
-                            apiClient.fetchHealth(candidateUrl, fastProbe = true, updateCache = false)
-                        } catch (cancel: CancellationException) {
-                            throw cancel
-                        } catch (_: Throwable) {
-                            null
-                        }
-                        if (probe is GatewayResult.Success) {
-                            winnerChannel.trySend(candidateUrl)
-                        }
-                        if (remaining.decrementAndGet() == 0) {
-                            winnerChannel.close()
+                        try {
+                            val isLan = isLanEndpoint(candidateUrl)
+                            if (hasLanTier && !isLan && lanHeadStartDelayMs > 0L) {
+                                delay(lanHeadStartDelayMs)
+                            }
+                            val probe = try {
+                                apiClient.fetchHealth(candidateUrl, fastProbe = true, updateCache = false)
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (probe is GatewayResult.Success) {
+                                winnerChannel.trySend(candidateUrl)
+                            }
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) {
+                                winnerChannel.close()
+                            }
                         }
                     }
                 }
