@@ -210,6 +210,41 @@ object GameRoomBridge {
         return canonical in StarlightGamesCatalog.WIDE_LANDSCAPE_RECOMMENDED_GAMES
     }
 
+    /**
+     * Preserves provider namespace prefixes (e.g. `ext:`) when an embedded game room emits a bare
+     * `gc:game-changed` type like `"gomoku"`, preventing dual-provider stats orphaning.
+     */
+    fun resolveSwitchedGameType(
+        previousGameType: String,
+        incomingGameType: String,
+        catalogGameTypes: List<String> = emptyList(),
+    ): String {
+        val cleanIncoming = incomingGameType.trim()
+        if (cleanIncoming.isEmpty()) return previousGameType
+        if (cleanIncoming.contains(':')) return cleanIncoming
+        val cleanPrev = previousGameType.trim()
+        if (!cleanPrev.contains(':')) return cleanIncoming
+        val prefix = cleanPrev.substringBefore(':')
+        val namespaced = "$prefix:$cleanIncoming"
+        return catalogGameTypes.firstOrNull { it.equals(namespaced, ignoreCase = true) } ?: namespaced
+    }
+
+    fun resolveSwitchedGameTitle(
+        incomingTitle: String,
+        resolvedGameType: String,
+        fallbackTitle: String,
+    ): String {
+        val clean = incomingTitle.trim()
+        val canonical = resolvedGameType.substringAfter(':').lowercase()
+        val catalogTitle = StarlightGamesCatalog.webUiById[canonical]?.title
+        return when {
+            clean.isNotEmpty() && clean != "棋类游戏" -> clean
+            !catalogTitle.isNullOrBlank() -> catalogTitle
+            clean.isNotEmpty() -> clean
+            else -> fallbackTitle
+        }
+    }
+
     fun mapHapticStyleToEmotion(rawStyle: String?): HapticEmotion =
         when (rawStyle?.trim()?.lowercase().orEmpty()) {
             "score", "win", "victory", "celebrate", "celebration", "success", "heavy", "moment" -> HapticEmotion.MOMENT_SENT

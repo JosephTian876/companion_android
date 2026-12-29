@@ -1012,6 +1012,31 @@ class Wave2ESpaceGamesFlagshipTest {
             vm.onGameChanged(roomId = "rm1", newGameType = "gomoku", roundNumber = 4)
             assertEquals(4, vm.matchState.value.roundEpoch)
 
+            // 5. Round 4: changeActiveRoom(!sameRound) with empty roomId extracts new roomId from URL (never stale old roomId!)
+            vm.changeActiveRoom("http://127.0.0.1:6322/game-proxy/room/new_room_tok", sameRound = false, roomId = "")
+            assertEquals("new_room_tok", vm.matchState.value.roomId)
+
+            // 6. Round 4: gc:game-changed namespace prefix preservation & generic placeholder title guard + custom_board side choice off
+            assertEquals(
+                "ext:gomoku",
+                GameRoomBridge.resolveSwitchedGameType("ext:xiangqi", "gomoku", listOf("native_v2:gomoku", "ext:gomoku")),
+            )
+            assertEquals(
+                "斗地主",
+                GameRoomBridge.resolveSwitchedGameTitle("棋类游戏", "ext:doudizhu", "旧标题"),
+            )
+            assertFalse(
+                "custom_board must not advertise unsupported side choice",
+                StarlightGamesCatalog.webUiById.getValue("custom_board").supportsSideChoice,
+            )
+            // 7. Round 4: unavailable retry action uses read-only state for all 6 stateful games!
+            for (gid in listOf("surprise_box", "telepathy_sync", "number_bomb", "idiom_relay", "story_relay", "emoji_charades")) {
+                assertEquals(
+                    "chat_games.state",
+                    resolveInitialDailyFlipAction(StarlightGamesCatalog.dailyChatById.getValue(gid)),
+                )
+            }
+
             collectJob.cancel()
         } finally {
             Dispatchers.resetMain()

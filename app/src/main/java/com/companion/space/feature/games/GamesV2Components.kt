@@ -360,9 +360,10 @@ fun GameLaunchOptionsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val showSideSection = game.supportsSideChoice
     val showAiFillSection = game.aiFill || game.maxPlayers > 2
+    val aiFillRequiredInSoloRoom = game.aiFill && !game.supportsSolo && game.minPlayers >= 2
     var selectedSide by remember(game.gameType) { mutableStateOf("human_first") }
     var selectedDifficulty by remember(game.gameType) { mutableStateOf("normal") }
-    var aiFillEnabled by remember(game.gameType) { mutableStateOf(game.aiFill || game.maxPlayers > 2) }
+    var aiFillEnabled by remember(game.gameType) { mutableStateOf(aiFillRequiredInSoloRoom || game.aiFill || game.maxPlayers > 2) }
 
     val sideChoices = remember(roleName) {
         listOf(
@@ -522,15 +523,20 @@ fun GameLaunchOptionsSheet(
                                 color = colors.textPrimary,
                             )
                             Text(
-                                text = "空余座位由星光 AI 角色自动补齐（${game.minPlayers}-${game.maxPlayers}人局）",
+                                text = if (aiFillRequiredInSoloRoom) {
+                                    "单人私聊局需开启 AI 补位方可开局（${game.minPlayers}-${game.maxPlayers}人局）"
+                                } else {
+                                    "空余座位由星光 AI 角色自动补齐（${game.minPlayers}-${game.maxPlayers}人局）"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Switch(
-                            checked = aiFillEnabled,
-                            onCheckedChange = { aiFillEnabled = it },
+                            checked = if (aiFillRequiredInSoloRoom) true else aiFillEnabled,
+                            onCheckedChange = if (aiFillRequiredInSoloRoom) null else { { aiFillEnabled = it } },
+                            enabled = !aiFillRequiredInSoloRoom,
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = colors.accentOnPrimary,
                                 checkedTrackColor = colors.accentPrimary,
@@ -546,7 +552,7 @@ fun GameLaunchOptionsSheet(
                     onConfirmLaunch(
                         if (showSideSection) selectedSide else null,
                         selectedDifficulty,
-                        if (showAiFillSection) aiFillEnabled else null,
+                        if (showAiFillSection) (aiFillRequiredInSoloRoom || aiFillEnabled) else null,
                     )
                 },
                 shape = MaterialTheme.shapes.small,
@@ -1093,7 +1099,7 @@ fun DailyChatFlipCard(
                             horizontalArrangement = Arrangement.End,
                         ) {
                             OutlinedButton(
-                                onClick = { dispatchAction(null) },
+                                onClick = { dispatchAction(resolveInitialDailyFlipAction(spec)) },
                                 enabled = !cardState.isLoading,
                                 shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.warmLampBorder),

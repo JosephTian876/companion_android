@@ -49,7 +49,7 @@ object StarlightGamesCatalog {
         StarlightWebUiMeta("tictactoe", "井字棋", "⭕", GameCategory.BOARD, supportsSideChoice = true),
         StarlightWebUiMeta("othello", "黑白棋", "⚪", GameCategory.BOARD, supportsSideChoice = true),
         StarlightWebUiMeta("connect4", "四子棋", "🔴", GameCategory.BOARD, supportsSideChoice = true),
-        StarlightWebUiMeta("custom_board", "自由棋盘", "🧭", GameCategory.BOARD, supportsSideChoice = true),
+        StarlightWebUiMeta("custom_board", "自由棋盘", "🧭", GameCategory.BOARD),
         StarlightWebUiMeta("chess", "国际象棋", "♛", GameCategory.BOARD, supportsSideChoice = true),
         StarlightWebUiMeta("go", "围棋", "☯️", GameCategory.BOARD, supportsSideChoice = true),
         StarlightWebUiMeta("hive", "昆虫棋", "🐝", GameCategory.BOARD, supportsSideChoice = true),

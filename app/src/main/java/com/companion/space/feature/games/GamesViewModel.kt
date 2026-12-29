@@ -1152,7 +1152,9 @@ class GamesViewModel private constructor(
         roundNumber: Int = 0,
     ) {
         match.update { prev ->
-            val resolvedId = roomId.trim().ifBlank { if (sameRound) prev.roomId else "" }
+            val resolvedId = roomId.trim().ifBlank {
+                if (sameRound) prev.roomId else GameRoomBridge.extractRoomId(url)
+            }
             if (sameRound) {
                 val updatedEpoch = if (prev.result == null && roundNumber > prev.roundEpoch) {
                     roundNumber

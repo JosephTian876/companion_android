@@ -375,14 +375,20 @@ fun GameRoomScreen(
             is GameWebMessage.GameChanged -> {
                 mainHandler.post {
                     if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
-                        activeGameType = msg.gameType
-                        activeGameTitle = msg.gameTitle.ifBlank {
-                            StarlightGamesCatalog.webUiById[msg.gameType.substringAfter(':').lowercase()]?.title
-                                ?: latestGameTitle
-                        }
+                        val resolvedType = GameRoomBridge.resolveSwitchedGameType(
+                            previousGameType = latestGameType,
+                            incomingGameType = msg.gameType,
+                            catalogGameTypes = state.games.map { it.gameType },
+                        )
+                        activeGameType = resolvedType
+                        activeGameTitle = GameRoomBridge.resolveSwitchedGameTitle(
+                            incomingTitle = msg.gameTitle,
+                            resolvedGameType = resolvedType,
+                            fallbackTitle = latestGameTitle,
+                        )
                         viewModel.onGameChanged(
                             roomId = msg.roomId.ifBlank { latestActiveRoomId },
-                            newGameType = msg.gameType,
+                            newGameType = resolvedType,
                             roundNumber = msg.roundNumber,
                         )
                     }

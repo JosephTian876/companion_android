@@ -347,14 +347,25 @@ fun MapStageScreen(
         onConsumeInitialSegment()
     }
 
-    LaunchedEffect(focusPinIdSignal, retainedWebState.isMapReady) {
+    var pendingFocusPinId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(focusPinIdSignal) {
         val pinId = focusPinIdSignal?.second?.trim().orEmpty()
         if (pinId.isEmpty()) return@LaunchedEffect
+        pendingFocusPinId = pinId
         viewModel.selectTopSegment(MapTopSegment.MAP, isLiveWebViewActive = true)
         viewModel.openLiveEarthWebMap()
+        onConsumeFocusPinId()
+    }
+    LaunchedEffect(state.selectedSegment) {
+        if (state.selectedSegment != MapTopSegment.MAP) {
+            pendingFocusPinId = null
+        }
+    }
+    LaunchedEffect(pendingFocusPinId, retainedWebState.isMapReady) {
+        val pinId = pendingFocusPinId ?: return@LaunchedEffect
         if (retainedWebHost != null && retainedWebState.isMapReady) {
             retainedWebHost.focusPin(pinId)
-            onConsumeFocusPinId()
+            pendingFocusPinId = null
         }
     }
 
