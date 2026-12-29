@@ -329,8 +329,9 @@ class GatewayApiClient(
         gameType: String = "",
         side: String? = null,
         difficulty: String? = null,
+        force: Boolean = false,
     ): GatewayResult<RoomCreateResult> =
-        together.rematchGameRoom(baseUrl, sessionToken, roomId, requestId, gameType, side, difficulty)
+        together.rematchGameRoom(baseUrl, sessionToken, roomId, requestId, gameType, side, difficulty, force)
 
     suspend fun closeNativeGameRoom(
         roomUrl: String,

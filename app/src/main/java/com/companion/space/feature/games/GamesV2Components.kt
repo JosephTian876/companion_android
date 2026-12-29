@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Close
@@ -38,6 +39,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -62,6 +65,9 @@ import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.theme.BotanicalMotion
 import com.companion.space.ui.theme.BotanicalTheme
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlin.random.Random
 
 /**
@@ -336,26 +342,33 @@ fun StarlightSlotRollerSheet(
 }
 
 /**
- * Quick Side & Difficulty Botanical Bottom Sheet for board/chess games supporting side selection.
+ * Quick Side, Difficulty & AI-Fill Botanical Bottom Sheet for ALL 94 WebUI games.
+ * - Conditionally displays semantic first-move order (`human_first` / `random` / `bot_first`) when
+ *   [GameCatalogItem.supportsSideChoice] is true (fixing Xiangqi Red-first vs Go/Gomoku Black-first).
+ * - Always displays difficulty cadence (`easy` / `normal` / `hard`).
+ * - Conditionally displays AI seat auto-fill toggle when [GameCatalogItem.aiFill] or `maxPlayers > 2`.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GameLaunchOptionsSheet(
     game: GameCatalogItem,
     roleName: String,
-    onConfirmLaunch: (side: String, difficulty: String) -> Unit,
+    onConfirmLaunch: (side: String?, difficulty: String, aiFill: Boolean?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = BotanicalTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedSide by remember(game.gameType) { mutableStateOf("human_black") }
+    val showSideSection = game.supportsSideChoice
+    val showAiFillSection = game.aiFill || game.maxPlayers > 2
+    var selectedSide by remember(game.gameType) { mutableStateOf("human_first") }
     var selectedDifficulty by remember(game.gameType) { mutableStateOf("normal") }
+    var aiFillEnabled by remember(game.gameType) { mutableStateOf(game.aiFill || game.maxPlayers > 2) }
 
     val sideChoices = remember(roleName) {
         listOf(
-            "human_black" to "我先手",
-            "random" to "随机执子",
-            "human_white" to "${roleName}先手",
+            "human_first" to "我先手",
+            "random" to "随机先后",
+            "bot_first" to "${roleName}先手",
         )
     }
     val difficultyChoices = remember {
@@ -408,36 +421,40 @@ fun GameLaunchOptionsSheet(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "执子顺序",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.textPrimary,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    sideChoices.forEach { (wire, label) ->
-                        val active = wire == selectedSide
-                        Surface(
-                            onClick = { selectedSide = wire },
-                            shape = MaterialTheme.shapes.small,
-                            color = if (active) colors.accentPrimary else colors.surfaceElevated,
-                            border = BorderStroke(1.dp, if (active) colors.accentPrimary else colors.hairlineRim),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
+            if (showSideSection) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "先后手顺序",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        sideChoices.forEach { (wire, label) ->
+                            val active = wire == selectedSide
+                            Surface(
+                                onClick = { selectedSide = wire },
+                                shape = MaterialTheme.shapes.small,
+                                color = if (active) colors.accentPrimary else colors.surfaceElevated,
+                                border = BorderStroke(1.dp, if (active) colors.accentPrimary else colors.hairlineRim),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
                             ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (active) colors.accentOnPrimary else colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Box(
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (active) colors.accentOnPrimary else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -446,7 +463,7 @@ fun GameLaunchOptionsSheet(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "棋力节奏",
+                    text = if (showSideSection) "棋力节奏" else "难度节奏",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.textPrimary,
                 )
@@ -461,7 +478,9 @@ fun GameLaunchOptionsSheet(
                             shape = MaterialTheme.shapes.small,
                             color = if (active) colors.accentSoft else colors.surfaceElevated,
                             border = BorderStroke(1.dp, if (active) colors.accentPrimary else colors.hairlineRim),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp),
                         ) {
                             Box(
                                 modifier = Modifier.padding(vertical = 10.dp),
@@ -479,17 +498,65 @@ fun GameLaunchOptionsSheet(
                 }
             }
 
+            if (showAiFillSection) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.hairlineRim),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "AI 自动补位",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = "空余座位由星光 AI 角色自动补齐（${game.minPlayers}-${game.maxPlayers}人局）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Switch(
+                            checked = aiFillEnabled,
+                            onCheckedChange = { aiFillEnabled = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colors.accentOnPrimary,
+                                checkedTrackColor = colors.accentPrimary,
+                            ),
+                        )
+                    }
+                }
+            }
+
             Button(
                 onClick = {
                     onDismiss()
-                    onConfirmLaunch(selectedSide, selectedDifficulty)
+                    onConfirmLaunch(
+                        if (showSideSection) selectedSide else null,
+                        selectedDifficulty,
+                        if (showAiFillSection) aiFillEnabled else null,
+                    )
                 },
                 shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
             ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -531,10 +598,23 @@ fun DailyChatCepUnavailableNoticeCard(
     }
 }
 
+internal fun resolveInitialDailyFlipAction(spec: DailyChatGameSpec): String = when (spec.id) {
+    "surprise_box",
+    "telepathy_sync",
+    "number_bomb",
+    "idiom_relay",
+    "story_relay",
+    "emoji_charades",
+    -> "${spec.id}.status"
+    else -> spec.cepAction
+}
+
 /**
  * Native Compose Botanical Warm Paper 3D Flip-Card for the 13 daily chat interactive games
- * (0 WebView overhead, smooth spring flip animation, wired to CEP `POST /ext/game_companion/<action>`).
+ * (0 WebView overhead, smooth spring flip animation, wired to CEP `POST /ext/game_companion/<action>`
+ * with full dynamic server `quick_actions`, A/B split choices, range helpers, and companion replies).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DailyChatFlipCard(
     cardState: DailyChatCardState,
@@ -544,6 +624,7 @@ fun DailyChatFlipCard(
     modifier: Modifier = Modifier,
     isCepSupported: Boolean = true,
     extensionsProbed: Boolean = false,
+    onTriggerAction: ((action: String?, userInput: String, params: JsonObject) -> Unit)? = null,
 ) {
     val colors = BotanicalTheme.colors
     val density = LocalDensity.current.density
@@ -552,6 +633,22 @@ fun DailyChatFlipCard(
     var draftInput by remember(spec.id) { mutableStateOf("") }
     val showLiveSyncBadge = isCepSupported
     val cepKnownUnavailable = extensionsProbed && !isCepSupported
+
+    fun dispatchAction(action: String?, input: String = "", params: JsonObject = buildJsonObject {}) {
+        if (onTriggerAction != null) {
+            onTriggerAction(action, input, params)
+        } else {
+            onTriggerPlay(input)
+        }
+    }
+
+    fun openFlipCard() {
+        onHaptic(HapticEmotion.TAB_TICK)
+        isFlipped = true
+        if (!cepKnownUnavailable && cardState.resultBody.isBlank() && !cardState.isLoading) {
+            dispatchAction(resolveInitialDailyFlipAction(spec))
+        }
+    }
 
     val rotationYAnim by animateFloatAsState(
         targetValue = if (isFlipped) 180f else 0f,
@@ -571,13 +668,7 @@ fun DailyChatFlipCard(
         if (!showBack) {
             // Front Face: Botanical Warm Paper Invitation Card
             GlassCard(
-                onClick = {
-                    onHaptic(HapticEmotion.TAB_TICK)
-                    isFlipped = true
-                    if (!cepKnownUnavailable && cardState.resultBody.isBlank() && spec.promptPlaceholder.isBlank()) {
-                        onTriggerPlay("")
-                    }
-                },
+                onClick = ::openFlipCard,
                 containerColor = colors.frostedCardStrong,
                 borderColor = if (showLiveSyncBadge) colors.accentBorder else colors.warmLampBorder.copy(alpha = 0.7f),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
@@ -640,13 +731,7 @@ fun DailyChatFlipCard(
                     CompactActionPill(
                         text = if (cepKnownUnavailable) "详情" else "翻牌",
                         leadingIcon = Icons.Rounded.FlipCameraAndroid,
-                        onClick = {
-                            onHaptic(HapticEmotion.TAB_TICK)
-                            isFlipped = true
-                            if (!cepKnownUnavailable && cardState.resultBody.isBlank() && spec.promptPlaceholder.isBlank()) {
-                                onTriggerPlay("")
-                            }
-                        },
+                        onClick = ::openFlipCard,
                         containerColor = if (showLiveSyncBadge) colors.accentSoft else colors.warmLampSoft,
                         borderColor = if (showLiveSyncBadge) colors.accentBorder else colors.warmLampBorder,
                         contentColor = if (showLiveSyncBadge) colors.accentPrimary else colors.warmLamp,
@@ -766,32 +851,200 @@ fun DailyChatFlipCard(
                         }
                     }
 
-                    if (spec.promptPlaceholder.isNotBlank() && !cepKnownUnavailable) {
-                        OutlinedTextField(
-                            value = draftInput,
-                            onValueChange = { draftInput = it },
-                            placeholder = {
-                                Text(
-                                    text = spec.promptPlaceholder,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            singleLine = true,
+                    // Partner synchronous auto-turn reply callout
+                    if (cardState.botReply.isNotBlank() && !cardState.isLoading) {
+                        Surface(
                             shape = MaterialTheme.shapes.small,
+                            color = colors.accentSoft,
+                            border = BorderStroke(1.dp, colors.accentBorder),
                             modifier = Modifier.fillMaxWidth(),
-                        )
+                        ) {
+                            Text(
+                                text = "${roleName}：${cardState.botReply}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            )
+                        }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
+                    // Interactive binary A/B cards (e.g., 灵魂二选一)
+                    if (!cepKnownUnavailable &&
+                        !cardState.isLoading &&
+                        cardState.interactiveKind == "binary_choice" &&
+                        (cardState.optionA.isNotBlank() || cardState.optionB.isNotBlank())
                     ) {
-                        if (cepKnownUnavailable) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val actionA = cardState.quickActions.firstOrNull {
+                                (it.params["choice"] as? JsonPrimitive)?.content.equals("A", ignoreCase = true) ||
+                                    it.label.contains("A")
+                            }
+                            val actionB = cardState.quickActions.firstOrNull {
+                                (it.params["choice"] as? JsonPrimitive)?.content.equals("B", ignoreCase = true) ||
+                                    it.label.contains("B")
+                            }
+                            if (cardState.optionA.isNotBlank()) {
+                                Surface(
+                                    onClick = {
+                                        dispatchAction(
+                                            action = actionA?.action ?: "${spec.id}.choose",
+                                            params = actionA?.params ?: buildJsonObject { put("choice", JsonPrimitive("A")) },
+                                        )
+                                    },
+                                    shape = MaterialTheme.shapes.small,
+                                    color = colors.accentSoft,
+                                    border = BorderStroke(1.dp, colors.accentBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                ) {
+                                    Text(
+                                        text = "A · ${cardState.optionA}",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.accentPrimary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                }
+                            }
+                            if (cardState.optionB.isNotBlank()) {
+                                Surface(
+                                    onClick = {
+                                        dispatchAction(
+                                            action = actionB?.action ?: "${spec.id}.choose",
+                                            params = actionB?.params ?: buildJsonObject { put("choice", JsonPrimitive("B")) },
+                                        )
+                                    },
+                                    shape = MaterialTheme.shapes.small,
+                                    color = colors.warmLampSoft,
+                                    border = BorderStroke(1.dp, colors.warmLampBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                ) {
+                                    Text(
+                                        text = "B · ${cardState.optionB}",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.warmLamp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Safe range quick-pick helper for 数字炸弹
+                    if (!cepKnownUnavailable &&
+                        !cardState.isLoading &&
+                        cardState.interactiveKind == "number_range" &&
+                        cardState.rangeLow != null &&
+                        cardState.rangeHigh != null &&
+                        cardState.rangeHigh > cardState.rangeLow + 1
+                    ) {
+                        val low = cardState.rangeLow
+                        val high = cardState.rangeHigh
+                        val quickNums = listOf(
+                            low + ((high - low) / 4).coerceAtLeast(1),
+                            (low + high) / 2,
+                            high - ((high - low) / 4).coerceAtLeast(1),
+                        ).filter { it in (low + 1) until high }.distinct()
+                        if (quickNums.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                quickNums.forEach { num ->
+                                    Surface(
+                                        onClick = {
+                                            dispatchAction(
+                                                action = cardState.submitAction.ifBlank { "${spec.id}.play" },
+                                                input = num.toString(),
+                                                params = buildJsonObject { put("guess", JsonPrimitive(num)) },
+                                            )
+                                        },
+                                        shape = CircleShape,
+                                        color = colors.accentSoft,
+                                        border = BorderStroke(1.dp, colors.accentBorder),
+                                        modifier = Modifier.heightIn(min = 44.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "猜 $num",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.accentPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Dynamic text input when needed by server card OR spec fallback
+                    val showInputBox = !cepKnownUnavailable && (
+                        cardState.needsInput == true ||
+                            (cardState.needsInput == null && spec.promptPlaceholder.isNotBlank())
+                        )
+                    if (showInputBox) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = draftInput,
+                                onValueChange = { draftInput = it },
+                                placeholder = {
+                                    Text(
+                                        text = cardState.inputPlaceholder.ifBlank { spec.promptPlaceholder.ifBlank { "输入回应…" } },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                singleLine = true,
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = {
+                                    val toSend = draftInput.trim()
+                                    if (toSend.isNotBlank()) {
+                                        draftInput = ""
+                                        dispatchAction(
+                                            action = cardState.submitAction.ifBlank { null },
+                                            input = toSend,
+                                        )
+                                    }
+                                },
+                                enabled = !cardState.isLoading && draftInput.isNotBlank(),
+                                shape = MaterialTheme.shapes.small,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accentPrimary,
+                                    contentColor = colors.accentOnPrimary,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "发送",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Dynamic server quick_actions OR fallback primary CTA (every button >= 44dp!)
+                    if (cepKnownUnavailable) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
                             OutlinedButton(
-                                onClick = { onTriggerPlay("") },
+                                onClick = { dispatchAction(null) },
                                 enabled = !cardState.isLoading,
                                 shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.warmLampBorder),
@@ -813,12 +1066,108 @@ fun DailyChatFlipCard(
                                     softWrap = false,
                                 )
                             }
+                        }
+                    } else if (cardState.quickActions.isNotEmpty()) {
+                        // Exclude already-rendered binary A/B quick actions when binary cards are shown
+                        val renderedBinaryCards = cardState.interactiveKind == "binary_choice" &&
+                            (cardState.optionA.isNotBlank() || cardState.optionB.isNotBlank())
+                        val remainingActions = if (renderedBinaryCards) {
+                            cardState.quickActions.filterNot {
+                                it.action.endsWith(".choose") &&
+                                    ((it.params["choice"] as? JsonPrimitive)?.content.equals("A", ignoreCase = true) ||
+                                        (it.params["choice"] as? JsonPrimitive)?.content.equals("B", ignoreCase = true))
+                            }
                         } else {
+                            cardState.quickActions
+                        }
+                        if (remainingActions.isNotEmpty()) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                remainingActions.forEach { qa ->
+                                    when (qa.style.lowercase()) {
+                                        "primary" -> Button(
+                                            onClick = {
+                                                val toSend = draftInput.trim()
+                                                if (toSend.isNotBlank()) draftInput = ""
+                                                dispatchAction(qa.action, toSend, qa.params)
+                                            },
+                                            enabled = !cardState.isLoading,
+                                            shape = MaterialTheme.shapes.small,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = colors.accentPrimary,
+                                                contentColor = colors.accentOnPrimary,
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier.heightIn(min = 44.dp),
+                                        ) {
+                                            Text(
+                                                text = qa.label,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                        "ghost" -> Surface(
+                                            onClick = {
+                                                dispatchAction(qa.action, "", qa.params)
+                                            },
+                                            enabled = !cardState.isLoading,
+                                            shape = MaterialTheme.shapes.small,
+                                            color = colors.surfaceElevated,
+                                            border = BorderStroke(1.dp, colors.hairlineRim),
+                                            modifier = Modifier.heightIn(min = 44.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = qa.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                        else -> OutlinedButton(
+                                            onClick = {
+                                                val toSend = draftInput.trim()
+                                                if (toSend.isNotBlank()) draftInput = ""
+                                                dispatchAction(qa.action, toSend, qa.params)
+                                            },
+                                            enabled = !cardState.isLoading,
+                                            shape = MaterialTheme.shapes.small,
+                                            border = BorderStroke(1.dp, colors.accentBorder),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier.heightIn(min = 44.dp),
+                                        ) {
+                                            Text(
+                                                text = qa.label,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.accentPrimary,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Button(
                                 onClick = {
                                     val toSend = draftInput.trim()
                                     draftInput = ""
-                                    onTriggerPlay(toSend)
+                                    dispatchAction(null, toSend)
                                 },
                                 enabled = !cardState.isLoading,
                                 shape = MaterialTheme.shapes.small,

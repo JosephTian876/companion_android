@@ -217,9 +217,28 @@ interface GameStatsDao {
     suspend fun roundOutcome(identity: String): String?
 
     @Transaction
-    suspend fun recordRound(identity: String, type: String, title: String, outcome: String): String {
+    suspend fun recordRound(
+        identity: String,
+        type: String,
+        title: String,
+        outcome: String,
+        roundNumber: Int = 1,
+        roomId: String = "",
+    ): String {
         require(identity.isNotBlank() && outcome in setOf("win", "loss", "draw"))
-        if (claimRound(GameRoundEntity(identity, outcome)) < 0) return checkNotNull(roundOutcome(identity))
+        val nowMs = System.currentTimeMillis()
+        if (claimRound(
+                GameRoundEntity(
+                    identity = identity,
+                    outcome = outcome,
+                    roundNumber = roundNumber.coerceAtLeast(1),
+                    roomId = roomId.trim(),
+                    recordedAtMs = nowMs,
+                ),
+            ) < 0
+        ) {
+            return checkNotNull(roundOutcome(identity))
+        }
         val previous = getByType(type)
         upsert(
             GameStatsEntity(
@@ -228,7 +247,7 @@ interface GameStatsDao {
                 userWins = (previous?.userWins ?: 0) + if (outcome == "win") 1 else 0,
                 companionWins = (previous?.companionWins ?: 0) + if (outcome == "loss") 1 else 0,
                 draws = (previous?.draws ?: 0) + if (outcome == "draw") 1 else 0,
-                lastPlayedAtMs = System.currentTimeMillis(),
+                lastPlayedAtMs = nowMs,
             ),
         )
         return outcome

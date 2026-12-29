@@ -175,6 +175,8 @@ interface CompanionRepository {
         get() = MutableStateFlow(null)
     val mapLiveEvents: Flow<CompanionPushEvent>
         get() = emptyFlow()
+    val gameCompanionLiveEvents: Flow<CompanionPushEvent.GameCompanionEvent>
+        get() = emptyFlow()
     val handoffOffer: StateFlow<HandoffOffer?>
     val nowPlaying: StateFlow<NowPlayingInfo?>
     val memorySummary: StateFlow<CompanionMemorySummary?>
@@ -300,6 +302,12 @@ interface TogetherRepository {
         side: String?,
         difficulty: String?,
     ): GatewayResult<RoomCreateResult> = createGameRoom(gameType)
+    suspend fun createGameRoom(
+        gameType: String,
+        side: String?,
+        difficulty: String?,
+        aiFill: Boolean?,
+    ): GatewayResult<RoomCreateResult> = createGameRoom(gameType, side, difficulty)
     suspend fun rematchGameRoom(roomId: String, gameType: String): GatewayResult<RoomCreateResult> =
         createGameRoom(gameType)
     suspend fun rematchGameRoom(
@@ -308,6 +316,13 @@ interface TogetherRepository {
         side: String?,
         difficulty: String?,
     ): GatewayResult<RoomCreateResult> = rematchGameRoom(roomId, gameType)
+    suspend fun rematchGameRoom(
+        roomId: String,
+        gameType: String,
+        side: String?,
+        difficulty: String?,
+        force: Boolean,
+    ): GatewayResult<RoomCreateResult> = rematchGameRoom(roomId, gameType, side, difficulty)
     fun clearPendingGameRequestId(gameType: String) {}
     fun clearAllPendingGameRequestIds(exceptGameType: String? = null) {}
     suspend fun endGameRoom(roomUrl: String): GatewayResult<Boolean> = GatewayResult.Success(true)
@@ -350,6 +365,14 @@ interface TogetherRepository {
         recordGameOutcome(gameType, title, outcome)
         return outcome
     }
+    suspend fun recordRound(
+        identity: String,
+        gameType: String,
+        title: String,
+        outcome: String,
+        roundNumber: Int,
+        roomId: String,
+    ): String = recordRound(identity, gameType, title, outcome)
 
     suspend fun recordGameOutcome(gameType: String, gameTitle: String, outcome: String) // win | loss | draw
     suspend fun saveImportedBook(book: LocalBookRecord): Long

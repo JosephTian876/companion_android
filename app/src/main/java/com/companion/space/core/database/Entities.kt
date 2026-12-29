@@ -243,10 +243,16 @@ data class AnniversaryEntity(
     }
 }
 
-@Entity(tableName = "game_rounds")
+@Entity(
+    tableName = "game_rounds",
+    indices = [Index(value = ["room_id"])],
+)
 data class GameRoundEntity(
     @PrimaryKey val identity: String,
     val outcome: String,
+    @ColumnInfo(name = "round_number", defaultValue = "1") val roundNumber: Int = 1,
+    @ColumnInfo(name = "room_id", defaultValue = "") val roomId: String = "",
+    @ColumnInfo(name = "recorded_at_ms", defaultValue = "0") val recordedAtMs: Long = 0L,
 )
 
 @Entity(tableName = "game_stats")

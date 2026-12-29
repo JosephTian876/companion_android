@@ -1080,6 +1080,26 @@ class RetainedMapWebViewHost(
     }
 
     /**
+     * Focuses a specific postcard/photo pin inside the live Map WebView when launched from
+     * a desktop postcard widget deep link (`companion://postcard?pin_id=...`).
+     */
+    fun focusPin(pinId: String) {
+        val wv = webView ?: return
+        val safePinId = pinId.trim()
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "")
+            .replace("\r", "")
+        if (safePinId.isEmpty()) return
+        val script = "(function(id){try{" +
+            "if(typeof window.__MC_FOCUS_PIN__==='function'){window.__MC_FOCUS_PIN__(id);return;}" +
+            "if(typeof window.__MC_OPEN_POSTCARD__==='function'){window.__MC_OPEN_POSTCARD__(id);return;}" +
+            "window.dispatchEvent(new CustomEvent('mc:focus-pin',{detail:{pin_id:id,pinId:id}}));" +
+            "}catch(_){}})('$safePinId');"
+        runCatching { wv.evaluateJavascript(script, null) }
+    }
+
+    /**
      * Forwards canonical map/room push events from native WebSocket into the active WebGL2 WebView.
      */
     fun dispatchNativePushEvent(event: CompanionPushEvent) {

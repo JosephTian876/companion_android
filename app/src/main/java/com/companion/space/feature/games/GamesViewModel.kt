@@ -38,6 +38,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -52,6 +61,13 @@ enum class GameCategory(val label: String) {
     DAILY_CHAT("日常互动"),
 }
 
+data class DailyChatQuickAction(
+    val action: String,
+    val label: String,
+    val params: JsonObject = buildJsonObject {},
+    val style: String = "secondary",
+)
+
 data class DailyChatCardState(
     val spec: DailyChatGameSpec,
     val isLoading: Boolean = false,
@@ -59,6 +75,16 @@ data class DailyChatCardState(
     val resultBadge: String = "",
     val resultBody: String = "",
     val resultChips: List<String> = emptyList(),
+    val quickActions: List<DailyChatQuickAction> = emptyList(),
+    val interactiveKind: String = "",
+    val optionA: String = "",
+    val optionB: String = "",
+    val rangeLow: Int? = null,
+    val rangeHigh: Int? = null,
+    val needsInput: Boolean? = null,
+    val inputPlaceholder: String = "",
+    val submitAction: String = "",
+    val botReply: String = "",
     val isLiveServerResult: Boolean = false,
     val isServerUnavailableNotice: Boolean = false,
     val updatedAtMs: Long = 0L,
@@ -185,6 +211,7 @@ private data class GamesInternalState(
     val lastFailedGame: GameCatalogItem? = null,
     val lastFailedSide: String? = null,
     val lastFailedDifficulty: String? = null,
+    val lastFailedAiFill: Boolean? = null,
     val isCreatingRematch: Boolean = false,
     val rematchError: String? = null,
     val dailyChatStates: Map<String, DailyChatCardState> = emptyMap(),
@@ -193,6 +220,7 @@ private data class GamesInternalState(
 internal data class MatchRecordState(
     val roomUrl: String = "",
     val roomId: String = "",
+    val roundEpoch: Int = 1,
     val identity: String = "",
     val result: AutoGameMatchResult? = null,
     val writing: Boolean = false,
@@ -259,15 +287,15 @@ class GamesViewModel private constructor(
     )
 
     /**
-     * Builds a bounded-disk-cache interceptor strictly scoped to static `/game-assets/` and
-     * `/assets/` bundles so repeat game-room launches avoid re-downloading ~1.5 MB JS/CSS while
-     * leaving live `/api/room/...` polling untouched.
+     * Builds a bounded-disk-cache interceptor strictly scoped to static `/game-assets/`,
+     * `/game-proxy/s/assets/`, and `/assets/` bundles. Deliberately passes `{ null }` for Bearer
+     * token so mobile session credentials NEVER leak into external game static requests.
      */
     fun createGameAssetCacheInterceptor(): SafeWebViewResourceInterceptor? {
         val cachedClient = webViewCacheClient ?: return null
         return SafeWebViewResourceInterceptor(
             okHttpClient = cachedClient,
-            bearerTokenProvider = { authRepository?.peekCachedSessionToken() },
+            bearerTokenProvider = { null },
             staticAssetsOnly = true,
         )
     }
@@ -308,6 +336,8 @@ class GamesViewModel private constructor(
 
     private val onlineFlow: StateFlow<Boolean> = networkReconnectMonitor?.isOnline ?: MutableStateFlow(true)
 
+    private val eventJson = Json { ignoreUnknownKeys = true }
+
     init {
         if (networkReconnectMonitor != null && authRepository != null) {
             viewModelScope.launch {
@@ -315,6 +345,22 @@ class GamesViewModel private constructor(
                     if (transition.isOnline) {
                         probeEndpointForRoomRoaming()
                     }
+                }
+            }
+        }
+        viewModelScope.launch {
+            companionRepository.gameCompanionLiveEvents.collect { liveEvent ->
+                val payload = runCatching {
+                    eventJson.parseToJsonElement(liveEvent.rawPayloadJson).jsonObject
+                }.getOrNull() ?: return@collect
+                val resolvedGameId = liveEvent.gameId.ifBlank {
+                    (payload["game_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                }.trim()
+                val spec = StarlightGamesCatalog.dailyChatById[resolvedGameId] ?: return@collect
+                val current = internal.value.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
+                val updated = parseDailyChatCardPayload(current, payload, clockMs())
+                internal.update { st ->
+                    st.copy(dailyChatStates = st.dailyChatStates + (spec.id to updated))
                 }
             }
         }
@@ -367,8 +413,25 @@ class GamesViewModel private constructor(
         val totalCompanionWins = stats.sumOf { it.companionWins }
         val totalDraws = stats.sumOf { it.draws }
 
+        val repoProviders = runCatching { companionRepository.gameProviders.value }.getOrNull().orEmpty()
+        val knownProviders = (
+            gateway?.games?.providers.orEmpty() + repoProviders
+            ).map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val explicitGameCompanionProvider = knownProviders.any { it.contains("game_companion") }
+        val hasOnlyBuiltinProviders = knownProviders.isNotEmpty() && !explicitGameCompanionProvider
+        val hasExternalCatalogGames = dynamicGames.any {
+            !it.gameType.startsWith("native_v2:", ignoreCase = true) &&
+                !it.source.equals("native_v2", ignoreCase = true)
+        }
         val hasGameCompanionInstalled = serverReady || dynamicGames.isNotEmpty() || effectiveCepActions.isNotEmpty()
-        val dailyCards = if (hasGameCompanionInstalled) {
+        val showDailyChatCards = when {
+            effectiveCepActions.isNotEmpty() -> true
+            explicitGameCompanionProvider -> true
+            hasOnlyBuiltinProviders -> false
+            hasExternalCatalogGames -> true
+            else -> false
+        }
+        val dailyCards = if (showDailyChatCards) {
             StarlightGamesCatalog.dailyChatGames.map { spec ->
                 local.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
             }
@@ -459,13 +522,14 @@ class GamesViewModel private constructor(
 
     /**
      * Triggers one of the 13 native Botanical Warm Paper daily chat interactive games via
-     * CEP `POST /ext/game_companion/<action>`, falling back gracefully to a warm local prompt
-     * when offline or when connected to an older plugin version without CEP chat actions.
+     * CEP `POST /ext/game_companion/<action>`, supporting dynamic server `quick_actions`,
+     * `telepathy_sync` `action="answer"`, `surprise_box` `note`, and synchronous companion replies.
      */
     fun triggerDailyChatGame(
         spec: DailyChatGameSpec,
         userInput: String = "",
         actionOverride: String? = null,
+        extraParams: JsonObject = buildJsonObject {},
     ) {
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         val current = internal.value.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
@@ -478,21 +542,28 @@ class GamesViewModel private constructor(
             val trimmedInput = userInput.trim()
             val actionName = actionOverride?.takeIf { it.isNotBlank() }
                 ?: when {
+                    trimmedInput.isNotBlank() && current.submitAction.isNotBlank() -> current.submitAction
+                    spec.id == "telepathy_sync" && trimmedInput.isNotBlank() -> "telepathy_sync.answer"
                     spec.id == "secret_capsule" && trimmedInput.isNotBlank() -> "secret_capsule.seal"
                     spec.id == "surprise_box" && trimmedInput.isNotBlank() -> "surprise_box.prepare"
                     else -> spec.cepAction
                 }
-            val payload = kotlinx.serialization.json.buildJsonObject {
-                put("game_id", kotlinx.serialization.json.JsonPrimitive(spec.id))
+            val payload = buildJsonObject {
+                put("game_id", JsonPrimitive(spec.id))
+                extraParams.forEach { (k, v) -> put(k, v) }
                 if (trimmedInput.isNotBlank()) {
-                    put("input", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
-                    put("text", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
-                    put("content", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
+                    put("input", JsonPrimitive(trimmedInput))
+                    put("text", JsonPrimitive(trimmedInput))
+                    put("content", JsonPrimitive(trimmedInput))
+                    if (spec.id == "telepathy_sync" || actionName.endsWith(".answer")) {
+                        put("action", JsonPrimitive("answer"))
+                        put("answer", JsonPrimitive(trimmedInput))
+                    }
                     if (spec.id == "number_bomb" || spec.id == "emoji_charades") {
-                        put("guess", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
+                        put("guess", JsonPrimitive(trimmedInput))
                     }
                     if (spec.id == "surprise_box") {
-                        put("note", kotlinx.serialization.json.JsonPrimitive(trimmedInput))
+                        put("note", JsonPrimitive(trimmedInput))
                     }
                 }
             }
@@ -505,32 +576,7 @@ class GamesViewModel private constructor(
             val updated = when (res) {
                 is GatewayResult.Success -> {
                     hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                    val obj = res.data
-                    val cardObj = (obj["card"] as? kotlinx.serialization.json.JsonObject) ?: obj
-                    val headline = listOf("title", "headline", "fortune", "rank", "status_label", "label")
-                        .firstNotNullOfOrNull { k ->
-                            (cardObj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
-                                ?: (obj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
-                        } ?: "${spec.title} · 已同步小屋"
-                    val badge = (cardObj["badge"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
-                    val body = listOf("body", "reply", "message", "text", "content", "summary", "prompt", "description")
-                        .firstNotNullOfOrNull { k ->
-                            (cardObj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
-                                ?: (obj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
-                        } ?: obj.toString().take(180)
-                    val chips = (cardObj["chips"] as? kotlinx.serialization.json.JsonArray)
-                        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.takeIf { c -> c.isNotEmpty() } }
-                        .orEmpty()
-                    current.copy(
-                        isLoading = false,
-                        resultHeadline = headline,
-                        resultBadge = badge,
-                        resultBody = body,
-                        resultChips = chips,
-                        isLiveServerResult = true,
-                        isServerUnavailableNotice = false,
-                        updatedAtMs = nowMs,
-                    )
+                    parseDailyChatCardPayload(current, res.data, nowMs)
                 }
                 is GatewayResult.Error -> {
                     val isUnsupported = res.httpCode in setOf(404, 405, 501) ||
@@ -553,6 +599,8 @@ class GamesViewModel private constructor(
                         resultBadge = noticeBadge,
                         resultBody = noticeBody,
                         resultChips = emptyList(),
+                        quickActions = emptyList(),
+                        botReply = "",
                         isLiveServerResult = false,
                         isServerUnavailableNotice = true,
                         updatedAtMs = nowMs,
@@ -565,10 +613,76 @@ class GamesViewModel private constructor(
         }
     }
 
+    internal fun parseDailyChatCardPayload(
+        current: DailyChatCardState,
+        obj: JsonObject,
+        nowMs: Long,
+    ): DailyChatCardState {
+        val spec = current.spec
+        val cardObj = (obj["card"] as? JsonObject) ?: obj
+        val interactiveObj = cardObj["interactive"] as? JsonObject
+        val botTurnObj = obj["bot_turn"] as? JsonObject
+        val headline = listOf("title", "headline", "fortune", "rank", "status_label", "label")
+            .firstNotNullOfOrNull { k ->
+                (cardObj[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: (obj[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            } ?: "${spec.title} · 已同步小屋"
+        val badge = (cardObj["badge"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val body = listOf("body", "reply", "message", "text", "content", "summary", "prompt", "description")
+            .firstNotNullOfOrNull { k ->
+                (cardObj[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: (obj[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            } ?: obj.toString().take(180)
+        val chips = (cardObj["chips"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { c -> c.isNotEmpty() } }
+            .orEmpty()
+        val quickActions = (cardObj["quick_actions"] as? JsonArray)
+            ?.mapNotNull { el ->
+                val qa = el as? JsonObject ?: return@mapNotNull null
+                val action = (qa["action"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val label = (qa["label"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (action.isEmpty() || label.isEmpty()) return@mapNotNull null
+                val params = (qa["params"] as? JsonObject) ?: buildJsonObject {}
+                val style = (qa["style"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "secondary" }
+                DailyChatQuickAction(action = action, label = label, params = params, style = style)
+            }.orEmpty()
+        val interactiveKind = (interactiveObj?.get("kind") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val optionA = (interactiveObj?.get("option_a") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val optionB = (interactiveObj?.get("option_b") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val rangeLow = (interactiveObj?.get("range_low") as? JsonPrimitive)?.intOrNull
+        val rangeHigh = (interactiveObj?.get("range_high") as? JsonPrimitive)?.intOrNull
+        val needsInput = (interactiveObj?.get("needs_input") as? JsonPrimitive)?.booleanOrNull
+        val inputPlaceholder = (interactiveObj?.get("input_placeholder") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val submitAction = (interactiveObj?.get("submit_action") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val botReply = (interactiveObj?.get("bot_reply") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            .ifBlank { (botTurnObj?.get("reply") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty() }
+        return current.copy(
+            isLoading = false,
+            resultHeadline = headline,
+            resultBadge = badge,
+            resultBody = body,
+            resultChips = chips,
+            quickActions = quickActions,
+            interactiveKind = interactiveKind,
+            optionA = optionA,
+            optionB = optionB,
+            rangeLow = rangeLow,
+            rangeHigh = rangeHigh,
+            needsInput = needsInput,
+            inputPlaceholder = inputPlaceholder,
+            submitAction = submitAction,
+            botReply = botReply,
+            isLiveServerResult = true,
+            isServerUnavailableNotice = false,
+            updatedAtMs = nowMs,
+        )
+    }
+
     fun launchGame(
         game: GameCatalogItem,
         side: String? = null,
         difficulty: String? = null,
+        aiFill: Boolean? = null,
     ) {
         val currentLaunching = internal.value.launchingGameType
         if (currentLaunching != null) {
@@ -604,7 +718,7 @@ class GamesViewModel private constructor(
             togetherRepository.clearPendingGameRequestId(prevFailed.gameType)
         }
         togetherRepository.clearAllPendingGameRequestIds(exceptGameType = game.gameType)
-        startCreateJobForGame(game, side = side, difficulty = difficulty)
+        startCreateJobForGame(game, side = side, difficulty = difficulty, aiFill = aiFill)
     }
 
     /**
@@ -642,6 +756,7 @@ class GamesViewModel private constructor(
             game = target,
             side = internal.value.lastFailedSide,
             difficulty = internal.value.lastFailedDifficulty,
+            aiFill = internal.value.lastFailedAiFill,
         )
     }
 
@@ -649,6 +764,7 @@ class GamesViewModel private constructor(
         game: GameCatalogItem,
         side: String? = null,
         difficulty: String? = null,
+        aiFill: Boolean? = null,
     ) {
         val sequence = launchIdSeq.getAndIncrement()
         activeLaunchId = sequence
@@ -667,6 +783,7 @@ class GamesViewModel private constructor(
                 lastFailedGame = null,
                 lastFailedSide = side,
                 lastFailedDifficulty = difficulty,
+                lastFailedAiFill = aiFill,
             )
         }
 
@@ -686,10 +803,12 @@ class GamesViewModel private constructor(
         createRoomJob = viewModelScope.launch {
             try {
                 val res = withTimeoutOrNull(ROOM_CREATE_UX_TIMEOUT_MS) {
-                    if (side.isNullOrBlank() && difficulty.isNullOrBlank()) {
+                    if (side.isNullOrBlank() && difficulty.isNullOrBlank() && aiFill == null) {
                         togetherRepository.createGameRoom(game.gameType)
-                    } else {
+                    } else if (aiFill == null) {
                         togetherRepository.createGameRoom(game.gameType, side = side, difficulty = difficulty)
+                    } else {
+                        togetherRepository.createGameRoom(game.gameType, side = side, difficulty = difficulty, aiFill = aiFill)
                     }
                 }
                 if (!isActive || activeLaunchId != sequence) return@launch
@@ -781,6 +900,8 @@ class GamesViewModel private constructor(
         gameTitle: String,
         roomId: String = "",
         side: String? = null,
+        force: Boolean = false,
+        onRoomReadyDetailed: ((newRoomUrl: String, newRoomId: String, roundNumber: Int) -> Unit)? = null,
         onRoomReadyWithId: ((newRoomUrl: String, newRoomId: String) -> Unit)? = null,
         onRoomReady: (newRoomUrl: String) -> Unit = {},
     ) {
@@ -791,10 +912,16 @@ class GamesViewModel private constructor(
             internal.update { it.copy(isCreatingRematch = true, rematchError = null) }
             val res = withTimeoutOrNull(ROOM_CREATE_UX_TIMEOUT_MS) {
                 if (roomId.isNotBlank()) {
-                    if (side.isNullOrBlank()) {
+                    if (side.isNullOrBlank() && !force) {
                         togetherRepository.rematchGameRoom(roomId, gameType)
                     } else {
-                        togetherRepository.rematchGameRoom(roomId, gameType, side = side, difficulty = null)
+                        togetherRepository.rematchGameRoom(
+                            roomId = roomId,
+                            gameType = gameType,
+                            side = side,
+                            difficulty = null,
+                            force = force,
+                        )
                     }
                 } else {
                     if (side.isNullOrBlank()) {
@@ -809,6 +936,7 @@ class GamesViewModel private constructor(
                     togetherRepository.clearPendingGameRequestId(gameType)
                     hapticEngine.perform(HapticEmotion.CALL_CONNECT)
                     internal.update { it.copy(isCreatingRematch = false, rematchError = null) }
+                    onRoomReadyDetailed?.invoke(res.data.resolvedUrl, res.data.roomId, res.data.roundNumber)
                     onRoomReadyWithId?.invoke(res.data.resolvedUrl, res.data.roomId)
                     onRoomReady(res.data.resolvedUrl)
                 }
@@ -920,10 +1048,16 @@ class GamesViewModel private constructor(
     }
 
     /**
-     * Automatically records a match outcome strictly ONCE per `roomId` (deduplicated).
-     * Returns the canonical outcome (`"win"` | `"loss"` | `"draw"`) if newly recorded, else `null`.
+     * Updates active room tracking. When [sameRound] is false (new game or rematch), advances
+     * [MatchRecordState.roundEpoch] cleanly so in-place same-room rematches NEVER collide with
+     * round 1's deduplication identity or silently drop settlement/scoring.
      */
-    fun changeActiveRoom(url: String, sameRound: Boolean, roomId: String = "") {
+    fun changeActiveRoom(
+        url: String,
+        sameRound: Boolean,
+        roomId: String = "",
+        roundNumber: Int = 0,
+    ) {
         match.update { prev ->
             val resolvedId = roomId.trim().ifBlank { if (sameRound) prev.roomId else "" }
             if (sameRound) {
@@ -932,14 +1066,63 @@ class GamesViewModel private constructor(
                 if (resolvedId.isNotBlank()) tornDownRoomKeys.remove(resolvedId)
                 val cleanUrl = url.trim()
                 if (cleanUrl.isNotBlank()) tornDownRoomKeys.remove(cleanUrl)
-                MatchRecordState(roomUrl = url, roomId = resolvedId)
+                val sameRoomRematch = (resolvedId.isNotBlank() && resolvedId == prev.roomId) ||
+                    (resolvedId.isBlank() && cleanUrl.isNotBlank() && cleanUrl == prev.roomUrl)
+                val nextEpoch = when {
+                    roundNumber > 0 && sameRoomRematch -> maxOf(roundNumber, prev.roundEpoch + 1)
+                    roundNumber > 0 -> roundNumber
+                    sameRoomRematch -> prev.roundEpoch + 1
+                    else -> 1
+                }
+                MatchRecordState(
+                    roomUrl = url,
+                    roomId = resolvedId,
+                    roundEpoch = nextEpoch,
+                )
             }
         }
     }
 
-    private fun roundIdentity(roomId: String, gameType: String): String {
+    /**
+     * Handles an in-page WebUI rematch (`gc:round-started`) so round 2+ clears the previous
+     * settlement bar and records under a distinct round sequence identity.
+     */
+    fun onRoundStarted(roomId: String = "", roundNumber: Int = 0) {
+        match.update { prev ->
+            val resolvedId = roomId.trim().ifBlank { prev.roomId }
+            val nextEpoch = when {
+                roundNumber > prev.roundEpoch -> roundNumber
+                prev.result != null || prev.recorded -> prev.roundEpoch + 1
+                roundNumber > 0 -> roundNumber
+                else -> prev.roundEpoch
+            }
+            MatchRecordState(
+                roomUrl = prev.roomUrl,
+                roomId = resolvedId,
+                roundEpoch = nextEpoch,
+            )
+        }
+    }
+
+    /**
+     * Handles an in-page WebUI game switch (`gc:game-changed`) cleanly resetting settlement state.
+     */
+    fun onGameChanged(roomId: String = "", @Suppress("UNUSED_PARAMETER") newGameType: String = "") {
+        match.update { prev ->
+            val resolvedId = roomId.trim().ifBlank { prev.roomId }
+            MatchRecordState(
+                roomUrl = prev.roomUrl,
+                roomId = resolvedId,
+                roundEpoch = prev.roundEpoch + 1,
+            )
+        }
+    }
+
+    internal fun roundIdentity(roomId: String, gameType: String, roundSeq: Int = 1): String {
         val auth = authRepository?.authState?.value
-        val scope = listOf(auth?.pairingId, auth?.personaId, gameType, roomId).joinToString("\u0000")
+        val effectiveRound = roundSeq.coerceAtLeast(1)
+        val scope = listOf(auth?.pairingId, auth?.personaId, gameType, roomId, effectiveRound.toString())
+            .joinToString("\u0000")
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray())
         return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
     }
@@ -950,13 +1133,22 @@ class GamesViewModel private constructor(
         gameTitle: String,
         rawWinner: String,
         summary: String = "",
+        roundNumber: Int = 0,
     ): String? {
         val outcome = GameRoomBridge.normalizeOutcome(rawWinner) ?: return null
         if (roomId.isBlank()) return null
-        val identity = roundIdentity(roomId, gameType)
+        val prev = match.value
+        val effectiveRound = when {
+            roundNumber > 0 -> roundNumber
+            prev.roomId == roomId -> prev.roundEpoch.coerceAtLeast(1)
+            else -> prev.roundEpoch.coerceAtLeast(1)
+        }
+        val identity = roundIdentity(roomId, gameType, effectiveRound)
         if (!matchDeduplicator.tryClaim(identity)) return null
         match.value = MatchRecordState(
-            roomUrl = match.value.roomUrl,
+            roomUrl = prev.roomUrl,
+            roomId = roomId,
+            roundEpoch = effectiveRound,
             identity = identity,
             result = AutoGameMatchResult(roomId, outcome, summary.trim().take(1024)),
         )
@@ -967,11 +1159,20 @@ class GamesViewModel private constructor(
     fun recordCurrentRound(gameType: String, gameTitle: String) {
         val pending = match.value
         val result = pending.result ?: return
-        if (pending.writing || pending.recorded || pending.identity != roundIdentity(result.roomId, gameType)) return
+        if (pending.writing || pending.recorded ||
+            pending.identity != roundIdentity(result.roomId, gameType, pending.roundEpoch)
+        ) return
         match.update { it.copy(writing = true, error = null) }
         viewModelScope.launch {
             val saved = runCatching {
-                togetherRepository.recordRound(pending.identity, gameType, gameTitle, result.outcome)
+                togetherRepository.recordRound(
+                    identity = pending.identity,
+                    gameType = gameType,
+                    title = gameTitle,
+                    outcome = result.outcome,
+                    roundNumber = pending.roundEpoch,
+                    roomId = result.roomId,
+                )
             }.getOrNull()
             if (pending.identity != match.value.identity) return@launch
             match.update {
@@ -1035,7 +1236,7 @@ class GamesViewModel private constructor(
         val current = match.value
         if (current.savingNote) return
         current.noteId?.let { onSaved(it); return }
-        if (current.result != null && current.identity != roundIdentity(current.result.roomId, gameType)) return
+        if (current.result != null && current.identity != roundIdentity(current.result.roomId, gameType, current.roundEpoch)) return
         match.update { it.copy(savingNote = true, error = null) }
         val partner = uiState.value.roleName
         val draft = GameRoomBridge.buildMatchMemoryDraft(

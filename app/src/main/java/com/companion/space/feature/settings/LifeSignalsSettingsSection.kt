@@ -437,7 +437,7 @@ fun LifeSignalsSettingsSection(
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "敏感应用需同时选中对应类别和具体应用，只分享状态",
+                    text = "加入自选的应用无需额外勾选类别即可生效；敏感应用仅分享状态，不读取正文",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )

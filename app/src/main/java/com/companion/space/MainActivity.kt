@@ -51,6 +51,7 @@ import com.companion.space.widget.WidgetStateStore
 import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -108,7 +109,9 @@ class MainActivity : ComponentActivity() {
             val presence by companionRepository.presence.collectAsStateWithLifecycle()
             val auth by authRepository.authState.collectAsStateWithLifecycle()
             val gatewayStatus by companionRepository.gatewayStatus.collectAsStateWithLifecycle()
+            val serverCapabilities by companionRepository.serverCapabilities.collectAsStateWithLifecycle()
             val effectiveMapEnabled by companionRepository.effectiveMapEnabled.collectAsStateWithLifecycle()
+            val effectiveGamesEnabled by companionRepository.effectiveGamesEnabled.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val systemBarAppearance = resolveSystemBarAppearance(
                 themeMode = settings.themeMode,
@@ -146,12 +149,38 @@ class MainActivity : ComponentActivity() {
                 gatewayMapAvailable = gatewayStatus?.map?.available == true,
                 explicitMapFeatureEnabled = effectiveMapEnabled,
             )
-            val guardedIncomingAction = sanitizeIncomingActionForMapAvailability(
+            val capabilitiesProbed = serverCapabilities.statusProbed || gatewayStatus != null
+            var deepLinkProbeTimedOut by remember(pendingAction) { mutableStateOf(false) }
+            LaunchedEffect(pendingAction, capabilitiesProbed) {
+                if (isCapabilityGatedAction(pendingAction) && !capabilitiesProbed) {
+                    delay(COLD_START_DEEP_LINK_PROBE_TIMEOUT_MS)
+                    deepLinkProbeTimedOut = true
+                }
+            }
+            val capabilityReadyNow = when (pendingAction) {
+                is IncomingAppAction.OpenGamesTab -> effectiveGamesEnabled
+                is IncomingAppAction.OpenMapTab,
+                is IncomingAppAction.OpenMapScene,
+                is IncomingAppAction.OpenPostcard,
+                -> mapDeepLinkAllowed
+                else -> true
+            }
+            val deferDeepLink = shouldDeferIncomingActionUntilProbed(
                 action = pendingAction,
-                mapFeatureEnabled = mapDeepLinkAllowed,
+                capabilitiesProbed = capabilitiesProbed,
+                capabilityReadyNow = capabilityReadyNow,
+                timedOut = deepLinkProbeTimedOut,
             )
-            LaunchedEffect(pendingAction, mapDeepLinkAllowed) {
-                if (pendingAction is IncomingAppAction.OpenMapTab && !mapDeepLinkAllowed) {
+            val guardedIncomingAction = if (deferDeepLink) {
+                null
+            } else {
+                sanitizeIncomingActionForMapAvailability(
+                    action = pendingAction,
+                    mapFeatureEnabled = mapDeepLinkAllowed,
+                )
+            }
+            LaunchedEffect(pendingAction, mapDeepLinkAllowed, deferDeepLink) {
+                if (!deferDeepLink && pendingAction is IncomingAppAction.OpenMapTab && !mapDeepLinkAllowed) {
                     pendingAction = null
                 }
             }
@@ -316,6 +345,32 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val FOREGROUND_RESUME_STALE_THRESHOLD_MS = 60_000L
+        const val COLD_START_DEEP_LINK_PROBE_TIMEOUT_MS = 3_000L
+
+        internal fun isCapabilityGatedAction(action: IncomingAppAction?): Boolean = when (action) {
+            is IncomingAppAction.OpenMapTab,
+            is IncomingAppAction.OpenMapScene,
+            is IncomingAppAction.OpenPostcard,
+            is IncomingAppAction.OpenGamesTab,
+            -> true
+            else -> false
+        }
+
+        /**
+         * Holds widget/postcard/game cold-start deep links until `/status` capability probing
+         * completes (or [COLD_START_DEEP_LINK_PROBE_TIMEOUT_MS] elapses) so frame-1 default
+         * `effectiveMapEnabled=false` / `effectiveGamesEnabled=false` NEVER erases the user's deep link.
+         */
+        internal fun shouldDeferIncomingActionUntilProbed(
+            action: IncomingAppAction?,
+            capabilitiesProbed: Boolean,
+            capabilityReadyNow: Boolean,
+            timedOut: Boolean,
+        ): Boolean {
+            if (!isCapabilityGatedAction(action)) return false
+            if (capabilityReadyNow || capabilitiesProbed || timedOut) return false
+            return true
+        }
 
         // Standard Material / Now in Android translucent scrims for legacy 3-button nav contrast.
         private val LIGHT_SYSTEM_BAR_DARK_SCRIM = AndroidColor.argb(0x80, 0x1B, 0x1B, 0x1B)

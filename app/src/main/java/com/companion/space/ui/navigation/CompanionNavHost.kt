@@ -48,6 +48,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.companion.space.core.model.GameDescriptor
 import com.companion.space.core.model.GatewayResult
 import com.companion.space.core.model.HandoffOffer
 import com.companion.space.core.model.HapticEmotion
@@ -62,6 +63,7 @@ import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.TogetherRepository
 import com.companion.space.feature.games.GameRoomScreen
 import com.companion.space.feature.games.GamesScreen
+import com.companion.space.feature.games.StarlightGamesCatalog
 import com.companion.space.feature.home.AvatarZoomOverlay
 import com.companion.space.feature.home.AvatarZoomPayload
 import com.companion.space.feature.home.HomeScreen
@@ -132,6 +134,7 @@ fun CompanionNavHost(
     var togetherSegmentSignal by remember { mutableStateOf<Pair<Int, TogetherHubSegment>?>(null) }
     var focusGameIdSignal by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var mapSegmentSignal by remember { mutableStateOf<Pair<Int, MapTopSegment>?>(null) }
+    var focusMapPinIdSignal by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var aboutFocusSignal by remember { mutableStateOf<Pair<Int, AboutFocusTarget>?>(null) }
     val settingsFocusCoordinator = rememberSettingsFocusCoordinator()
     val navScope = rememberCoroutineScope()
@@ -241,7 +244,13 @@ fun CompanionNavHost(
                 return@launch
             }
             if (mode == "game") {
-                launchGame("handoff", offer.title.ifBlank { "接力对局" }, url, roomId = room.roomId)
+                val resolvedGameType = resolveHandoffGameType(
+                    roomGameType = room.gameType,
+                    offerGameType = offer.gameType,
+                    offerTitle = offer.title,
+                    catalog = companionRepository.availableGameCatalog.value,
+                )
+                launchGame(resolvedGameType, offer.title.ifBlank { "接力对局" }, url, roomId = room.roomId)
             } else {
                 val id = roomStore.hold(RoomLaunch(pairingId, url))
                 navigateSingleTop(
@@ -308,6 +317,8 @@ fun CompanionNavHost(
 
             is IncomingAppAction.OpenPostcard -> {
                 if (effectiveMapEnabled && action.pinId.isNotBlank()) {
+                    signalSeq++
+                    focusMapPinIdSignal = signalSeq to action.pinId
                     navigateToTab(MainTab.MAP)
                 } else {
                     navigateToTab(MainTab.HOME)
@@ -598,6 +609,8 @@ fun CompanionNavHost(
                             useNavigationRail = useMapRail,
                             initialSegmentSignal = mapSegmentSignal,
                             onConsumeInitialSegment = { mapSegmentSignal = null },
+                            focusPinIdSignal = focusMapPinIdSignal,
+                            onConsumeFocusPinId = { focusMapPinIdSignal = null },
                             onNavigateToCottage = { navigateToTab(MainTab.HOME) },
                             onCloseMapView = { navigateToTab(MainTab.HOME) },
                         )
@@ -870,4 +883,33 @@ private fun WorkRoomScreen(
                 .fillMaxWidth(),
         )
     }
+}
+
+internal fun resolveHandoffGameType(
+    roomGameType: String,
+    offerGameType: String,
+    offerTitle: String,
+    catalog: List<GameDescriptor>,
+): String {
+    val fromRoom = roomGameType.trim()
+    if (fromRoom.isNotEmpty() && !fromRoom.equals("handoff", ignoreCase = true)) {
+        return fromRoom
+    }
+    val fromOffer = offerGameType.trim()
+    if (fromOffer.isNotEmpty() && !fromOffer.equals("handoff", ignoreCase = true)) {
+        return fromOffer
+    }
+    val cleanTitle = offerTitle.trim()
+    if (cleanTitle.isNotEmpty()) {
+        catalog.firstOrNull { desc ->
+            val descTitle = desc.resolvedTitle.trim()
+            descTitle.equals(cleanTitle, ignoreCase = true) ||
+                (descTitle.length >= 2 && cleanTitle.contains(descTitle, ignoreCase = true))
+        }?.resolvedId?.takeIf { it.isNotBlank() }?.let { return it }
+        StarlightGamesCatalog.webUiEntries.firstOrNull {
+            it.title.equals(cleanTitle, ignoreCase = true) ||
+                (it.title.length >= 2 && cleanTitle.contains(it.title, ignoreCase = true))
+        }?.id?.let { return it }
+    }
+    return "handoff"
 }

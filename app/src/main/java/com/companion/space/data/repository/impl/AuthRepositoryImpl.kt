@@ -253,6 +253,7 @@ class AuthRepositoryImpl internal constructor(
         val deviceName = resolveDeviceName()
         var lastError = GatewayResult.Error("二维码网关地址未通过安全校验")
         var blocked: GatewayResult.Error? = null
+        val validUrls = mutableListOf<String>()
         for (candidate in candidates) {
             val validation = hostValidator.validateUrl(candidate)
             if (validation.isFailure) {
@@ -260,7 +261,50 @@ class AuthRepositoryImpl internal constructor(
                 if (lastError.blockedHost != null) blocked = lastError
                 continue
             }
-            val url = validation.getOrThrow()
+            validUrls += validation.getOrThrow()
+        }
+        if (validUrls.isEmpty()) return blocked ?: lastError
+
+        // 150ms LAN-first parallel /health race when multiple gateway URLs are embedded in the QR.
+        // Single-use /auth/qr-redeem is then issued ONCE to the winning reachable endpoint first,
+        // avoiding a 15-45s serial stall on an unreachable primary address.
+        val orderedUrls = if (validUrls.size > 1) {
+            val fastestHealthy: String? = coroutineScope {
+                val winnerChannel = Channel<String>(capacity = Channel.BUFFERED)
+                val remaining = AtomicInteger(validUrls.size)
+                val hasLanTier = validUrls.any(isLanEndpoint)
+                val jobs = validUrls.map { candidateUrl ->
+                    launch {
+                        val isLan = isLanEndpoint(candidateUrl)
+                        if (hasLanTier && !isLan && lanHeadStartDelayMs > 0L) {
+                            delay(lanHeadStartDelayMs)
+                        }
+                        val probe = runCatching {
+                            apiClient.fetchHealth(candidateUrl, fastProbe = true, updateCache = false)
+                        }.getOrNull()
+                        if (probe is GatewayResult.Success) {
+                            winnerChannel.trySend(candidateUrl)
+                        }
+                        if (remaining.decrementAndGet() == 0) {
+                            winnerChannel.close()
+                        }
+                    }
+                }
+                val winner = runCatching { winnerChannel.receive() }.getOrNull()
+                jobs.forEach { it.cancel() }
+                winnerChannel.close()
+                winner
+            }
+            if (fastestHealthy != null) {
+                listOf(fastestHealthy) + validUrls.filterNot { it == fastestHealthy }
+            } else {
+                validUrls
+            }
+        } else {
+            validUrls
+        }
+
+        for (url in orderedUrls) {
             if (expected != generation.get()) return identityError()
             val result = apiClient.redeemQr(url, QrRedeemRequest(uri.ephemeralCode, deviceName, deviceId))
             if (result is GatewayResult.Success) {

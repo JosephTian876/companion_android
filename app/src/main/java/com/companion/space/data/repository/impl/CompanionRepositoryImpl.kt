@@ -157,6 +157,9 @@ class CompanionRepositoryImpl @Inject constructor(
     private val _mapLiveEvents = MutableSharedFlow<CompanionPushEvent>(extraBufferCapacity = 32)
     override val mapLiveEvents: Flow<CompanionPushEvent> = _mapLiveEvents.asSharedFlow()
 
+    private val _gameCompanionLiveEvents = MutableSharedFlow<CompanionPushEvent.GameCompanionEvent>(extraBufferCapacity = 32)
+    override val gameCompanionLiveEvents: Flow<CompanionPushEvent.GameCompanionEvent> = _gameCompanionLiveEvents.asSharedFlow()
+
     private val _handoffOffer = MutableStateFlow<HandoffOffer?>(null)
     override val handoffOffer: StateFlow<HandoffOffer?> = _handoffOffer.asStateFlow()
 
@@ -458,6 +461,9 @@ class CompanionRepositoryImpl @Inject constructor(
                     is CompanionPushEvent.UiPrefsUpdated -> {
                         _mapLiveEvents.tryEmit(event)
                     }
+                    is CompanionPushEvent.GameCompanionEvent -> {
+                        _gameCompanionLiveEvents.tryEmit(event)
+                    }
                     is CompanionPushEvent.Hello -> {
                         if (event.serverTime > 1_500_000_000.0) {
                             _serverClockSkewSeconds.value = (System.currentTimeMillis() / 1000L) - event.serverTime.toLong()
@@ -494,6 +500,9 @@ class CompanionRepositoryImpl @Inject constructor(
         eventsSocket.start(
             baseUrl = url,
             observeNetwork = false,
+            isSessionPaired = {
+                authRepository.authState.value.hasSession && !pairingChanged(pairing)
+            },
             onUnauthorizedRecover = { failedToken ->
                 val repaired = authRepository.refreshOrRecoverSession(failedToken)
                 val currentUrl = authRepository.getGatewayBaseUrl()
@@ -940,7 +949,7 @@ class CompanionRepositoryImpl @Inject constructor(
                         header.substringBefore('=').trim() == "mc_map_sid"
                     }
                     if (!hasMapCookie) return@executeWithAutoAuthRetry GatewayResult.Success(emptyList<Pair<String, String>>())
-                    if (cookie == null || !cookie.hostOnly || cookie.path != "/map") {
+                    if (cookie == null || !cookie.hostOnly || cookie.path !in setOf("/map", "/map/")) {
                         val secureOverHttp = !request.url.isHttps && it.headers("Set-Cookie").any { header ->
                             header.substringBefore('=').trim() == "mc_map_sid" &&
                                 Regex("(?i);\\s*secure\\b").containsMatchIn(header)

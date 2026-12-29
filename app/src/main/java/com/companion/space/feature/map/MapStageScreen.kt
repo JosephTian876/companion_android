@@ -160,6 +160,8 @@ fun MapStageScreen(
     onCloseMapView: () -> Unit = {},
     initialSegmentSignal: Pair<Int, MapTopSegment>? = null,
     onConsumeInitialSegment: () -> Unit = {},
+    focusPinIdSignal: Pair<Int, String>? = null,
+    onConsumeFocusPinId: () -> Unit = {},
     viewModel: MapStageViewModel = hiltViewModel(),
     useNavigationRail: Boolean = false,
 ) {
@@ -343,6 +345,17 @@ fun MapStageScreen(
         }
         viewModel.selectTopSegment(target, isLiveWebViewActive = false)
         onConsumeInitialSegment()
+    }
+
+    LaunchedEffect(focusPinIdSignal, retainedWebState.isMapReady) {
+        val pinId = focusPinIdSignal?.second?.trim().orEmpty()
+        if (pinId.isEmpty()) return@LaunchedEffect
+        viewModel.selectTopSegment(MapTopSegment.MAP, isLiveWebViewActive = true)
+        viewModel.openLiveEarthWebMap()
+        if (retainedWebHost != null && retainedWebState.isMapReady) {
+            retainedWebHost.focusPin(pinId)
+            onConsumeFocusPinId()
+        }
     }
 
     LaunchedEffect(viewModel) {

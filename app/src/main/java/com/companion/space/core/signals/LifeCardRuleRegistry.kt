@@ -150,10 +150,11 @@ object LifeCardRuleRegistry {
         if (pkgLower.isBlank()) return false
 
         val chosen = settings.lifeSignalCustomPackages.any { it.trim().equals(pkgLower, ignoreCase = true) }
+        if (chosen) return true
         val possible = MULTI_CATEGORY_PACKAGES[pkgLower]
         if (possible != null) return possible.any { it.wireKey in settings.lifeSignalEnabledCategories }
-        val category = classifyPackageCategory(pkgLower) ?: return chosen
-        return category.wireKey in settings.lifeSignalEnabledCategories && (!category.isSensitiveOptIn || chosen)
+        val category = classifyPackageCategory(pkgLower) ?: return false
+        return category.wireKey in settings.lifeSignalEnabledCategories
     }
 
     fun classifyPackageCategory(packageName: String): LifeSignalCategory? {
@@ -211,9 +212,8 @@ object LifeCardRuleRegistry {
             settings = settings,
         )
 
-        if (effectiveCategory != null &&
-            (effectiveCategory.wireKey !in settings.lifeSignalEnabledCategories ||
-                (effectiveCategory.isSensitiveOptIn && !isCustomAllowed))
+        if (!isCustomAllowed && effectiveCategory != null &&
+            effectiveCategory.wireKey !in settings.lifeSignalEnabledCategories
         ) return null
 
         if (text.isBlank() && !extracted.hasCustomRemoteViewsFallback &&

@@ -22,7 +22,7 @@ data class StarlightWebUiMeta(
 
 /**
  * Native Botanical Warm Paper daily interactive chat game (13 games, 0 WebView overhead,
- * invoked over CEP `POST /ext/game_companion/<action>` with warm local fallback).
+ * invoked over CEP `POST /ext/game_companion/<action>`).
  */
 @Immutable
 data class DailyChatGameSpec(
@@ -35,7 +35,6 @@ data class DailyChatGameSpec(
     val secondaryActionLabel: String = "",
     val tags: List<String> = emptyList(),
     val promptPlaceholder: String = "",
-    val localFallbackPrompts: List<String> = emptyList(),
 )
 
 /**
@@ -163,11 +162,6 @@ object StarlightGamesCatalog {
             cepAction = "daily_fortune.draw",
             primaryActionLabel = "抽今日星运签",
             tags = listOf("日常互动", "抽签", "今日运势"),
-            localFallbackPrompts = listOf(
-                "上上签 · 微风拂纸：今天适合放慢半拍，把没说完的心事慢慢讲给伙伴听。",
-                "中吉签 · 暖灯书页：傍晚会有一件轻巧的小惊喜，记得抬头看看天空。",
-                "大吉签 · 星轨同频：和伙伴默契值拉满的一天，适合约一局轻松棋局。",
-            ),
         ),
         DailyChatGameSpec(
             id = "surprise_box",
@@ -179,10 +173,6 @@ object StarlightGamesCatalog {
             secondaryActionLabel = "放进新纸条",
             tags = listOf("日常互动", "盲盒", "惊喜"),
             promptPlaceholder = "写一张小纸条放进盲盒…",
-            localFallbackPrompts = listOf(
-                "拆出一张手写纸条：「今天也辛苦啦，记得喝杯温热的水。」",
-                "拆出一张迷你约定券：「下次一起看一部安静的老电影吧。」",
-            ),
         ),
         DailyChatGameSpec(
             id = "coupon_pouch",
@@ -193,9 +183,6 @@ object StarlightGamesCatalog {
             primaryActionLabel = "查看兑奖券袋",
             secondaryActionLabel = "兑换一张",
             tags = listOf("日常互动", "兑奖券", "约定"),
-            localFallbackPrompts = listOf(
-                "口袋里有 1 张「随时听你唠叨 30 分钟券」与 1 张「睡前晚安故事券」。",
-            ),
         ),
         DailyChatGameSpec(
             id = "would_you_rather",
@@ -205,10 +192,6 @@ object StarlightGamesCatalog {
             cepAction = "would_you_rather.next",
             primaryActionLabel = "抽一道二选一",
             tags = listOf("日常互动", "默契", "二选一"),
-            localFallbackPrompts = listOf(
-                "A：住在永远微雨的维也纳顶楼阁楼 ｜ B：住在能看见极光的海边灯塔，你选哪边？",
-                "A：拥有随时回放任意一天记忆的相机 ｜ B：拥有提前偷看明天天气与小幸运的怀表？",
-            ),
         ),
         DailyChatGameSpec(
             id = "daily_quest",
@@ -218,9 +201,6 @@ object StarlightGamesCatalog {
             cepAction = "daily_quest.status",
             primaryActionLabel = "刷新今日悬赏",
             tags = listOf("日常互动", "打卡", "悬赏"),
-            localFallbackPrompts = listOf(
-                "今日轻悬赏：① 拍一张窗外光线（+10★） ② 分享一首循环中的歌（+10★）",
-            ),
         ),
         DailyChatGameSpec(
             id = "telepathy_sync",
@@ -231,9 +211,6 @@ object StarlightGamesCatalog {
             primaryActionLabel = "开启默契同频",
             tags = listOf("日常互动", "同频", "心电感应"),
             promptPlaceholder = "写下你此刻第一反应的答案…",
-            localFallbackPrompts = listOf(
-                "同频题：如果今晚突然放假半天，你最想和伙伴去做什么？",
-            ),
         ),
         DailyChatGameSpec(
             id = "taboo_trap",
@@ -243,9 +220,6 @@ object StarlightGamesCatalog {
             cepAction = "taboo_trap.status",
             primaryActionLabel = "查看本局禁忌词",
             tags = listOf("日常互动", "禁忌词", "斗智"),
-            localFallbackPrompts = listOf(
-                "当前局：巧妙引导对方说出隐藏词，同时守护好自己的口风！",
-            ),
         ),
         DailyChatGameSpec(
             id = "fate_dice",
@@ -255,10 +229,6 @@ object StarlightGamesCatalog {
             cepAction = "fate_dice.roll",
             primaryActionLabel = "掷出命运骰子",
             tags = listOf("日常互动", "骰子", "随机决定"),
-            localFallbackPrompts = listOf(
-                "骰子停在了 ⚄：今晚适合泡一杯热饮，听一张完整的专辑。",
-                "骰子停在了 ⚂：挑一局五子棋或花见小路，输的人讲一件今天的小趣事。",
-            ),
         ),
         DailyChatGameSpec(
             id = "secret_capsule",
@@ -270,9 +240,6 @@ object StarlightGamesCatalog {
             secondaryActionLabel = "封存新胶囊",
             tags = listOf("日常互动", "时间胶囊", "秘密"),
             promptPlaceholder = "写一句留给未来拆封的话…",
-            localFallbackPrompts = listOf(
-                "已封存一枚暖纸时间胶囊，会在约定的那一天悄悄提醒你拆封。",
-            ),
         ),
         DailyChatGameSpec(
             id = "number_bomb",
@@ -283,9 +250,6 @@ object StarlightGamesCatalog {
             primaryActionLabel = "猜一个数字",
             tags = listOf("日常互动", "猜数字", "破冰"),
             promptPlaceholder = "输入 1–100 之间的数字…",
-            localFallbackPrompts = listOf(
-                "当前安全区间 1 ~ 100，试着报出一个数字缩小范围吧！",
-            ),
         ),
         DailyChatGameSpec(
             id = "idiom_relay",
@@ -296,9 +260,6 @@ object StarlightGamesCatalog {
             primaryActionLabel = "接下一句",
             tags = listOf("日常互动", "成语", "诗词", "飞花令"),
             promptPlaceholder = "输入成语或含关键字的诗句…",
-            localFallbackPrompts = listOf(
-                "起手词：「风和日丽」— 请接「丽」字开头的成语，或以「月」行飞花令。",
-            ),
         ),
         DailyChatGameSpec(
             id = "story_relay",
@@ -309,9 +270,6 @@ object StarlightGamesCatalog {
             primaryActionLabel = "续写下一句",
             tags = listOf("日常互动", "故事", "合作创作"),
             promptPlaceholder = "写下故事的下一句…",
-            localFallbackPrompts = listOf(
-                "开篇：「雨夜十一点，唱片机自己转了起来，窗台上多了一封没贴邮票的信…」",
-            ),
         ),
         DailyChatGameSpec(
             id = "emoji_charades",
@@ -322,9 +280,6 @@ object StarlightGamesCatalog {
             primaryActionLabel = "来一题猜词",
             tags = listOf("日常互动", "猜词", "脑洞"),
             promptPlaceholder = "输入你猜的词…",
-            localFallbackPrompts = listOf(
-                "谜面：🎹❄️☕🕯️ — 猜一个充满冬夜氛围的场景词！",
-            ),
         ),
     )
 
@@ -373,5 +328,9 @@ object StarlightGamesCatalog {
         "rummikub",
         "blokus",
         "mini_monopoly",
+        "doudizhu",
+        "paodekuai",
+        "chinese_checkers",
+        "starlight_duel",
     )
 }

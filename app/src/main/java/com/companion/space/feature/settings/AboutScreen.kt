@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1209,10 +1210,10 @@ private fun UpdateCheckCard(
                                                     enabled = apkVerificationState !is ApkVerificationUiState.Verifying,
                                                     shape = MaterialTheme.shapes.small,
                                                     border = BorderStroke(1.dp, colors.hairlineRim),
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .height(38.dp),
+                                                        .heightIn(min = 44.dp),
                                                 ) {
                                                     Text(
                                                         text = "选择已下载 APK 核对完整性",
@@ -1270,7 +1271,7 @@ private fun UpdateCheckCard(
                                         border = BorderStroke(1.dp, colors.accentBorder),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(42.dp),
+                                            .heightIn(min = 44.dp),
                                     ) {
                                         Text(
                                             text = "通过镜像加速源下载安装包",
@@ -1399,10 +1400,10 @@ private fun UpdateCheckCard(
                                     onClick = { onOpenUrl(result.releasesPageUrl) },
                                     shape = MaterialTheme.shapes.small,
                                     border = BorderStroke(1.dp, colors.coralAlertBorder),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(42.dp),
+                                        .heightIn(min = 44.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,

@@ -25,7 +25,7 @@ import com.companion.space.core.location.CoordinateSystemDetector
         GeofenceEventEntity::class,
         PendingTravelEventEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class CompanionDatabase : RoomDatabase() {
@@ -177,6 +177,15 @@ abstract class CompanionDatabase : RoomDatabase() {
         val MIGRATION_7_8: Migration = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE game_rounds (identity TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(identity))")
+            }
+        }
+
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE game_rounds ADD COLUMN round_number INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE game_rounds ADD COLUMN room_id TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE game_rounds ADD COLUMN recorded_at_ms INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_game_rounds_room_id` ON `game_rounds` (`room_id`)")
             }
         }
     }

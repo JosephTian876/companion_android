@@ -725,8 +725,8 @@ fun PairingScreen(
                                         OutlinedButton(
                                             onClick = { viewModel.fillFromDiscoveredGateway(gw) },
                                             shape = MaterialTheme.shapes.small,
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier.heightIn(min = 44.dp),
                                         ) {
                                             Text("填入", maxLines = 1, softWrap = false)
                                         }

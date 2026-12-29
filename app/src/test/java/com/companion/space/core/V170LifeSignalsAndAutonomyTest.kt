@@ -199,42 +199,50 @@ class V170LifeSignalsAndAutonomyTest {
         assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.eg.android.alipaygphone", masterOnly))
         assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.onepassword.android", masterOnly))
 
-        // Sensitive categories also require selection of the specific app.
+        // Enabling a sensitive category directly unlocks that category (no #7 AND double-lock),
+        // while keeping sensitive content strictly redacted (status-only).
         val categoriesOnly = masterOnly.copy(
             lifeSignalEnabledCategories = masterOnly.lifeSignalEnabledCategories +
                 LifeSignalCategory.SENSITIVE_IM.wireKey +
                 LifeSignalCategory.SENSITIVE_FINANCE.wireKey,
             lifeSignalDetailLevel = LifeSignalDetailLevel.FULL_RAW,
         )
-        assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.tencent.mm", categoriesOnly))
-        val userEnabledSensitive = categoriesOnly.copy(
-            lifeSignalCustomPackages = listOf("com.tencent.mm", "com.eg.android.alipaygphone"),
-        )
-        assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.tencent.mm", userEnabledSensitive))
-        assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.eg.android.alipaygphone", userEnabledSensitive))
+        assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.tencent.mm", categoriesOnly))
+        assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.eg.android.alipaygphone", categoriesOnly))
         val imInput = RawNotificationInput(
             notificationKey = "im_1",
             packageName = "com.tencent.mm",
             title = "小李",
             text = "晚上7点老地方见",
         )
-        val imSig = LifeCardRuleRegistry.extract(TieredPayloadExtractor.extract(imInput), userEnabledSensitive)
+        val imSig = LifeCardRuleRegistry.extract(TieredPayloadExtractor.extract(imInput), categoriesOnly)
         assertNotNull(imSig)
-        val imOut = LifeSignalDetailProjector.project(imSig!!, userEnabledSensitive)
+        val imOut = LifeSignalDetailProjector.project(imSig!!, categoriesOnly)
         assertNull(imOut.rawText)
         assertNull(imOut.rawTitle)
         assertNull(imOut.summary)
         assertTrue(imOut.appPackage.isBlank())
 
-        // Selecting a package cannot grant an unselected category.
+        // Adding a specific app to the custom allowlist works directly even without toggling categories,
+        // and still redacts raw notification content for sensitive/custom apps.
         val customAllowed = PrivacySettings(
             lifeSignalsEnabled = true,
             lifeSignalEnabledCategories = emptySet(),
             lifeSignalCustomPackages = listOf("com.icbc", "com.my.niche.campus.app"),
             lifeSignalDetailLevel = LifeSignalDetailLevel.FULL_RAW,
         )
-        assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.icbc", customAllowed))
+        assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.icbc", customAllowed))
         assertTrue(LifeCardRuleRegistry.isPackageAllowed("com.my.niche.campus.app", customAllowed))
+        val bankInput = RawNotificationInput(
+            notificationKey = "bank_1",
+            packageName = "com.icbc",
+            title = "工行提醒",
+            text = "尾号1234入账500元",
+        )
+        val bankSig = LifeCardRuleRegistry.extract(TieredPayloadExtractor.extract(bankInput), customAllowed)
+        assertNotNull(bankSig)
+        assertEquals("", bankSig!!.rawText)
+        assertNull(bankSig.summary)
         val customInput = RawNotificationInput(
             notificationKey = "custom_1",
             packageName = "com.my.niche.campus.app",

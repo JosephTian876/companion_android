@@ -40,7 +40,21 @@ enum class GameOrientationMode(
  * Typed payloads arriving over the origin-scoped `WebMessageCompat` (`CompanionWebMessage`) channel.
  */
 sealed interface GameWebMessage {
-    data class Finished(val outcome: String, val summary: String = "") : GameWebMessage
+    data class Finished(
+        val outcome: String,
+        val summary: String = "",
+        val roundNumber: Int = 0,
+    ) : GameWebMessage
+    data class RoundStarted(
+        val roomId: String = "",
+        val gameType: String = "",
+        val roundNumber: Int = 0,
+    ) : GameWebMessage
+    data class GameChanged(
+        val roomId: String = "",
+        val gameType: String,
+        val gameTitle: String = "",
+    ) : GameWebMessage
     data class Haptic(val emotion: HapticEmotion) : GameWebMessage
     data class ChatPreview(val sender: String, val text: String) : GameWebMessage
 }
@@ -218,7 +232,21 @@ object GameRoomBridge {
                 val rawOutcome = (root["outcome"] ?: root["winner"] ?: root["result"])?.jsonPrimitive?.contentOrNull.orEmpty()
                 val canonical = normalizeOutcome(rawOutcome) ?: return null
                 val summary = root["summary"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().take(1024)
-                GameWebMessage.Finished(outcome = canonical, summary = summary)
+                val roundNum = (root["round_number"] ?: root["roundNumber"])?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+                GameWebMessage.Finished(outcome = canonical, summary = summary, roundNumber = roundNum.coerceAtLeast(0))
+            }
+            "gc:round-started", "round_started" -> {
+                val roomId = (root["room_id"] ?: root["roomId"])?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val gameType = (root["game_type"] ?: root["gameType"])?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val roundNum = (root["round_number"] ?: root["roundNumber"])?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+                GameWebMessage.RoundStarted(roomId = roomId, gameType = gameType, roundNumber = roundNum.coerceAtLeast(0))
+            }
+            "gc:game-changed", "game_changed" -> {
+                val gameType = (root["game_type"] ?: root["gameType"])?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                if (gameType.isEmpty()) return null
+                val roomId = (root["room_id"] ?: root["roomId"])?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val gameTitle = (root["game_title"] ?: root["gameTitle"] ?: root["title"])?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                GameWebMessage.GameChanged(roomId = roomId, gameType = gameType, gameTitle = gameTitle)
             }
             "gc:haptic", "haptic", "perform_haptic", "trigger_haptic" -> {
                 val style = (root["style"] ?: root["kind"] ?: root["intensity"])?.jsonPrimitive?.contentOrNull
@@ -232,6 +260,16 @@ object GameRoomBridge {
             }
             else -> null
         }
+    }
+
+    /**
+     * Safely triggers an in-page WebUI modal button (e.g. `#guideButton` for 玩法指南 or
+     * `#profileButton` for 成就墙) even when the redundant outer `.topbar` header is trimmed.
+     */
+    fun buildClickElementScript(elementId: String): String {
+        val safeId = elementId.trim().filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+        if (safeId.isEmpty()) return ""
+        return "(function(){try{var el=document.getElementById('$safeId');if(el&&typeof el.click==='function'){el.click();}}catch(_){}})();"
     }
 
     /**
@@ -527,16 +565,12 @@ object GameRoomBridge {
 
     /**
      * Minimal chrome-trim stylesheet applied when external game-companion (`--gc-bg` / `v5.css` /
-     * `v4.css` / `games_v*.js` / `.mobile-tabs`) is active: preserves 100% of its native theme AND
-     * mobile `.mobile-tabs` (Game / Chat switcher) while trimming only the redundant brand header.
+     * `v4.css` / `games_v*.js` / `.mobile-tabs`) is active: trims only the redundant brand header
+     * without forcing `.mobile-tabs` visible over the newer floating chat drawer.
      */
     internal fun buildV051EmbedTrimCss(): String = """
         .gc-topbar:not(.mobile-tabs), .game-topbar:not(.mobile-tabs), header.topbar, header.room-header, .embed-hide, .brand-header {
           display: none !important;
-        }
-        .mobile-tabs {
-          display: flex !important;
-          visibility: visible !important;
         }
         .gc-shell, .game-shell, main.gc-main {
           padding-top: 6px !important;
@@ -1098,17 +1132,30 @@ object GameRoomBridge {
                 }
               }
 
-              function notifyFinished(outcomeOrWinner, summary) {
+              function forwardHostJson(payloadObj) {
+                var raw = JSON.stringify(payloadObj);
+                if (window.$WEB_MESSAGE_CHANNEL_NAME && typeof window.$WEB_MESSAGE_CHANNEL_NAME.postMessage === 'function') {
+                  try { window.$WEB_MESSAGE_CHANNEL_NAME.postMessage(raw); return true; } catch (_) {}
+                }
+                if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.postMessage === 'function') {
+                  try { window.$JS_BRIDGE_NAME.postMessage(raw); return true; } catch (_) {}
+                }
+                return false;
+              }
+
+              function notifyFinished(outcomeOrWinner, summary, roundNumber) {
                 if (reported) return;
                 var token = String(outcomeOrWinner || '').trim();
                 if (!token) return;
                 var safeSummary = String(summary || '').slice(0, 1024);
+                var safeRound = Number(roundNumber || 0) || 0;
                 if (window.$WEB_MESSAGE_CHANNEL_NAME && typeof window.$WEB_MESSAGE_CHANNEL_NAME.postMessage === 'function') {
                   try {
                     window.$WEB_MESSAGE_CHANNEL_NAME.postMessage(JSON.stringify({
                       type: 'gc:finished',
                       outcome: token,
-                      summary: safeSummary
+                      summary: safeSummary,
+                      round_number: safeRound
                     }));
                     reported = true;
                     stopObserver();
@@ -1123,21 +1170,66 @@ object GameRoomBridge {
                 }
               }
 
+              function startObserver() {
+                if (obs || !document.body) return;
+                obs = new MutationObserver(function(mutations) {
+                  if (reported) {
+                    stopObserver();
+                    return;
+                  }
+                  for (var i = 0; i < mutations.length; i++) {
+                    if (mutations[i].type === 'attributes') {
+                      inspectStructuredOutcome(mutations[i].target);
+                      if (reported) return;
+                      continue;
+                    }
+                    var added = mutations[i].addedNodes;
+                    if (added && added.length) {
+                      for (var j = 0; j < added.length; j++) {
+                        if (added[j].nodeType !== 1) continue;
+                        if (pendingNodes.length >= 64) { clearTimeout(throttleTimer); flushMutations(); }
+                        pendingNodes.push(added[j]);
+                      }
+                    }
+                  }
+                  if (pendingNodes.length > 0) {
+                    scheduleFlush();
+                  }
+                });
+                obs.observe(document.body, {
+                  childList: true, subtree: true, attributes: true,
+                  attributeFilter: ['data-game-outcome', 'data-game-result', 'data-winner']
+                });
+              }
+
               window.addEventListener('message', function(ev) {
                 if (ev.source !== window || ev.origin !== location.origin) return;
                 var d = ev.data;
                 if (!d) return;
                 if (d.type === 'companion_game_finished' || d.type === 'game_companion_finished' || d.type === 'gc:finished') {
-                  notifyFinished(d.outcome || d.winner || d.result || '', d.summary || '');
+                  notifyFinished(d.outcome || d.winner || d.result || '', d.summary || '', d.round_number || d.roundNumber || 0);
+                } else if (d.type === 'gc:round-started' || d.type === 'round_started') {
+                  reported = false;
+                  startObserver();
+                  forwardHostJson({
+                    type: 'gc:round-started',
+                    room_id: String(d.room_id || d.roomId || ''),
+                    game_type: String(d.game_type || d.gameType || ''),
+                    round_number: Number(d.round_number || d.roundNumber || 0) || 0
+                  });
+                } else if (d.type === 'gc:game-changed' || d.type === 'game_changed') {
+                  reported = false;
+                  startObserver();
+                  forwardHostJson({
+                    type: 'gc:game-changed',
+                    room_id: String(d.room_id || d.roomId || ''),
+                    game_type: String(d.game_type || d.gameType || ''),
+                    game_title: String(d.game_title || d.gameTitle || d.title || '')
+                  });
                 } else if (d.type === 'gc:haptic') {
                   emitHaptic(d.style || d.kind || d.intensity || 'tick');
                 } else if (d.type === 'gc:chat-preview' && d.text) {
-                  var msgPayload = JSON.stringify({ type: 'gc:chat-preview', sender: String(d.sender || ''), text: String(d.text || '').slice(0, 160) });
-                  if (window.$WEB_MESSAGE_CHANNEL_NAME && typeof window.$WEB_MESSAGE_CHANNEL_NAME.postMessage === 'function') {
-                    try { window.$WEB_MESSAGE_CHANNEL_NAME.postMessage(msgPayload); } catch (_) {}
-                  } else if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.postMessage === 'function') {
-                    try { window.$JS_BRIDGE_NAME.postMessage(msgPayload); } catch (_) {}
-                  }
+                  forwardHostJson({ type: 'gc:chat-preview', sender: String(d.sender || ''), text: String(d.text || '').slice(0, 160) });
                 }
               });
 
@@ -1149,7 +1241,8 @@ object GameRoomBridge {
                   || '';
                 if (raw) {
                   var summary = el.getAttribute('data-game-summary') || '';
-                  notifyFinished(raw, summary);
+                  var roundNum = Number(el.getAttribute('data-round-number') || 0) || 0;
+                  notifyFinished(raw, summary, roundNum);
                 }
               }
 
@@ -1186,35 +1279,8 @@ object GameRoomBridge {
                 throttleTimer = setTimeout(flushMutations, wait);
               }
 
-              obs = new MutationObserver(function(mutations) {
-                if (reported) {
-                  stopObserver();
-                  return;
-                }
-                for (var i = 0; i < mutations.length; i++) {
-                  if (mutations[i].type === 'attributes') {
-                    inspectStructuredOutcome(mutations[i].target);
-                    if (reported) return;
-                    continue;
-                  }
-                  var added = mutations[i].addedNodes;
-                  if (added && added.length) {
-                    for (var j = 0; j < added.length; j++) {
-                      if (added[j].nodeType !== 1) continue;
-                      if (pendingNodes.length >= 64) { clearTimeout(throttleTimer); flushMutations(); }
-                      pendingNodes.push(added[j]);
-                    }
-                  }
-                }
-                if (pendingNodes.length > 0) {
-                  scheduleFlush();
-                }
-              });
               if (document.body) {
-                obs.observe(document.body, {
-                  childList: true, subtree: true, attributes: true,
-                  attributeFilter: ['data-game-outcome', 'data-game-result', 'data-winner']
-                });
+                startObserver();
                 window.addEventListener('pagehide', stopObserver, { once: true });
               }
               scanResultContainers(null);

@@ -72,6 +72,23 @@ import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
 import kotlinx.coroutines.delay
 
+internal fun computeGamesListHeaderOffset(
+    embeddedInTogether: Boolean,
+    hasPendingLaunch: Boolean,
+    hasSearchPill: Boolean,
+    hasRecentlyPlayed: Boolean,
+    isLaunching: Boolean,
+    hasError: Boolean,
+): Int =
+    (if (!embeddedInTogether) 1 else 0) +
+        (if (hasPendingLaunch) 1 else 0) +
+        1 + // games_total_scoreboard
+        (if (hasSearchPill) 1 else 0) +
+        (if (hasRecentlyPlayed) 1 else 0) +
+        1 + // games_category_filters
+        (if (isLaunching) 1 else 0) +
+        (if (hasError) 1 else 0)
+
 @Composable
 fun GamesScreen(
     onOpenGameRoom: (gameType: String, title: String, roomUrl: String, roomId: String) -> Unit,
@@ -117,15 +134,21 @@ fun GamesScreen(
         val targetGameId = focusGameIdSignal?.second ?: return@LaunchedEffect
         if (state.games.isEmpty()) return@LaunchedEffect
         viewModel.selectCategory(GameCategory.ALL)
+        if (state.searchQuery.isNotBlank()) viewModel.clearSearchQuery()
         val idxInGames = state.games.indexOfFirst {
             it.canonicalKind.equals(targetGameId, ignoreCase = true) ||
                 it.gameType.equals(targetGameId, ignoreCase = true)
         }
         onConsumeFocusGameId()
         if (idxInGames >= 0) {
-            val headerOffset = (if (!embeddedInTogether) 1 else 0) + 2 +
-                (if (state.launchingGameType != null) 1 else 0) +
-                (if (state.errorMessage != null) 1 else 0)
+            val headerOffset = computeGamesListHeaderOffset(
+                embeddedInTogether = embeddedInTogether,
+                hasPendingLaunch = state.pendingLaunch != null,
+                hasSearchPill = state.totalCatalogCount > 12,
+                hasRecentlyPlayed = state.recentlyPlayedGames.isNotEmpty(),
+                isLaunching = state.launchingGameType != null,
+                hasError = state.errorMessage != null,
+            )
             runCatching { listState.animateScrollToItem((headerOffset + idxInGames).coerceAtLeast(0)) }
             highlightedGameId = state.games[idxInGames].gameType
             delay(1_260L)
@@ -297,6 +320,7 @@ fun GamesScreen(
                                 shape = MaterialTheme.shapes.small,
                                 color = colors.frostedCard,
                                 border = BorderStroke(1.dp, colors.accentBorder),
+                                modifier = Modifier.heightIn(min = 44.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -389,8 +413,8 @@ fun GamesScreen(
                                 onClick = viewModel::cancelGameLaunch,
                                 shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.accentBorder),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                                modifier = Modifier.height(36.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier.heightIn(min = 44.dp),
                             ) {
                                 Text(
                                     text = "取消准备",
@@ -444,8 +468,8 @@ fun GamesScreen(
                                 onClick = viewModel::clearError,
                                 shape = MaterialTheme.shapes.small,
                                 border = BorderStroke(1.dp, colors.coralAlertBorder),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                                modifier = Modifier.height(36.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.heightIn(min = 44.dp),
                             ) {
                                 Text(
                                     text = "知道了",
@@ -463,8 +487,8 @@ fun GamesScreen(
                                         containerColor = colors.accentPrimary,
                                         contentColor = colors.accentOnPrimary,
                                     ),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(36.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                    modifier = Modifier.heightIn(min = 44.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Refresh,
@@ -555,6 +579,14 @@ fun GamesScreen(
                     isCepSupported = state.isDailyChatCepSupported,
                     extensionsProbed = state.extensionsProbed,
                     onTriggerPlay = { input -> viewModel.triggerDailyChatGame(cardState.spec, userInput = input) },
+                    onTriggerAction = { action, input, params ->
+                        viewModel.triggerDailyChatGame(
+                            spec = cardState.spec,
+                            userInput = input,
+                            actionOverride = action,
+                            extraParams = params,
+                        )
+                    },
                     onHaptic = viewModel::performHaptic,
                 )
             }
@@ -582,11 +614,7 @@ fun GamesScreen(
                     draws = draws,
                     isLaunching = isLaunching,
                     onClick = { viewModel.launchGame(game) },
-                    onOpenOptions = if (game.supportsSideChoice) {
-                        { optionsSheetGame = game }
-                    } else {
-                        null
-                    },
+                    onOpenOptions = { optionsSheetGame = game },
                 )
             }
         }
@@ -616,6 +644,14 @@ fun GamesScreen(
                     isCepSupported = state.isDailyChatCepSupported,
                     extensionsProbed = state.extensionsProbed,
                     onTriggerPlay = { input -> viewModel.triggerDailyChatGame(cardState.spec, userInput = input) },
+                    onTriggerAction = { action, input, params ->
+                        viewModel.triggerDailyChatGame(
+                            spec = cardState.spec,
+                            userInput = input,
+                            actionOverride = action,
+                            extraParams = params,
+                        )
+                    },
                     onHaptic = viewModel::performHaptic,
                 )
             }
@@ -636,8 +672,8 @@ fun GamesScreen(
         GameLaunchOptionsSheet(
             game = target,
             roleName = state.roleName,
-            onConfirmLaunch = { side, difficulty ->
-                viewModel.launchGame(target, side = side, difficulty = difficulty)
+            onConfirmLaunch = { side, difficulty, aiFill ->
+                viewModel.launchGame(target, side = side, difficulty = difficulty, aiFill = aiFill)
             },
             onDismiss = { optionsSheetGame = null },
         )
@@ -980,7 +1016,7 @@ private fun GameCatalogCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
-                            contentDescription = "执子与难度选项",
+                            contentDescription = "开局选项",
                             tint = colors.accentPrimary,
                             modifier = Modifier.size(18.dp),
                         )

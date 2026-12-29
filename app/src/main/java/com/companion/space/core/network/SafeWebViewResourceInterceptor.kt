@@ -117,6 +117,7 @@ object SafeWebViewProxyHelper {
         val inGameAssetDir = path.startsWith("/game-assets/") ||
             path.contains("/game-assets/") ||
             path.startsWith("/game-proxy/assets/") ||
+            path.startsWith("/game-proxy/s/assets/") ||
             path.startsWith("/assets/")
         if (!inGameAssetDir) return false
         return path.endsWith(".js") ||

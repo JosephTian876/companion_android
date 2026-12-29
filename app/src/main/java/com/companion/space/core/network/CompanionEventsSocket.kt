@@ -65,6 +65,11 @@ sealed interface CompanionPushEvent {
     ) : CompanionPushEvent
     data class SceneUpdate(val rawPayloadJson: String) : CompanionPushEvent
     data class UiPrefsUpdated(val rawPayloadJson: String) : CompanionPushEvent
+    data class GameCompanionEvent(
+        val eventType: String,
+        val gameId: String,
+        val rawPayloadJson: String,
+    ) : CompanionPushEvent
 }
 
 /**
@@ -146,6 +151,8 @@ class CompanionEventsSocket private constructor(
     @Volatile
     private var unauthorizedRecoverProvider: (suspend (String) -> String?)? = null
     @Volatile
+    private var sessionPairedProvider: (() -> Boolean)? = null
+    @Volatile
     private var lastNetworkFingerprint: String? = null
 
     @Volatile
@@ -222,6 +229,7 @@ class CompanionEventsSocket private constructor(
         baseUrl: String,
         onUnauthorizedRecover: (suspend (String) -> String?)? = null,
         observeNetwork: Boolean = true,
+        isSessionPaired: (() -> Boolean)? = null,
         sessionTokenProvider: suspend () -> String?,
     ) {
         val cleanBase = PrivateNetworkPolicy.normalizeBaseUrl(baseUrl)
@@ -236,6 +244,7 @@ class CompanionEventsSocket private constructor(
         currentBaseUrl = cleanBase
         tokenProvider = sessionTokenProvider
         unauthorizedRecoverProvider = onUnauthorizedRecover
+        sessionPairedProvider = isSessionPaired
         consecutiveAuthFailures.set(0)
         if (observeNetwork) registerNetworkCallback() else unregisterNetworkCallback()
 
@@ -263,6 +272,7 @@ class CompanionEventsSocket private constructor(
         backoffJob = null
         tokenProvider = null
         unauthorizedRecoverProvider = null
+        sessionPairedProvider = null
         currentBaseUrl = ""
         activeSocket?.close(1000, "client_stop")
         activeSocket = null
@@ -312,6 +322,7 @@ class CompanionEventsSocket private constructor(
 
     internal fun isWaitingForBackoff(): Boolean =
         backoffJob?.let { it === reconnectJob && it.isActive } == true
+    internal fun isRunningForTest(): Boolean = running.get()
     internal fun currentRetryCount(): Int = retryCount.get()
     internal fun lastBackoffDelayMs(): Long = lastScheduledDelayMs
     internal fun wakeCount(): Int = networkWakeCount.get()
@@ -330,7 +341,14 @@ class CompanionEventsSocket private constructor(
                 ?: runCatching { tokenProvider?.invoke() }.getOrNull()
             if (!isActive || !running.get()) return@launch
             if (token.isNullOrBlank()) {
-                stop()
+                val stillPaired = runCatching { sessionPairedProvider?.invoke() == true }.getOrDefault(false)
+                if (stillPaired && running.get() && !disabledForV1.get()) {
+                    // Session token expired while offline/roaming: keep the socket loop alive with
+                    // exponential backoff so network recovery can refresh the token and reconnect.
+                    scheduleReconnect()
+                } else {
+                    stop()
+                }
                 return@launch
             }
             val wsUrl = toEventsWsUrl(currentBaseUrl)
@@ -412,13 +430,24 @@ class CompanionEventsSocket private constructor(
                         if (!isActive) return@launch
                         if (!repairedToken.isNullOrBlank() && running.get() && !disabledForV1.get()) {
                             connectAsync(explicitTokenOverride = repairedToken)
+                        } else if (runCatching { sessionPairedProvider?.invoke() == true }.getOrDefault(false) &&
+                            running.get() && !disabledForV1.get()
+                        ) {
+                            consecutiveAuthFailures.set(0)
+                            scheduleReconnect()
                         } else {
                             running.set(false)
                         }
                     }
                     return
                 }
-                running.set(false)
+                if (runCatching { sessionPairedProvider?.invoke() == true }.getOrDefault(false) &&
+                    running.get() && !disabledForV1.get()
+                ) {
+                    scheduleReconnect()
+                } else {
+                    running.set(false)
+                }
                 return
             }
 
@@ -461,7 +490,21 @@ class CompanionEventsSocket private constructor(
             ?: return null
         val dataObj = (root["data"] as? JsonObject) ?: (root["payload"] as? JsonObject)
 
-        return when (normalizeEventType(type)) {
+        val normalizedType = normalizeEventType(type)
+        if (normalizedType.startsWith("ext.game_companion.")) {
+            val payload = dataObj ?: root
+            val gameId = (payload["game_id"] as? JsonPrimitive)?.contentOrNull
+                ?: (payload["gameId"] as? JsonPrimitive)?.contentOrNull
+                ?: (root["game_id"] as? JsonPrimitive)?.contentOrNull
+                ?: ""
+            return CompanionPushEvent.GameCompanionEvent(
+                eventType = normalizedType,
+                gameId = gameId.trim(),
+                rawPayloadJson = payload.toString(),
+            )
+        }
+
+        return when (normalizedType) {
             "map_changed" -> {
                 val data = dataObj?.get("payload") as? JsonObject ?: dataObj ?: return null
                 fun field(name: String) = (data[name] as? JsonPrimitive)?.contentOrNull.orEmpty()

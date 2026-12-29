@@ -366,13 +366,18 @@ internal fun ConnectionAlertCard(
                     color = colors.textSecondary,
                 )
                 if (isOffline && onOpenSettings != null) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "前往设置查看线路诊断 →",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = colors.accentPrimary,
-                        modifier = Modifier.clickable(onClick = onOpenSettings),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .clickable(onClick = onOpenSettings),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = "前往设置查看线路诊断 →",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.accentPrimary,
+                        )
+                    }
                 }
             }
             Button(
@@ -382,8 +387,8 @@ internal fun ConnectionAlertCard(
                     containerColor = colors.accentPrimary,
                     contentColor = colors.accentOnPrimary,
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                modifier = Modifier.height(40.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.heightIn(min = 44.dp),
             ) {
                 if (isRecoveryState) {
                     Icon(

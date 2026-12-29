@@ -42,12 +42,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Refresh
@@ -118,8 +120,11 @@ fun GameRoomScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentMatch by viewModel.matchState.collectAsStateWithLifecycle()
     val activeRoomUrl = currentMatch.roomUrl.ifBlank { roomUrl }
+    var activeGameType by remember(gameType) { mutableStateOf(gameType) }
+    var activeGameTitle by remember(gameTitle) { mutableStateOf(gameTitle) }
     var webRefreshKey by remember { mutableIntStateOf(0) }
     var showExitConfirm by remember { mutableStateOf(false) }
+    var showForceRematchConfirm by remember { mutableStateOf(false) }
     var hasExited by remember { mutableStateOf(false) }
     val activeRoomId = remember(currentMatch.roomId, roomId, activeRoomUrl) {
         currentMatch.roomId.ifBlank { roomId }.ifBlank { GameRoomBridge.extractRoomId(activeRoomUrl) }
@@ -134,7 +139,7 @@ fun GameRoomScreen(
     // Immersive Fullscreen + Orientation Lock (Portrait / Landscape / Auto)
     var isImmersiveFullscreen by rememberSaveable { mutableStateOf(false) }
     var orientationMode by rememberSaveable { mutableStateOf(GameOrientationMode.AUTO) }
-    val isWideBoardGame = remember(gameType) { GameRoomBridge.isWideBoardRecommended(gameType) }
+    val isWideBoardGame = remember(activeGameType) { GameRoomBridge.isWideBoardRecommended(activeGameType) }
 
     // AudioFocus + Manual Mute + Lifecycle Pause coordination
     var userMuted by rememberSaveable { mutableStateOf(false) }
@@ -168,7 +173,8 @@ fun GameRoomScreen(
 
     val latestActiveRoomUrl by rememberUpdatedState(activeRoomUrl)
     val latestActiveRoomId by rememberUpdatedState(activeRoomId)
-    val latestGameType by rememberUpdatedState(gameType)
+    val latestGameType by rememberUpdatedState(activeGameType)
+    val latestGameTitle by rememberUpdatedState(activeGameTitle)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     val audioFocusCoordinator = remember(context) {
@@ -320,23 +326,64 @@ fun GameRoomScreen(
         onDispose { activeDocument.set(false) }
     }
 
+    val messageDedup = remember {
+        object {
+            @Volatile var lastHapticMs: Long = 0L
+            @Volatile var lastHaptic: HapticEmotion? = null
+            @Volatile var lastChatMs: Long = 0L
+            @Volatile var lastChatKey: String = ""
+        }
+    }
+
     fun handleIncomingGameMessage(rawJson: String) {
         if (!activeDocument.get() || hasExited || teardownGuard.isNotified) return
+        val nowMs = android.os.SystemClock.elapsedRealtime()
         when (val msg = GameRoomBridge.parseGameWebMessage(rawJson)) {
             is GameWebMessage.Finished -> {
                 mainHandler.post {
                     if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
                         viewModel.recordAutomaticMatchResult(
-                            latestActiveRoomId,
-                            gameType,
-                            gameTitle,
-                            msg.outcome,
-                            msg.summary,
+                            roomId = latestActiveRoomId,
+                            gameType = latestGameType,
+                            gameTitle = latestGameTitle,
+                            rawWinner = msg.outcome,
+                            summary = msg.summary,
+                            roundNumber = msg.roundNumber,
+                        )
+                    }
+                }
+            }
+            is GameWebMessage.RoundStarted -> {
+                mainHandler.post {
+                    if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
+                        viewModel.onRoundStarted(
+                            roomId = msg.roomId.ifBlank { latestActiveRoomId },
+                            roundNumber = msg.roundNumber,
+                        )
+                    }
+                }
+            }
+            is GameWebMessage.GameChanged -> {
+                mainHandler.post {
+                    if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
+                        activeGameType = msg.gameType
+                        activeGameTitle = msg.gameTitle.ifBlank {
+                            StarlightGamesCatalog.webUiById[msg.gameType.substringAfter(':').lowercase()]?.title
+                                ?: latestGameTitle
+                        }
+                        viewModel.onGameChanged(
+                            roomId = msg.roomId.ifBlank { latestActiveRoomId },
+                            newGameType = msg.gameType,
                         )
                     }
                 }
             }
             is GameWebMessage.Haptic -> {
+                if (msg.emotion == messageDedup.lastHaptic && (nowMs - messageDedup.lastHapticMs) in 0L..45L) {
+                    return
+                }
+                messageDedup.lastHaptic = msg.emotion
+                messageDedup.lastHapticMs = nowMs
                 mainHandler.post {
                     if (activeDocument.get() && !hasExited) {
                         viewModel.performHaptic(msg.emotion)
@@ -344,6 +391,12 @@ fun GameRoomScreen(
                 }
             }
             is GameWebMessage.ChatPreview -> {
+                val key = "${msg.sender}\u0000${msg.text}"
+                if (key == messageDedup.lastChatKey && (nowMs - messageDedup.lastChatMs) in 0L..250L) {
+                    return
+                }
+                messageDedup.lastChatKey = key
+                messageDedup.lastChatMs = nowMs
                 mainHandler.post {
                     if (activeDocument.get() && !hasExited) {
                         chatPreviewBanner = msg
@@ -367,7 +420,13 @@ fun GameRoomScreen(
                 }
                 return mainHandler.post {
                     if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
-                        viewModel.recordAutomaticMatchResult(latestActiveRoomId, gameType, gameTitle, winner, summary)
+                        viewModel.recordAutomaticMatchResult(
+                            roomId = latestActiveRoomId,
+                            gameType = latestGameType,
+                            gameTitle = latestGameTitle,
+                            rawWinner = winner,
+                            summary = summary,
+                        )
                     }
                 }
             }
@@ -376,6 +435,12 @@ fun GameRoomScreen(
             fun performHaptic(style: String?): Boolean {
                 if (!activeDocument.get() || hasExited) return false
                 val emotion = GameRoomBridge.mapHapticStyleToEmotion(style)
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (emotion == messageDedup.lastHaptic && (nowMs - messageDedup.lastHapticMs) in 0L..45L) {
+                    return true
+                }
+                messageDedup.lastHaptic = emotion
+                messageDedup.lastHapticMs = nowMs
                 return mainHandler.post {
                     if (activeDocument.get() && !hasExited) {
                         viewModel.performHaptic(emotion)
@@ -392,7 +457,7 @@ fun GameRoomScreen(
         }
     }
 
-    val isCanvasDragGame = remember(gameType) { GameRoomBridge.isCanvasDragGame(gameType) }
+    val isCanvasDragGame = remember(activeGameType) { GameRoomBridge.isCanvasDragGame(activeGameType) }
 
     fun toggleLiteModeHot() {
         val next = !liteUiMode
@@ -436,13 +501,29 @@ fun GameRoomScreen(
         }
     }
 
-    fun startRematch() {
+    fun triggerWebElementClick(elementId: String) {
+        viewModel.performHaptic(HapticEmotion.TAB_TICK)
+        val script = GameRoomBridge.buildClickElementScript(elementId)
+        if (script.isNotBlank()) {
+            gameWebViewRef?.let { wv ->
+                runCatching { wv.evaluateJavascript(script, null) }
+            }
+        }
+    }
+
+    fun startRematch(force: Boolean = false) {
         viewModel.createRematchRoom(
-            gameType = gameType,
-            gameTitle = gameTitle,
+            gameType = latestGameType,
+            gameTitle = latestGameTitle,
             roomId = activeRoomId,
-            onRoomReadyWithId = { newUrl, newRoomId ->
-                viewModel.changeActiveRoom(newUrl, sameRound = false, roomId = newRoomId)
+            force = force,
+            onRoomReadyDetailed = { newUrl, newRoomId, roundNumber ->
+                viewModel.changeActiveRoom(
+                    url = newUrl,
+                    sameRound = false,
+                    roomId = newRoomId,
+                    roundNumber = roundNumber,
+                )
                 webRefreshKey++
             },
         )
@@ -517,7 +598,7 @@ fun GameRoomScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
-                                text = gameTitle.ifBlank { "互动对局" },
+                                text = activeGameTitle.ifBlank { "互动对局" },
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary,
                                 maxLines = 1,
@@ -606,11 +687,29 @@ fun GameRoomScreen(
                             onClick = ::toggleLiteModeHot,
                         )
                         RoomControlPill(
+                            icon = Icons.AutoMirrored.Rounded.MenuBook,
+                            label = "玩法",
+                            active = false,
+                            onClick = { triggerWebElementClick("guideButton") },
+                        )
+                        RoomControlPill(
+                            icon = Icons.Rounded.EmojiEvents,
+                            label = "成就",
+                            active = false,
+                            onClick = { triggerWebElementClick("profileButton") },
+                        )
+                        RoomControlPill(
                             icon = Icons.Rounded.Refresh,
                             label = if (state.isCreatingRematch) "重开中…" else "重开一局",
                             active = false,
                             enabled = !state.isCreatingRematch,
-                            onClick = ::startRematch,
+                            onClick = {
+                                if (finishedResult == null) {
+                                    showForceRematchConfirm = true
+                                } else {
+                                    startRematch(force = false)
+                                }
+                            },
                         )
                     }
                 }
@@ -786,8 +885,8 @@ fun GameRoomScreen(
                                             onOpenNoteEditor?.invoke(savedNoteId)
                                         } else {
                                             viewModel.saveMatchResultToJournal(
-                                                gameType = gameType,
-                                                gameTitle = gameTitle,
+                                                gameType = latestGameType,
+                                                gameTitle = latestGameTitle,
                                                 outcome = result.outcome,
                                                 summary = result.summary,
                                             )
@@ -818,7 +917,7 @@ fun GameRoomScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(message, color = colors.coralAlert, modifier = Modifier.weight(1f))
                                     if (!currentMatch.recorded) {
-                                        TextButton(onClick = { viewModel.recordCurrentRound(gameType, gameTitle) }) {
+                                        TextButton(onClick = { viewModel.recordCurrentRound(latestGameType, latestGameTitle) }) {
                                             Text("重试记录")
                                         }
                                     }
@@ -829,7 +928,7 @@ fun GameRoomScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Button(
-                                    onClick = ::startRematch,
+                                    onClick = { startRematch(force = false) },
                                     enabled = !state.isCreatingRematch,
                                     shape = MaterialTheme.shapes.small,
                                     colors = ButtonDefaults.buttonColors(
@@ -963,6 +1062,51 @@ fun GameRoomScreen(
                 }
             }
         }
+    }
+
+    if (showForceRematchConfirm && !hasExited) {
+        AlertDialog(
+            onDismissRequest = { showForceRematchConfirm = false },
+            containerColor = colors.frostedCardStrong,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            shape = MaterialTheme.shapes.extraLarge,
+            title = {
+                Text(
+                    text = "确定重开这一局吗？",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                )
+            },
+            text = {
+                Text(
+                    text = "当前对局尚未结束，重开将清空本局进度并立即开启新一局。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showForceRematchConfirm = false
+                        startRematch(force = true)
+                    },
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentPrimary,
+                        contentColor = colors.accentOnPrimary,
+                    ),
+                ) {
+                    Text("确认重开", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showForceRematchConfirm = false },
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Text("继续本局", color = colors.textSecondary, maxLines = 1, softWrap = false)
+                }
+            },
+        )
     }
 
     if (showExitConfirm && !hasExited) {

@@ -1105,6 +1105,7 @@ data class RoomCreateResult(
     val uncertain: Boolean = false,
     @SerialName("expires_at") val expiresAt: Double? = null,
     @SerialName("request_id") val requestId: String = "",
+    @SerialName("round_number") val roundNumber: Int = 1,
 ) {
     val resolvedUrl: String get() = url.ifBlank { joinUrl }.ifBlank { roomUrl }
 }
@@ -1149,6 +1150,7 @@ data class GameRoomCreateRequest(
     @SerialName("request_id") val requestId: String,
     val side: String? = null,
     val difficulty: String? = null,
+    @SerialName("ai_fill") val aiFill: Boolean? = null,
 )
 
 @Serializable
@@ -1158,6 +1160,7 @@ data class HandoffOffer(
     val url: String = "",
     @SerialName("invitation_id") val invitationId: String = "",
     @SerialName("expires_at") val expiresAt: Double = 0.0,
+    @SerialName("game_type") val gameType: String = "",
 )
 
 @Serializable

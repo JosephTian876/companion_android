@@ -648,9 +648,9 @@ class V120MapAndGamesUpgradeTest {
         assertFalse(card.isLiveServerResult)
         assertTrue("404 must surface honest unavailable notice instead of fake fortune", card.isServerUnavailableNotice)
         assertEquals("聊天可玩", card.resultBadge)
-        assertFalse(
-            "Fake warm-paper fallback prompt must NOT appear on 404",
-            fortuneSpec.localFallbackPrompts.any { card.resultBody.contains(it) },
+        assertTrue(
+            "Honest unavailable notice must guide user to chat play on 404",
+            card.resultBody.contains("聊天") && card.resultBody.contains(fortuneSpec.title),
         )
         job.cancel()
     }
