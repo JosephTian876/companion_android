@@ -299,7 +299,7 @@ fun CompanionNavHost(
         return request
     }
 
-    LaunchedEffect(incomingAction, effectiveMapEnabled) {
+    LaunchedEffect(incomingAction, effectiveMapEnabled, effectiveGamesEnabled) {
         val action = incomingAction ?: return@LaunchedEffect
         when (action) {
             IncomingAppAction.OpenLocationPrivacy -> {

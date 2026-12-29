@@ -468,6 +468,7 @@ class CompanionEventsSocket private constructor(
             delay(delayMs)
             synchronized(this@CompanionEventsSocket) {
                 if (coroutineContext[Job] === reconnectJob && isActive && running.get() && !disabledForV1.get()) {
+                    consecutiveAuthFailures.set(0)
                     connectAsync()
                 }
             }

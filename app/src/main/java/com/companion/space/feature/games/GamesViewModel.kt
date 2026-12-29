@@ -566,11 +566,13 @@ class GamesViewModel private constructor(
                     put("input", JsonPrimitive(trimmedInput))
                     put("text", JsonPrimitive(trimmedInput))
                     put("content", JsonPrimitive(trimmedInput))
-                    if (spec.id == "telepathy_sync" || innerAction == "answer") {
+                    if ((spec.id == "telepathy_sync" && innerAction.isNullOrBlank()) || innerAction == "answer") {
                         put("action", JsonPrimitive("answer"))
-                        put("answer", JsonPrimitive(trimmedInput))
+                        if ("answer" !in extraParams) {
+                            put("answer", JsonPrimitive(trimmedInput))
+                        }
                     }
-                    if (spec.id == "number_bomb") {
+                    if (spec.id == "number_bomb" && "guess" !in extraParams && "number" !in extraParams) {
                         val parsedInt = trimmedInput.toIntOrNull()
                         if (parsedInt != null) {
                             put("guess", JsonPrimitive(parsedInt))
@@ -578,13 +580,13 @@ class GamesViewModel private constructor(
                         } else {
                             put("guess", JsonPrimitive(trimmedInput))
                         }
-                    } else if (spec.id == "emoji_charades") {
+                    } else if (spec.id == "emoji_charades" && "guess" !in extraParams) {
                         put("guess", JsonPrimitive(trimmedInput))
                     }
-                    if (spec.id == "idiom_relay") {
+                    if (spec.id == "idiom_relay" && "idiom" !in extraParams) {
                         put("idiom", JsonPrimitive(trimmedInput))
                     }
-                    if (spec.id == "surprise_box") {
+                    if (spec.id == "surprise_box" && "note" !in extraParams) {
                         put("note", JsonPrimitive(trimmedInput))
                     }
                 }

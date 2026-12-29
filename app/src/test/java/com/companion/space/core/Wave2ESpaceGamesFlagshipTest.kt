@@ -357,6 +357,7 @@ class Wave2ESpaceGamesFlagshipTest {
         assertTrue(polishScript.contains("gc:round-started"))
         assertTrue(polishScript.contains("gc:game-changed"))
         assertTrue(polishScript.contains("obs.disconnect()"))
+        assertTrue(polishScript.contains("data-game-outcome-restored"))
 
         assertTrue(GameRoomBridge.isWideBoardRecommended("doudizhu"))
         assertTrue(GameRoomBridge.isWideBoardRecommended("paodekuai"))
@@ -782,6 +783,112 @@ class Wave2ESpaceGamesFlagshipTest {
             fastLanServer.shutdown()
             dsScope.cancel()
             tempDir.deleteRecursively()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Round 2 Remediation: Non-Submit Quick Actions + 401 Recovery Re-arm
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun dailyChatNonSubmitQuickActions_neverClobberActionOrExplicitParams() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val captured = mutableListOf<Pair<String, JsonObject>>()
+            val companionRepo = mockk<CompanionRepository>(relaxed = true)
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.gatewayStatus } returns MutableStateFlow(null)
+            every { companionRepo.gameProviders } returns MutableStateFlow(setOf("game_companion"))
+            every { companionRepo.gameCompanionCepActions } returns MutableStateFlow(setOf("chat_games.play"))
+            every { companionRepo.extensionsProbed } returns MutableStateFlow(true)
+            every { companionRepo.gameCompanionLiveEvents } returns emptyFlow()
+            coEvery {
+                companionRepo.invokeExtensionAction("game_companion", any(), any())
+            } answers {
+                captured += arg<String>(1) to arg<JsonObject>(2)
+                GatewayResult.Success(buildJsonObject { put("ok", JsonPrimitive(true)) })
+            }
+            val togetherRepo = mockk<TogetherRepository>(relaxed = true)
+            every { togetherRepo.gameStats } returns MutableStateFlow(emptyList())
+            val privacyRepo = mockk<PrivacySettingsRepository>(relaxed = true)
+            every { privacyRepo.settings } returns MutableStateFlow(PrivacySettings())
+
+            val vm = GamesViewModel(
+                companionRepository = companionRepo,
+                togetherRepository = togetherRepo,
+                privacySettingsRepository = privacyRepo,
+                hapticEngine = noOpHaptics,
+            )
+
+            // 1. Explicit action="start" on telepathy_sync MUST NOT be overwritten to "answer" even if draft text was present!
+            vm.triggerDailyChatGame(
+                spec = StarlightGamesCatalog.dailyChatById.getValue("telepathy_sync"),
+                actionOverride = "start",
+                userInput = "未发送的草稿",
+            )
+            advanceUntilIdle()
+            assertEquals("start", captured.last().second["action"]?.jsonPrimitive?.content)
+
+            // 2. Explicit extraParams guess=50 on number_bomb MUST NOT be overwritten by stale input!
+            vm.triggerDailyChatGame(
+                spec = StarlightGamesCatalog.dailyChatById.getValue("number_bomb"),
+                actionOverride = "guess",
+                userInput = "99",
+                extraParams = buildJsonObject {
+                    put("guess", JsonPrimitive(50))
+                    put("number", JsonPrimitive(50))
+                },
+            )
+            advanceUntilIdle()
+            assertEquals("50", captured.last().second["guess"]?.jsonPrimitive?.content)
+            assertEquals("50", captured.last().second["number"]?.jsonPrimitive?.content)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun companionEventsSocket_rearmsUnauthorizedRecoveryAfterBackoffOnRepeated401() = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse().setResponseCode(401).setBody("""{"ok":false,"error":"unauthorized"}""")
+            }
+        }
+        server.start()
+        val recoverCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val socket = CompanionEventsSocket(
+            okHttpClient = OkHttpClient(),
+            json = testJson,
+            hostValidator = IoHostValidator(),
+            randomSource = { 0.0 },
+        )
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            socket.start(
+                baseUrl = baseUrl,
+                observeNetwork = false,
+                isSessionPaired = { true },
+                sessionTokenProvider = { "stale_token" },
+                onUnauthorizedRecover = { _ ->
+                    val count = recoverCount.incrementAndGet()
+                    "repaired_token_$count"
+                },
+            )
+            // First 401 -> recoverCount=1 -> immediate retry gets 2nd 401 -> backoff ~1500ms ->
+            // timer resets consecutiveAuthFailures -> next 401 MUST invoke recoverCount=2!
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (recoverCount.get() < 2 && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(100L)
+            }
+            assertTrue(
+                "Expected onUnauthorizedRecover to re-arm after backoff on repeated 401 (got ${recoverCount.get()})",
+                recoverCount.get() >= 2,
+            )
+        } finally {
+            socket.stop()
+            server.shutdown()
         }
     }
 }

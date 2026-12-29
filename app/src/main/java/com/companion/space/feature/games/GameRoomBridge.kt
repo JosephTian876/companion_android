@@ -1235,6 +1235,7 @@ object GameRoomBridge {
 
               function inspectStructuredOutcome(el) {
                 if (!el || reported || !el.getAttribute) return;
+                if (el.getAttribute('data-game-outcome-restored') === '1') return;
                 var raw = el.getAttribute('data-game-outcome')
                   || el.getAttribute('data-game-result')
                   || el.getAttribute('data-winner')

@@ -1141,13 +1141,16 @@ fun DailyChatFlipCard(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 remainingActions.forEach { qa ->
+                                    val consumesDraft = qa.action.equals(cardState.submitAction, ignoreCase = true) &&
+                                        qa.params.isEmpty()
+                                    val triggerQuickAction: () -> Unit = {
+                                        val toSend = if (consumesDraft) draftInput.trim() else ""
+                                        if (consumesDraft && toSend.isNotBlank()) draftInput = ""
+                                        dispatchAction(qa.action, toSend, qa.params)
+                                    }
                                     when (qa.style.lowercase()) {
                                         "primary" -> Button(
-                                            onClick = {
-                                                val toSend = draftInput.trim()
-                                                if (toSend.isNotBlank()) draftInput = ""
-                                                dispatchAction(qa.action, toSend, qa.params)
-                                            },
+                                            onClick = triggerQuickAction,
                                             enabled = !cardState.isLoading,
                                             shape = MaterialTheme.shapes.small,
                                             colors = ButtonDefaults.buttonColors(
@@ -1164,10 +1167,28 @@ fun DailyChatFlipCard(
                                                 softWrap = false,
                                             )
                                         }
+                                        "danger" -> OutlinedButton(
+                                            onClick = triggerQuickAction,
+                                            enabled = !cardState.isLoading,
+                                            shape = MaterialTheme.shapes.small,
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = colors.coralAlertSoft,
+                                                contentColor = colors.coralAlert,
+                                            ),
+                                            border = BorderStroke(1.dp, colors.coralAlertBorder),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier.heightIn(min = 44.dp),
+                                        ) {
+                                            Text(
+                                                text = qa.label,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.coralAlert,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                         "ghost" -> Surface(
-                                            onClick = {
-                                                dispatchAction(qa.action, "", qa.params)
-                                            },
+                                            onClick = triggerQuickAction,
                                             enabled = !cardState.isLoading,
                                             shape = MaterialTheme.shapes.small,
                                             color = colors.surfaceElevated,
@@ -1188,11 +1209,7 @@ fun DailyChatFlipCard(
                                             }
                                         }
                                         else -> OutlinedButton(
-                                            onClick = {
-                                                val toSend = draftInput.trim()
-                                                if (toSend.isNotBlank()) draftInput = ""
-                                                dispatchAction(qa.action, toSend, qa.params)
-                                            },
+                                            onClick = triggerQuickAction,
                                             enabled = !cardState.isLoading,
                                             shape = MaterialTheme.shapes.small,
                                             border = BorderStroke(1.dp, colors.accentBorder),

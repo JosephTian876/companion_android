@@ -121,8 +121,8 @@ fun GameRoomScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentMatch by viewModel.matchState.collectAsStateWithLifecycle()
     val activeRoomUrl = currentMatch.roomUrl.ifBlank { roomUrl }
-    var activeGameType by remember(gameType) { mutableStateOf(gameType) }
-    var activeGameTitle by remember(gameTitle) { mutableStateOf(gameTitle) }
+    var activeGameType by rememberSaveable(gameType) { mutableStateOf(gameType) }
+    var activeGameTitle by rememberSaveable(gameTitle) { mutableStateOf(gameTitle) }
     var webRefreshKey by remember { mutableIntStateOf(0) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var showForceRematchConfirm by remember { mutableStateOf(false) }
