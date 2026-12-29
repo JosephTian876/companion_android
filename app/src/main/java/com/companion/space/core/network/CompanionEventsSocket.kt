@@ -425,20 +425,23 @@ class CompanionEventsSocket private constructor(
             if (code == 401 || code == 403) {
                 val recover = unauthorizedRecoverProvider
                 if (recover != null && running.get() && consecutiveAuthFailures.incrementAndGet() <= 1) {
-                    reconnectJob?.cancel()
-                    reconnectJob = scope.launch {
-                        val failedToken = webSocket.request().header("X-Companion-Mobile-Token").orEmpty()
-                        val repairedToken = runCatching { recover(failedToken) }.getOrNull()
-                        if (!isActive) return@launch
-                        if (!repairedToken.isNullOrBlank() && running.get() && !disabledForV1.get()) {
-                            connectAsync(explicitTokenOverride = repairedToken)
-                        } else if (runCatching { sessionPairedProvider?.invoke() == true }.getOrDefault(false) &&
-                            running.get() && !disabledForV1.get()
-                        ) {
-                            consecutiveAuthFailures.set(0)
-                            scheduleReconnect()
-                        } else {
-                            running.set(false)
+                    synchronized(this@CompanionEventsSocket) {
+                        if (!running.get() || disabledForV1.get()) return
+                        reconnectJob?.cancel()
+                        reconnectJob = scope.launch {
+                            val failedToken = webSocket.request().header("X-Companion-Mobile-Token").orEmpty()
+                            val repairedToken = runCatching { recover(failedToken) }.getOrNull()
+                            if (!isActive) return@launch
+                            if (!repairedToken.isNullOrBlank() && running.get() && !disabledForV1.get()) {
+                                connectAsync(explicitTokenOverride = repairedToken)
+                            } else if (runCatching { sessionPairedProvider?.invoke() == true }.getOrDefault(false) &&
+                                running.get() && !disabledForV1.get()
+                            ) {
+                                consecutiveAuthFailures.set(0)
+                                scheduleReconnect()
+                            } else {
+                                running.set(false)
+                            }
                         }
                     }
                     return

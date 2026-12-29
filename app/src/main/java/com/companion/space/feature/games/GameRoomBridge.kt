@@ -1037,6 +1037,9 @@ object GameRoomBridge {
         """.trimIndent()
     }
 
+    fun buildResetOutcomeObserverScript(): String =
+        "(function(){try{if(typeof window.__gcResetOutcomeObserver==='function'){window.__gcResetOutcomeObserver();}}catch(_){}})();"
+
     /**
      * Builds the non-destructive Botanical theme + persona replacement + throttled reflow-free
      * automatic match-result observer JS injected on trusted same-origin game rooms.
@@ -1243,6 +1246,12 @@ object GameRoomBridge {
                   attributeFilter: ['data-game-outcome', 'data-game-result', 'data-winner']
                 });
               }
+
+              window.__gcResetOutcomeObserver = function() {
+                reported = false;
+                startObserver();
+                replacePartnerLabels(document.body);
+              };
 
               window.addEventListener('message', function(ev) {
                 if (ev.source !== window || ev.origin !== location.origin) return;

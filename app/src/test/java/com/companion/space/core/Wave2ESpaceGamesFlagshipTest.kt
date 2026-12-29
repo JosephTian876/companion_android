@@ -358,6 +358,8 @@ class Wave2ESpaceGamesFlagshipTest {
         assertTrue(polishScript.contains("gc:game-changed"))
         assertTrue(polishScript.contains("obs.disconnect()"))
         assertTrue(polishScript.contains("data-game-outcome-restored"))
+        assertTrue(polishScript.contains("window.__gcResetOutcomeObserver"))
+        assertTrue(GameRoomBridge.buildResetOutcomeObserverScript().contains("__gcResetOutcomeObserver"))
 
         assertTrue(GameRoomBridge.isWideBoardRecommended("doudizhu"))
         assertTrue(GameRoomBridge.isWideBoardRecommended("paodekuai"))
@@ -545,6 +547,27 @@ class Wave2ESpaceGamesFlagshipTest {
             assertEquals("雨夜阁楼", wyrCard.optionA)
             assertEquals("极光灯塔", wyrCard.optionB)
             assertEquals("伙伴锁定了 B：极光灯塔！", wyrCard.botReply)
+
+            // Non-card_updated or cardless extension pushes MUST NOT overwrite daily chat card with raw JSON!
+            liveEventsFlow.emit(
+                CompanionPushEvent.GameCompanionEvent(
+                    eventType = "ext.game_companion.heartbeat",
+                    gameId = "would_you_rather",
+                    rawPayloadJson = """{"game_id":"would_you_rather","status":"ping"}""",
+                ),
+            )
+            liveEventsFlow.emit(
+                CompanionPushEvent.GameCompanionEvent(
+                    eventType = "ext.game_companion.card_updated",
+                    gameId = "would_you_rather",
+                    rawPayloadJson = """{"game_id":"would_you_rather","raw":"no_card_object"}""",
+                ),
+            )
+            advanceUntilIdle()
+            val wyrAfterNoise = vm.uiState.value.dailyChatGames.first { it.spec.id == "would_you_rather" }
+            assertEquals("dilemma_split", wyrAfterNoise.interactiveKind)
+            assertEquals("雨夜阁楼", wyrAfterNoise.optionA)
+            assertEquals("极光灯塔", wyrAfterNoise.optionB)
 
             collectJob.cancel()
         } finally {
@@ -1029,11 +1052,13 @@ class Wave2ESpaceGamesFlagshipTest {
                 "custom_board must not advertise unsupported side choice",
                 StarlightGamesCatalog.webUiById.getValue("custom_board").supportsSideChoice,
             )
-            // 7. Round 4: unavailable retry action uses read-only state for all 6 stateful games!
-            for (gid in listOf("surprise_box", "telepathy_sync", "number_bomb", "idiom_relay", "story_relay", "emoji_charades")) {
+            // All 13 daily chat cards MUST use strictly read-only chat_games.state on initial flip and retry!
+            assertEquals(13, StarlightGamesCatalog.dailyChatGames.size)
+            for (spec in StarlightGamesCatalog.dailyChatGames) {
                 assertEquals(
+                    "Initial flip/retry for ${spec.id} MUST be pure read-only chat_games.state",
                     "chat_games.state",
-                    resolveInitialDailyFlipAction(StarlightGamesCatalog.dailyChatById.getValue(gid)),
+                    resolveInitialDailyFlipAction(spec),
                 )
             }
 

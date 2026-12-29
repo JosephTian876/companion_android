@@ -604,16 +604,8 @@ fun DailyChatCepUnavailableNoticeCard(
     }
 }
 
-internal fun resolveInitialDailyFlipAction(spec: DailyChatGameSpec): String = when (spec.id) {
-    "surprise_box",
-    "telepathy_sync",
-    "number_bomb",
-    "idiom_relay",
-    "story_relay",
-    "emoji_charades",
-    -> "chat_games.state"
-    else -> spec.cepAction
-}
+internal fun resolveInitialDailyFlipAction(@Suppress("UNUSED_PARAMETER") spec: DailyChatGameSpec): String =
+    "chat_games.state"
 
 /**
  * Native Compose Botanical Warm Paper 3D Flip-Card for the 13 daily chat interactive games

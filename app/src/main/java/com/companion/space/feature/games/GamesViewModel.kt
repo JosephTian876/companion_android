@@ -358,9 +358,11 @@ class GamesViewModel private constructor(
         }
         viewModelScope.launch {
             companionRepository.gameCompanionLiveEvents.collect { liveEvent ->
+                if (liveEvent.eventType != "ext.game_companion.card_updated") return@collect
                 val payload = runCatching {
                     eventJson.parseToJsonElement(liveEvent.rawPayloadJson).jsonObject
                 }.getOrNull() ?: return@collect
+                if (payload["card"] !is JsonObject) return@collect
                 val resolvedGameId = liveEvent.gameId.ifBlank {
                     (payload["game_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 }.trim()

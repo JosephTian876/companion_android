@@ -70,6 +70,7 @@ import com.companion.space.ui.components.CompanionAvatar
 import com.companion.space.ui.components.GlassCard
 import com.companion.space.ui.theme.BotanicalRadius
 import com.companion.space.ui.theme.BotanicalTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 internal fun computeGamesListHeaderOffset(
@@ -137,6 +138,13 @@ fun GamesScreen(
         }
     }
 
+    LaunchedEffect(highlightedGameId) {
+        if (highlightedGameId != null) {
+            delay(1_260L)
+            highlightedGameId = null
+        }
+    }
+
     var pendingFocusGameId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(focusGameIdSignal) {
         val targetGameId = focusGameIdSignal?.second ?: return@LaunchedEffect
@@ -154,29 +162,55 @@ fun GamesScreen(
         state.selectedCategory,
         state.searchQuery,
         state.filteredGames.size,
+        state.filteredDailyChatGames.size,
     ) {
         val targetGameId = pendingFocusGameId ?: return@LaunchedEffect
         if (state.selectedCategory != GameCategory.ALL || state.searchQuery.isNotBlank()) return@LaunchedEffect
-        if (state.filteredGames.isEmpty()) return@LaunchedEffect
+        if (state.filteredGames.isEmpty() && state.filteredDailyChatGames.isEmpty()) return@LaunchedEffect
         val idxInFiltered = state.filteredGames.indexOfFirst {
             it.canonicalKind.equals(targetGameId, ignoreCase = true) ||
                 it.gameType.equals(targetGameId, ignoreCase = true)
         }
-        pendingFocusGameId = null
-        if (idxInFiltered >= 0) {
-            val headerOffset = computeGamesListHeaderOffset(
-                embeddedInTogether = embeddedInTogether,
-                hasPendingLaunch = state.pendingLaunch != null,
-                hasSearchPill = state.totalCatalogCount > 12,
-                hasRecentlyPlayed = state.recentlyPlayedGames.isNotEmpty(),
-                isLaunching = state.launchingGameType != null,
-                hasError = state.errorMessage != null,
-            )
-            runCatching { listState.animateScrollToItem((headerOffset + idxInFiltered).coerceAtLeast(0)) }
-            highlightedGameId = state.filteredGames[idxInFiltered].gameType
-            delay(1_260L)
-            highlightedGameId = null
+        val idxInDaily = if (idxInFiltered < 0) {
+            state.filteredDailyChatGames.indexOfFirst {
+                it.spec.id.equals(targetGameId, ignoreCase = true) ||
+                    "daily_${it.spec.id}".equals(targetGameId, ignoreCase = true)
+            }
+        } else {
+            -1
         }
+        if (idxInFiltered < 0 && idxInDaily < 0) {
+            pendingFocusGameId = null
+            return@LaunchedEffect
+        }
+        val headerOffset = computeGamesListHeaderOffset(
+            embeddedInTogether = embeddedInTogether,
+            hasPendingLaunch = state.pendingLaunch != null,
+            hasSearchPill = state.totalCatalogCount > 12,
+            hasRecentlyPlayed = state.recentlyPlayedGames.isNotEmpty(),
+            isLaunching = state.launchingGameType != null,
+            hasError = state.errorMessage != null,
+        )
+        val scrollTargetIndex = if (idxInFiltered >= 0) {
+            headerOffset + idxInFiltered
+        } else {
+            val dailyHeaderCount = 1 + (if (state.extensionsProbed && !state.isDailyChatCepSupported) 1 else 0)
+            headerOffset + state.filteredGames.size + dailyHeaderCount + idxInDaily
+        }
+        val highlightKey = if (idxInFiltered >= 0) {
+            state.filteredGames[idxInFiltered].gameType
+        } else {
+            "daily_${state.filteredDailyChatGames[idxInDaily].spec.id}"
+        }
+        try {
+            listState.animateScrollToItem(scrollTargetIndex.coerceAtLeast(0))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            // Ignore non-cancellation scroll bounds errors
+        }
+        highlightedGameId = highlightKey
+        pendingFocusGameId = null
     }
 
     val listModifier = if (embeddedInTogether) {
@@ -665,22 +699,31 @@ fun GamesScreen(
                 }
             }
             items(state.filteredDailyChatGames, key = { "daily_all_${it.spec.id}" }) { cardState ->
-                DailyChatFlipCard(
-                    cardState = cardState,
-                    roleName = state.roleName,
-                    isCepSupported = state.isDailyChatCepSupported,
-                    extensionsProbed = state.extensionsProbed,
-                    onTriggerPlay = { input -> viewModel.triggerDailyChatGame(cardState.spec, userInput = input) },
-                    onTriggerAction = { action, input, params ->
-                        viewModel.triggerDailyChatGame(
-                            spec = cardState.spec,
-                            userInput = input,
-                            actionOverride = action,
-                            extraParams = params,
-                        )
-                    },
-                    onHaptic = viewModel::performHaptic,
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .botanicalPulseHighlight(
+                            active = highlightedGameId == "daily_${cardState.spec.id}",
+                            cornerRadius = BotanicalRadius.GlassCard,
+                        ),
+                ) {
+                    DailyChatFlipCard(
+                        cardState = cardState,
+                        roleName = state.roleName,
+                        isCepSupported = state.isDailyChatCepSupported,
+                        extensionsProbed = state.extensionsProbed,
+                        onTriggerPlay = { input -> viewModel.triggerDailyChatGame(cardState.spec, userInput = input) },
+                        onTriggerAction = { action, input, params ->
+                            viewModel.triggerDailyChatGame(
+                                spec = cardState.spec,
+                                userInput = input,
+                                actionOverride = action,
+                                extraParams = params,
+                            )
+                        },
+                        onHaptic = viewModel::performHaptic,
+                    )
+                }
             }
         }
     }

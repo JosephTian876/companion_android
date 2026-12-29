@@ -348,6 +348,7 @@ fun MapStageScreen(
     }
 
     var pendingFocusPinId by remember { mutableStateOf<String?>(null) }
+    var lastObservedSegment by remember { mutableStateOf(state.selectedSegment) }
     LaunchedEffect(focusPinIdSignal) {
         val pinId = focusPinIdSignal?.second?.trim().orEmpty()
         if (pinId.isEmpty()) return@LaunchedEffect
@@ -357,13 +358,14 @@ fun MapStageScreen(
         onConsumeFocusPinId()
     }
     LaunchedEffect(state.selectedSegment) {
-        if (state.selectedSegment != MapTopSegment.MAP) {
+        if (lastObservedSegment == MapTopSegment.MAP && state.selectedSegment != MapTopSegment.MAP) {
             pendingFocusPinId = null
         }
+        lastObservedSegment = state.selectedSegment
     }
-    LaunchedEffect(pendingFocusPinId, retainedWebState.isMapReady) {
+    LaunchedEffect(pendingFocusPinId, state.selectedSegment, retainedWebState.isMapReady) {
         val pinId = pendingFocusPinId ?: return@LaunchedEffect
-        if (retainedWebHost != null && retainedWebState.isMapReady) {
+        if (state.selectedSegment == MapTopSegment.MAP && retainedWebHost != null && retainedWebState.isMapReady) {
             retainedWebHost.focusPin(pinId)
             pendingFocusPinId = null
         }

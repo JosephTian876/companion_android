@@ -365,6 +365,9 @@ fun GameRoomScreen(
             is GameWebMessage.RoundStarted -> {
                 mainHandler.post {
                     if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
+                        gameWebViewRef?.let { wv ->
+                            runCatching { wv.evaluateJavascript(GameRoomBridge.buildResetOutcomeObserverScript(), null) }
+                        }
                         viewModel.onRoundStarted(
                             roomId = msg.roomId.ifBlank { latestActiveRoomId },
                             roundNumber = msg.roundNumber,
@@ -375,6 +378,9 @@ fun GameRoomScreen(
             is GameWebMessage.GameChanged -> {
                 mainHandler.post {
                     if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
+                        gameWebViewRef?.let { wv ->
+                            runCatching { wv.evaluateJavascript(GameRoomBridge.buildResetOutcomeObserverScript(), null) }
+                        }
                         val resolvedType = GameRoomBridge.resolveSwitchedGameType(
                             previousGameType = latestGameType,
                             incomingGameType = msg.gameType,
