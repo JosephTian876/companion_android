@@ -605,7 +605,7 @@ internal fun resolveInitialDailyFlipAction(spec: DailyChatGameSpec): String = wh
     "idiom_relay",
     "story_relay",
     "emoji_charades",
-    -> "${spec.id}.status"
+    -> "chat_games.state"
     else -> spec.cepAction
 }
 
@@ -868,10 +868,11 @@ fun DailyChatFlipCard(
                         }
                     }
 
-                    // Interactive binary A/B cards (e.g., 灵魂二选一)
+                    // Interactive binary A/B cards (e.g., 灵魂二选一: backend sends dilemma_split / binary_choice)
+                    val isBinaryChoiceKind = cardState.interactiveKind in setOf("dilemma_split", "binary_choice")
                     if (!cepKnownUnavailable &&
                         !cardState.isLoading &&
-                        cardState.interactiveKind == "binary_choice" &&
+                        isBinaryChoiceKind &&
                         (cardState.optionA.isNotBlank() || cardState.optionB.isNotBlank())
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -887,7 +888,7 @@ fun DailyChatFlipCard(
                                 Surface(
                                     onClick = {
                                         dispatchAction(
-                                            action = actionA?.action ?: "${spec.id}.choose",
+                                            action = actionA?.action ?: "lock_user",
                                             params = actionA?.params ?: buildJsonObject { put("choice", JsonPrimitive("A")) },
                                         )
                                     },
@@ -910,7 +911,7 @@ fun DailyChatFlipCard(
                                 Surface(
                                     onClick = {
                                         dispatchAction(
-                                            action = actionB?.action ?: "${spec.id}.choose",
+                                            action = actionB?.action ?: "lock_user",
                                             params = actionB?.params ?: buildJsonObject { put("choice", JsonPrimitive("B")) },
                                         )
                                     },
@@ -932,21 +933,65 @@ fun DailyChatFlipCard(
                         }
                     }
 
-                    // Safe range quick-pick helper for 数字炸弹
+                    // Dynamic choice_list cards (coupon_pouch redeem, telepathy_sync options, idiom_relay hints, daily_quest check-ins)
                     if (!cepKnownUnavailable &&
                         !cardState.isLoading &&
+                        cardState.choices.isNotEmpty()
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            cardState.choices.forEach { choice ->
+                                Surface(
+                                    onClick = {
+                                        dispatchAction(
+                                            action = choice.action,
+                                            params = choice.params,
+                                        )
+                                    },
+                                    shape = MaterialTheme.shapes.small,
+                                    color = colors.accentSoft,
+                                    border = BorderStroke(1.dp, colors.accentBorder),
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = choice.label,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.accentPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Safe closed-interval range quick-pick fallback for 数字炸弹 (skipped if server quick_actions already include guess pills!)
+                    val serverHasGuessQuickActions = cardState.quickActions.any {
+                        it.action.equals("guess", ignoreCase = true)
+                    }
+                    if (!cepKnownUnavailable &&
+                        !cardState.isLoading &&
+                        !serverHasGuessQuickActions &&
                         cardState.interactiveKind == "number_range" &&
                         cardState.rangeLow != null &&
                         cardState.rangeHigh != null &&
-                        cardState.rangeHigh > cardState.rangeLow + 1
+                        cardState.rangeHigh >= cardState.rangeLow
                     ) {
                         val low = cardState.rangeLow
                         val high = cardState.rangeHigh
                         val quickNums = listOf(
-                            low + ((high - low) / 4).coerceAtLeast(1),
+                            low + ((high - low) / 4),
                             (low + high) / 2,
-                            high - ((high - low) / 4).coerceAtLeast(1),
-                        ).filter { it in (low + 1) until high }.distinct()
+                            high - ((high - low) / 4),
+                        ).filter { it in low..high }.distinct()
                         if (quickNums.isNotEmpty()) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -956,9 +1001,12 @@ fun DailyChatFlipCard(
                                     Surface(
                                         onClick = {
                                             dispatchAction(
-                                                action = cardState.submitAction.ifBlank { "${spec.id}.play" },
+                                                action = cardState.submitAction.ifBlank { "guess" },
                                                 input = num.toString(),
-                                                params = buildJsonObject { put("guess", JsonPrimitive(num)) },
+                                                params = buildJsonObject {
+                                                    put("guess", JsonPrimitive(num))
+                                                    put("number", JsonPrimitive(num))
+                                                },
                                             )
                                         },
                                         shape = CircleShape,
@@ -1069,13 +1117,19 @@ fun DailyChatFlipCard(
                         }
                     } else if (cardState.quickActions.isNotEmpty()) {
                         // Exclude already-rendered binary A/B quick actions when binary cards are shown
-                        val renderedBinaryCards = cardState.interactiveKind == "binary_choice" &&
+                        val renderedBinaryCards = isBinaryChoiceKind &&
                             (cardState.optionA.isNotBlank() || cardState.optionB.isNotBlank())
                         val remainingActions = if (renderedBinaryCards) {
-                            cardState.quickActions.filterNot {
-                                it.action.endsWith(".choose") &&
-                                    ((it.params["choice"] as? JsonPrimitive)?.content.equals("A", ignoreCase = true) ||
-                                        (it.params["choice"] as? JsonPrimitive)?.content.equals("B", ignoreCase = true))
+                            cardState.quickActions.filterNot { qa ->
+                                val actLower = qa.action.lowercase()
+                                val isChoiceAction = actLower == "lock_user" ||
+                                    actLower == "choose" ||
+                                    actLower.endsWith(".choose")
+                                val choiceVal = (qa.params["choice"] as? JsonPrimitive)?.content
+                                isChoiceAction && (
+                                    choiceVal.equals("A", ignoreCase = true) ||
+                                        choiceVal.equals("B", ignoreCase = true)
+                                    )
                             }
                         } else {
                             cardState.quickActions

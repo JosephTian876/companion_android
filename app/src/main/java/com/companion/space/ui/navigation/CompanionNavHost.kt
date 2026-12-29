@@ -201,9 +201,18 @@ fun CompanionNavHost(
         }
     }
 
-    fun launchGame(type: String, title: String, url: String, roomId: String = "") {
+    fun launchGame(type: String, title: String, url: String, roomId: String = "", roundNumber: Int = 1) {
         if (!gamesVisible || pairingId != latestPairing) return
-        val id = roomStore.hold(RoomLaunch(pairingId, url, gameType = type, title = title, roomId = roomId))
+        val id = roomStore.hold(
+            RoomLaunch(
+                pairingId = pairingId,
+                roomUrl = url,
+                gameType = type,
+                title = title,
+                roomId = roomId,
+                roundNumber = roundNumber.coerceAtLeast(1),
+            ),
+        )
         navigateSingleTop(AppDestination.gameRoom(id))
     }
 
@@ -250,7 +259,13 @@ fun CompanionNavHost(
                     offerTitle = offer.title,
                     catalog = companionRepository.availableGameCatalog.value,
                 )
-                launchGame(resolvedGameType, offer.title.ifBlank { "接力对局" }, url, roomId = room.roomId)
+                launchGame(
+                    type = resolvedGameType,
+                    title = offer.title.ifBlank { "接力对局" },
+                    url = url,
+                    roomId = room.roomId,
+                    roundNumber = room.roundNumber.coerceAtLeast(1),
+                )
             } else {
                 val id = roomStore.hold(RoomLaunch(pairingId, url))
                 navigateSingleTop(
@@ -592,6 +607,9 @@ fun CompanionNavHost(
                             onOpenGameRoom = { type, title, url, roomId ->
                                 launchGame(type, title, url, roomId)
                             },
+                            onOpenGameRoomWithRound = { type, title, url, roomId, roundNumber ->
+                                launchGame(type, title, url, roomId, roundNumber)
+                            },
                             embeddedInTogether = false,
                             focusGameIdSignal = focusGameIdSignal,
                             onConsumeFocusGameId = { focusGameIdSignal = null },
@@ -747,12 +765,14 @@ fun CompanionNavHost(
                     val title = target.title
                     val url = target.roomUrl.orEmpty()
                     val targetRoomId = target.roomId
+                    val targetRoundNumber = target.roundNumber.coerceAtLeast(1)
                     val gameFallbackRoute = if (effectiveGamesEnabled) MainTab.GAMES.route else MainTab.TOGETHER.route
                     GameRoomScreen(
                         gameType = type,
                         gameTitle = title,
                         roomUrl = url,
                         roomId = targetRoomId,
+                        initialRoundNumber = targetRoundNumber,
                         onExitRoom = { popRoomOrReturnTo(AppDestination.GAME_ROOM_PATTERN, gameFallbackRoute) },
                         onOpenNoteEditor = { noteId ->
                             navigateSingleTop(AppDestination.noteEditor(noteId))

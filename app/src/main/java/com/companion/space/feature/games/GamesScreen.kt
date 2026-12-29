@@ -92,6 +92,7 @@ internal fun computeGamesListHeaderOffset(
 @Composable
 fun GamesScreen(
     onOpenGameRoom: (gameType: String, title: String, roomUrl: String, roomId: String) -> Unit,
+    onOpenGameRoomWithRound: ((gameType: String, title: String, roomUrl: String, roomId: String, roundNumber: Int) -> Unit)? = null,
     embeddedInTogether: Boolean = false,
     focusGameIdSignal: Pair<Int, String>? = null,
     onConsumeFocusGameId: () -> Unit = {},
@@ -126,7 +127,13 @@ fun GamesScreen(
         viewModel.launchEvents.collect { launch ->
             if (lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED &&
                 viewModel.claimPendingLaunch(launch, automatic = true)
-            ) onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl, launch.roomId)
+            ) {
+                if (onOpenGameRoomWithRound != null) {
+                    onOpenGameRoomWithRound(launch.gameType, launch.title, launch.roomUrl, launch.roomId, launch.roundNumber)
+                } else {
+                    onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl, launch.roomId)
+                }
+            }
         }
     }
 
@@ -221,7 +228,11 @@ fun GamesScreen(
                     Row {
                         TextButton(onClick = {
                             if (viewModel.claimPendingLaunch(launch)) {
-                                onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl, launch.roomId)
+                                if (onOpenGameRoomWithRound != null) {
+                                    onOpenGameRoomWithRound(launch.gameType, launch.title, launch.roomUrl, launch.roomId, launch.roundNumber)
+                                } else {
+                                    onOpenGameRoom(launch.gameType, launch.title, launch.roomUrl, launch.roomId)
+                                }
                             }
                         }) { Text("进入") }
                         TextButton(onClick = viewModel::consumePendingLaunch) { Text("取消") }

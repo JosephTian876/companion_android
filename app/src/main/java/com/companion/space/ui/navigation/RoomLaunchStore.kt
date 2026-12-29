@@ -11,6 +11,7 @@ internal data class RoomLaunch(
     val gameType: String = "",
     val title: String = "",
     val roomId: String = "",
+    val roundNumber: Int = 1,
 )
 
 internal class RoomLaunchStore : ViewModel() {

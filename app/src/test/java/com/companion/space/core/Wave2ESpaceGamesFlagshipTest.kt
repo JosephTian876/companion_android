@@ -47,6 +47,7 @@ import com.companion.space.feature.games.GameWebMessage
 import com.companion.space.feature.games.GamesViewModel
 import com.companion.space.feature.games.StarlightGamesCatalog
 import com.companion.space.feature.games.computeGamesListHeaderOffset
+import com.companion.space.feature.games.resolveInitialDailyFlipAction
 import com.companion.space.ui.components.SafeWebViewOriginGuard
 import com.companion.space.ui.navigation.IncomingAppAction
 import com.companion.space.ui.navigation.resolveHandoffGameType
@@ -283,6 +284,18 @@ class Wave2ESpaceGamesFlagshipTest {
             advanceUntilIdle()
             assertEquals(3, recordedRounds.size)
             assertEquals(3, recordedRounds[2].second)
+
+            // Reused / handoff room initializes roundEpoch=2 and blocks duplicate legacy onGameFinished + gc:finished!
+            vm.initializeActiveRoomIfNeeded("http://127.0.0.1:6322/game-proxy/room/reused_rm", "reused_rm", roundNumber = 2)
+            assertEquals(2, vm.matchState.value.roundEpoch)
+            assertEquals("win", vm.recordAutomaticMatchResult("reused_rm", "gomoku", "五子棋", "win", roundNumber = 0))
+            assertNull(
+                "Duplicate finish event before rematch MUST be ignored even with higher roundNumber",
+                vm.recordAutomaticMatchResult("reused_rm", "gomoku", "五子棋", "win", roundNumber = 2),
+            )
+            advanceUntilIdle()
+            assertEquals(4, recordedRounds.size)
+            assertEquals(2, recordedRounds[3].second)
         } finally {
             Dispatchers.resetMain()
         }
@@ -402,19 +415,57 @@ class Wave2ESpaceGamesFlagshipTest {
             advanceUntilIdle()
             assertTrue("Built-in native_v2 only must NOT display 13 game_companion cards", vm.uiState.value.dailyChatGames.isEmpty())
 
+            // Exact allowlist of actions registered by game-comp/mobile_chat_bridge.py!
+            val realBackendActions = setOf(
+                "chat_games.list", "chat_games.state", "chat_games.play",
+                "daily_fortune.draw", "daily_fortune.status",
+                "coupon_pouch.list", "coupon_pouch.draw", "coupon_pouch.redeem",
+                "surprise_box.open", "surprise_box.prepare",
+                "would_you_rather.next", "would_you_rather.choose",
+                "daily_quest.status", "daily_quest.draw", "daily_quest.complete", "daily_quest.redeem",
+                "fate_dice.roll",
+                "secret_capsule.list", "secret_capsule.seal",
+                "telepathy_sync.start",
+                "taboo_trap.status",
+                "number_bomb.play",
+                "idiom_relay.play",
+                "story_relay.play",
+                "emoji_charades.play",
+            )
+            // Verify EVERY SINGLE ONE of the 13 games' initial flip action + bare quick actions maps to a REAL registered action (ZERO 404s!)
+            for (spec in StarlightGamesCatalog.dailyChatGames) {
+                val initAction = resolveInitialDailyFlipAction(spec)
+                val (routedInit, _) = GamesViewModel.resolveDailyChatCepRoute(spec, initAction, "", "")
+                assertTrue("Initial flip route '$routedInit' for ${spec.id} MUST be registered on backend", routedInit in realBackendActions)
+                for (bareVerb in listOf("start", "status", "draw", "lock_user", "guess", "answer", "submit", "add", "redeem", "complete", "prepare", "quick_open", "seal")) {
+                    val (routedBare, innerVerb) = GamesViewModel.resolveDailyChatCepRoute(spec, bareVerb, "", "")
+                    assertTrue("Bare verb '$bareVerb' -> '$routedBare' MUST be registered on backend", routedBare in realBackendActions)
+                    if (routedBare == "chat_games.play") {
+                        assertEquals(bareVerb, innerVerb)
+                    }
+                }
+            }
+
             // game_companion detected -> all 13 cards appear
             providersFlow.value = setOf("game_companion")
-            cepActionsFlow.value = setOf("telepathy_sync.answer", "surprise_box.prepare", "would_you_rather.choose")
+            cepActionsFlow.value = realBackendActions
             advanceUntilIdle()
             assertEquals(13, vm.uiState.value.dailyChatGames.size)
 
-            // Verify telepathy_sync sends action="answer" & answer, and parses quick_actions + bot_reply
+            // Verify telepathy_sync routes to REAL registered `chat_games.play` with action="answer",
+            // and parses `interactive.choices` + `bot_turn.reply_text`!
             val capturedPayload = slot<JsonObject>()
             coEvery {
-                companionRepo.invokeExtensionAction("game_companion", "telepathy_sync.answer", capture(capturedPayload))
+                companionRepo.invokeExtensionAction("game_companion", "chat_games.play", capture(capturedPayload))
             } returns GatewayResult.Success(
                 buildJsonObject {
                     put("ok", JsonPrimitive(true))
+                    put(
+                        "bot_turn",
+                        buildJsonObject {
+                            put("reply_text", JsonPrimitive("伙伴也写了看星星，心有灵犀！"))
+                        },
+                    )
                     put(
                         "card",
                         buildJsonObject {
@@ -426,7 +477,7 @@ class Wave2ESpaceGamesFlagshipTest {
                                 buildJsonArray {
                                     add(
                                         buildJsonObject {
-                                            put("action", JsonPrimitive("telepathy_sync.start"))
+                                            put("action", JsonPrimitive("start"))
                                             put("label", JsonPrimitive("再来一题"))
                                             put("style", JsonPrimitive("primary"))
                                         },
@@ -436,8 +487,19 @@ class Wave2ESpaceGamesFlagshipTest {
                             put(
                                 "interactive",
                                 buildJsonObject {
-                                    put("kind", JsonPrimitive("text_input"))
-                                    put("bot_reply", JsonPrimitive("居然想到一块去了！"))
+                                    put("kind", JsonPrimitive("choice_list"))
+                                    put(
+                                        "choices",
+                                        buildJsonArray {
+                                            add(
+                                                buildJsonObject {
+                                                    put("label", JsonPrimitive("A · 看星星"))
+                                                    put("action", JsonPrimitive("answer"))
+                                                    put("params", buildJsonObject { put("answer", JsonPrimitive("看星星")) })
+                                                },
+                                            )
+                                        },
+                                    )
                                 },
                             )
                         },
@@ -449,14 +511,17 @@ class Wave2ESpaceGamesFlagshipTest {
             vm.triggerDailyChatGame(telepathySpec, userInput = "看星星")
             advanceUntilIdle()
 
+            assertEquals("telepathy_sync", capturedPayload.captured["game_id"]?.jsonPrimitive?.content)
             assertEquals("answer", capturedPayload.captured["action"]?.jsonPrimitive?.content)
             assertEquals("看星星", capturedPayload.captured["answer"]?.jsonPrimitive?.content)
             val cardAfter = vm.uiState.value.dailyChatGames.first { it.spec.id == "telepathy_sync" }
             assertEquals(1, cardAfter.quickActions.size)
             assertEquals("再来一题", cardAfter.quickActions[0].label)
-            assertEquals("居然想到一块去了！", cardAfter.botReply)
+            assertEquals(1, cardAfter.choices.size)
+            assertEquals("A · 看星星", cardAfter.choices[0].label)
+            assertEquals("伙伴也写了看星星，心有灵犀！", cardAfter.botReply)
 
-            // Verify surprise_box sends note parameter
+            // Verify surprise_box sends note parameter to registered surprise_box.prepare
             val boxPayload = slot<JsonObject>()
             coEvery {
                 companionRepo.invokeExtensionAction("game_companion", "surprise_box.prepare", capture(boxPayload))
@@ -465,20 +530,20 @@ class Wave2ESpaceGamesFlagshipTest {
             advanceUntilIdle()
             assertEquals("晚安纸条", boxPayload.captured["note"]?.jsonPrimitive?.content)
 
-            // Verify real-time /events/ws ext.game_companion.card_updated updates card state live!
+            // Verify real-time /events/ws ext.game_companion.card_updated with REAL backend kind="dilemma_split" & bot_turn.reply_text!
             liveEventsFlow.emit(
                 CompanionPushEvent.GameCompanionEvent(
                     eventType = "ext.game_companion.card_updated",
                     gameId = "would_you_rather",
-                    rawPayloadJson = """{"game_id":"would_you_rather","card":{"title":"灵魂二选一","badge":"伙伴已选","body":"A还是B","interactive":{"kind":"binary_choice","option_a":"雨夜阁楼","option_b":"极光灯塔","bot_reply":"我选极光灯塔！"}}}""",
+                    rawPayloadJson = """{"game_id":"would_you_rather","bot_turn":{"reply_text":"伙伴锁定了 B：极光灯塔！"},"card":{"title":"灵魂二选一","badge":"伙伴已选","body":"A还是B","interactive":{"kind":"dilemma_split","option_a":"雨夜阁楼","option_b":"极光灯塔"}}}""",
                 ),
             )
             advanceUntilIdle()
             val wyrCard = vm.uiState.value.dailyChatGames.first { it.spec.id == "would_you_rather" }
-            assertEquals("binary_choice", wyrCard.interactiveKind)
+            assertEquals("dilemma_split", wyrCard.interactiveKind)
             assertEquals("雨夜阁楼", wyrCard.optionA)
             assertEquals("极光灯塔", wyrCard.optionB)
-            assertEquals("我选极光灯塔！", wyrCard.botReply)
+            assertEquals("伙伴锁定了 B：极光灯塔！", wyrCard.botReply)
 
             collectJob.cancel()
         } finally {

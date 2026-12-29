@@ -68,6 +68,12 @@ data class DailyChatQuickAction(
     val style: String = "secondary",
 )
 
+data class DailyChatChoiceItem(
+    val label: String,
+    val action: String,
+    val params: JsonObject = buildJsonObject {},
+)
+
 data class DailyChatCardState(
     val spec: DailyChatGameSpec,
     val isLoading: Boolean = false,
@@ -76,6 +82,7 @@ data class DailyChatCardState(
     val resultBody: String = "",
     val resultChips: List<String> = emptyList(),
     val quickActions: List<DailyChatQuickAction> = emptyList(),
+    val choices: List<DailyChatChoiceItem> = emptyList(),
     val interactiveKind: String = "",
     val optionA: String = "",
     val optionB: String = "",
@@ -131,6 +138,7 @@ data class PendingGameLaunch(
     val pairing: String = "",
     val expiresAt: Double? = null,
     val roomId: String = "",
+    val roundNumber: Int = 1,
 )
 
 data class GamesUiState(
@@ -522,8 +530,10 @@ class GamesViewModel private constructor(
 
     /**
      * Triggers one of the 13 native Botanical Warm Paper daily chat interactive games via
-     * CEP `POST /ext/game_companion/<action>`, supporting dynamic server `quick_actions`,
-     * `telepathy_sync` `action="answer"`, `surprise_box` `note`, and synchronous companion replies.
+     * CEP `POST /ext/game_companion/<action>`, normalizing bare action verbs (`draw`, `lock_user`,
+     * `guess`, `answer`, `submit`, `add`, `prepare`, etc.) onto `chat_games.play` and initial
+     * read-only state queries onto `chat_games.state` so every card action hits a real registered
+     * backend handler with ZERO 404s.
      */
     fun triggerDailyChatGame(
         spec: DailyChatGameSpec,
@@ -540,27 +550,39 @@ class GamesViewModel private constructor(
         }
         viewModelScope.launch {
             val trimmedInput = userInput.trim()
-            val actionName = actionOverride?.takeIf { it.isNotBlank() }
-                ?: when {
-                    trimmedInput.isNotBlank() && current.submitAction.isNotBlank() -> current.submitAction
-                    spec.id == "telepathy_sync" && trimmedInput.isNotBlank() -> "telepathy_sync.answer"
-                    spec.id == "secret_capsule" && trimmedInput.isNotBlank() -> "secret_capsule.seal"
-                    spec.id == "surprise_box" && trimmedInput.isNotBlank() -> "surprise_box.prepare"
-                    else -> spec.cepAction
-                }
+            val (cepAction, innerAction) = resolveDailyChatCepRoute(
+                spec = spec,
+                actionOverride = actionOverride,
+                currentSubmitAction = current.submitAction,
+                trimmedInput = trimmedInput,
+            )
             val payload = buildJsonObject {
                 put("game_id", JsonPrimitive(spec.id))
                 extraParams.forEach { (k, v) -> put(k, v) }
+                if (!innerAction.isNullOrBlank()) {
+                    put("action", JsonPrimitive(innerAction))
+                }
                 if (trimmedInput.isNotBlank()) {
                     put("input", JsonPrimitive(trimmedInput))
                     put("text", JsonPrimitive(trimmedInput))
                     put("content", JsonPrimitive(trimmedInput))
-                    if (spec.id == "telepathy_sync" || actionName.endsWith(".answer")) {
+                    if (spec.id == "telepathy_sync" || innerAction == "answer") {
                         put("action", JsonPrimitive("answer"))
                         put("answer", JsonPrimitive(trimmedInput))
                     }
-                    if (spec.id == "number_bomb" || spec.id == "emoji_charades") {
+                    if (spec.id == "number_bomb") {
+                        val parsedInt = trimmedInput.toIntOrNull()
+                        if (parsedInt != null) {
+                            put("guess", JsonPrimitive(parsedInt))
+                            put("number", JsonPrimitive(parsedInt))
+                        } else {
+                            put("guess", JsonPrimitive(trimmedInput))
+                        }
+                    } else if (spec.id == "emoji_charades") {
                         put("guess", JsonPrimitive(trimmedInput))
+                    }
+                    if (spec.id == "idiom_relay") {
+                        put("idiom", JsonPrimitive(trimmedInput))
                     }
                     if (spec.id == "surprise_box") {
                         put("note", JsonPrimitive(trimmedInput))
@@ -569,7 +591,7 @@ class GamesViewModel private constructor(
             }
             val res = companionRepository.invokeExtensionAction(
                 namespace = "game_companion",
-                action = actionName,
+                action = cepAction,
                 payload = payload,
             )
             val nowMs = clockMs()
@@ -600,6 +622,7 @@ class GamesViewModel private constructor(
                         resultBody = noticeBody,
                         resultChips = emptyList(),
                         quickActions = emptyList(),
+                        choices = emptyList(),
                         botReply = "",
                         isLiveServerResult = false,
                         isServerUnavailableNotice = true,
@@ -646,6 +669,15 @@ class GamesViewModel private constructor(
                 val style = (qa["style"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "secondary" }
                 DailyChatQuickAction(action = action, label = label, params = params, style = style)
             }.orEmpty()
+        val choices = (interactiveObj?.get("choices") as? JsonArray)
+            ?.mapNotNull { el ->
+                val item = el as? JsonObject ?: return@mapNotNull null
+                val label = (item["label"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val action = (item["action"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (label.isEmpty() || action.isEmpty()) return@mapNotNull null
+                val params = (item["params"] as? JsonObject) ?: buildJsonObject {}
+                DailyChatChoiceItem(label = label, action = action, params = params)
+            }.orEmpty()
         val interactiveKind = (interactiveObj?.get("kind") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val optionA = (interactiveObj?.get("option_a") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val optionB = (interactiveObj?.get("option_b") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
@@ -654,8 +686,12 @@ class GamesViewModel private constructor(
         val needsInput = (interactiveObj?.get("needs_input") as? JsonPrimitive)?.booleanOrNull
         val inputPlaceholder = (interactiveObj?.get("input_placeholder") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val submitAction = (interactiveObj?.get("submit_action") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        val botReply = (interactiveObj?.get("bot_reply") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-            .ifBlank { (botTurnObj?.get("reply") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty() }
+        val botReply = listOfNotNull(
+            (botTurnObj?.get("reply_text") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+            (botTurnObj?.get("reply") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+            (interactiveObj?.get("bot_reply") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+            (interactiveObj?.get("bot_reply_text") as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+        ).firstOrNull().orEmpty()
         return current.copy(
             isLoading = false,
             resultHeadline = headline,
@@ -663,6 +699,7 @@ class GamesViewModel private constructor(
             resultBody = body,
             resultChips = chips,
             quickActions = quickActions,
+            choices = choices,
             interactiveKind = interactiveKind,
             optionA = optionA,
             optionB = optionB,
@@ -834,6 +871,7 @@ class GamesViewModel private constructor(
                             pairing = pairing,
                             expiresAt = res.data.expiresAt,
                             roomId = res.data.roomId,
+                            roundNumber = res.data.roundNumber.coerceAtLeast(1),
                         )
                         internal.update {
                             it.copy(
@@ -1048,6 +1086,36 @@ class GamesViewModel private constructor(
     }
 
     /**
+     * Binds initial room URL, `roomId`, and server-reported `roundNumber` on first entry into
+     * [GameRoomScreen] (essential for reused rooms & PC handoffs whose initial round is >= 2).
+     */
+    fun initializeActiveRoomIfNeeded(
+        url: String,
+        roomId: String,
+        roundNumber: Int = 1,
+    ) {
+        val cleanUrl = url.trim()
+        val cleanRoomId = roomId.trim()
+        val safeRound = roundNumber.coerceAtLeast(1)
+        match.update { prev ->
+            if (prev.roomId.isBlank() || (cleanRoomId.isNotBlank() && prev.roomId != cleanRoomId)) {
+                MatchRecordState(
+                    roomUrl = cleanUrl.ifBlank { prev.roomUrl },
+                    roomId = cleanRoomId,
+                    roundEpoch = safeRound,
+                )
+            } else if (prev.result == null && safeRound > prev.roundEpoch) {
+                prev.copy(
+                    roomUrl = cleanUrl.ifBlank { prev.roomUrl },
+                    roundEpoch = safeRound,
+                )
+            } else {
+                prev
+            }
+        }
+    }
+
+    /**
      * Updates active room tracking. When [sameRound] is false (new game or rematch), advances
      * [MatchRecordState.roundEpoch] cleanly so in-place same-room rematches NEVER collide with
      * round 1's deduplication identity or silently drop settlement/scoring.
@@ -1061,7 +1129,12 @@ class GamesViewModel private constructor(
         match.update { prev ->
             val resolvedId = roomId.trim().ifBlank { if (sameRound) prev.roomId else "" }
             if (sameRound) {
-                prev.copy(roomUrl = url, roomId = resolvedId)
+                val updatedEpoch = if (prev.result == null && roundNumber > prev.roundEpoch) {
+                    roundNumber
+                } else {
+                    prev.roundEpoch
+                }
+                prev.copy(roomUrl = url, roomId = resolvedId, roundEpoch = updatedEpoch)
             } else {
                 if (resolvedId.isNotBlank()) tornDownRoomKeys.remove(resolvedId)
                 val cleanUrl = url.trim()
@@ -1138,6 +1211,9 @@ class GamesViewModel private constructor(
         val outcome = GameRoomBridge.normalizeOutcome(rawWinner) ?: return null
         if (roomId.isBlank()) return null
         val prev = match.value
+        // Prevent double-scoring if both legacy CompanionBridge.onGameFinished (roundNumber=0)
+        // and gc:finished (roundNumber>=2) arrive for the same finished round before rematch reset.
+        if (prev.roomId == roomId && prev.result != null) return null
         val effectiveRound = when {
             roundNumber > 0 -> roundNumber
             prev.roomId == roomId -> prev.roundEpoch.coerceAtLeast(1)
@@ -1313,5 +1389,55 @@ class GamesViewModel private constructor(
         const val EXIT_ROOM_NOTIFY_TIMEOUT_MS = 5_000L
         /** Preserves pending request_id for 30s after cancel to prevent 409 duplicate rooms on fast retry. */
         const val CANCEL_REQUEST_ID_COOLDOWN_MS = 30_000L
+
+        private val UNREGISTERED_STATUS_GAME_IDS = setOf(
+            "surprise_box",
+            "telepathy_sync",
+            "number_bomb",
+            "idiom_relay",
+            "story_relay",
+            "emoji_charades",
+        )
+
+        /**
+         * Resolves a daily chat card action onto a REAL registered CEP endpoint in
+         * `astrbot_plugin_game_companion/mobile_chat_bridge.py`:
+         * - `"chat_games.state"` -> `("chat_games.state", null)`
+         * - Bare verbs without `.` (e.g. `"draw"`, `"lock_user"`, `"guess"`, `"answer"`, `"submit"`, `"add"`)
+         *   -> `("chat_games.play", bareVerb)`
+         * - Legacy/unregistered `"telepathy_sync.answer"` -> `("chat_games.play", "answer")`
+         * - Unregistered `"<id>.status"` -> `("chat_games.state", null)`
+         * - Registered canonical actions (e.g. `"daily_fortune.draw"`, `"surprise_box.prepare"`) -> direct.
+         */
+        internal fun resolveDailyChatCepRoute(
+            spec: DailyChatGameSpec,
+            actionOverride: String?,
+            currentSubmitAction: String,
+            trimmedInput: String,
+        ): Pair<String, String?> {
+            val rawAction = actionOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: when {
+                    trimmedInput.isNotBlank() && currentSubmitAction.isNotBlank() -> currentSubmitAction.trim()
+                    spec.id == "telepathy_sync" && trimmedInput.isNotBlank() -> "answer"
+                    spec.id == "secret_capsule" && trimmedInput.isNotBlank() -> "secret_capsule.seal"
+                    spec.id == "surprise_box" && trimmedInput.isNotBlank() -> "surprise_box.prepare"
+                    else -> spec.cepAction
+                }
+            if (rawAction == "chat_games.state") return "chat_games.state" to null
+            if (!rawAction.contains('.')) {
+                return if (rawAction.equals("status", ignoreCase = true) && spec.id in UNREGISTERED_STATUS_GAME_IDS) {
+                    "chat_games.state" to null
+                } else {
+                    "chat_games.play" to rawAction
+                }
+            }
+            if (rawAction == "telepathy_sync.answer") {
+                return "chat_games.play" to "answer"
+            }
+            if (rawAction.endsWith(".status") && rawAction.substringBefore('.') in UNREGISTERED_STATUS_GAME_IDS) {
+                return "chat_games.state" to null
+            }
+            return rawAction to null
+        }
     }
 }

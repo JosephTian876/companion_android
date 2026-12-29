@@ -1085,17 +1085,14 @@ class RetainedMapWebViewHost(
      */
     fun focusPin(pinId: String) {
         val wv = webView ?: return
-        val safePinId = pinId.trim()
-            .replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace("\n", "")
-            .replace("\r", "")
-        if (safePinId.isEmpty()) return
+        val cleanPinId = pinId.trim()
+        if (cleanPinId.isEmpty()) return
+        val quotedPinId = org.json.JSONObject.quote(cleanPinId)
         val script = "(function(id){try{" +
             "if(typeof window.__MC_FOCUS_PIN__==='function'){window.__MC_FOCUS_PIN__(id);return;}" +
             "if(typeof window.__MC_OPEN_POSTCARD__==='function'){window.__MC_OPEN_POSTCARD__(id);return;}" +
             "window.dispatchEvent(new CustomEvent('mc:focus-pin',{detail:{pin_id:id,pinId:id}}));" +
-            "}catch(_){}})('$safePinId');"
+            "}catch(_){}})($quotedPinId);"
         runCatching { wv.evaluateJavascript(script, null) }
     }
 

@@ -112,6 +112,7 @@ fun GameRoomScreen(
     onExitRoom: () -> Unit,
     onOpenNoteEditor: ((Long) -> Unit)? = null,
     roomId: String = "",
+    initialRoundNumber: Int = 1,
     viewModel: GamesViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -128,6 +129,14 @@ fun GameRoomScreen(
     var hasExited by remember { mutableStateOf(false) }
     val activeRoomId = remember(currentMatch.roomId, roomId, activeRoomUrl) {
         currentMatch.roomId.ifBlank { roomId }.ifBlank { GameRoomBridge.extractRoomId(activeRoomUrl) }
+    }
+    LaunchedEffect(roomUrl, roomId, initialRoundNumber) {
+        val resolvedInitRoomId = roomId.ifBlank { GameRoomBridge.extractRoomId(roomUrl) }
+        viewModel.initializeActiveRoomIfNeeded(
+            url = roomUrl,
+            roomId = resolvedInitRoomId,
+            roundNumber = initialRoundNumber,
+        )
     }
     val finishedResult = currentMatch.result?.takeIf { it.roomId == activeRoomId }
     val savedJournalNoteId = currentMatch.noteId

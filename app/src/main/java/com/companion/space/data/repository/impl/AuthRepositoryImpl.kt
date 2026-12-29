@@ -279,9 +279,13 @@ class AuthRepositoryImpl internal constructor(
                         if (hasLanTier && !isLan && lanHeadStartDelayMs > 0L) {
                             delay(lanHeadStartDelayMs)
                         }
-                        val probe = runCatching {
+                        val probe = try {
                             apiClient.fetchHealth(candidateUrl, fastProbe = true, updateCache = false)
-                        }.getOrNull()
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Throwable) {
+                            null
+                        }
                         if (probe is GatewayResult.Success) {
                             winnerChannel.trySend(candidateUrl)
                         }
@@ -290,7 +294,7 @@ class AuthRepositoryImpl internal constructor(
                         }
                     }
                 }
-                val winner = runCatching { winnerChannel.receive() }.getOrNull()
+                val winner = winnerChannel.receiveCatching().getOrNull()
                 jobs.forEach { it.cancel() }
                 winnerChannel.close()
                 winner
