@@ -348,8 +348,8 @@ class Wave2ESpaceGamesFlagshipTest {
         val roundStarted = GameRoomBridge.parseGameWebMessage("""{"type":"gc:round-started","room_id":"rm1","game_type":"xiangqi","round_number":3}""")
         assertEquals(GameWebMessage.RoundStarted("rm1", "xiangqi", 3), roundStarted)
 
-        val gameChanged = GameRoomBridge.parseGameWebMessage("""{"type":"gc:game-changed","room_id":"rm1","game_type":"doudizhu","game_title":"斗地主"}""")
-        assertEquals(GameWebMessage.GameChanged("rm1", "doudizhu", "斗地主"), gameChanged)
+        val gameChanged = GameRoomBridge.parseGameWebMessage("""{"type":"gc:game-changed","room_id":"rm1","game_type":"doudizhu","game_title":"斗地主","round_number":1}""")
+        assertEquals(GameWebMessage.GameChanged("rm1", "doudizhu", "斗地主", roundNumber = 1), gameChanged)
 
         val clickGuide = GameRoomBridge.buildClickElementScript("guideButton")
         assertTrue(clickGuide.contains("getElementById('guideButton')"))
@@ -803,6 +803,8 @@ class Wave2ESpaceGamesFlagshipTest {
             every { companionRepo.gameCompanionCepActions } returns MutableStateFlow(setOf("chat_games.play"))
             every { companionRepo.extensionsProbed } returns MutableStateFlow(true)
             every { companionRepo.gameCompanionLiveEvents } returns emptyFlow()
+            every { companionRepo.availableGameCatalog } returns MutableStateFlow(emptyList())
+            every { companionRepo.serverGamesAvailable } returns MutableStateFlow(true)
             coEvery {
                 companionRepo.invokeExtensionAction("game_companion", any(), any())
             } answers {
@@ -884,6 +886,182 @@ class Wave2ESpaceGamesFlagshipTest {
             }
             assertTrue(
                 "Expected onUnauthorizedRecover to re-arm after backoff on repeated 401 (got ${recoverCount.get()})",
+                recoverCount.get() >= 2,
+            )
+        } finally {
+            socket.stop()
+            server.shutdown()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. Round 3 Remediation: Error Interactive Reset / 400 Preserve, Network Wake 401, GameChanged Round
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun dailyChatErrorHandling_preservesControlsOnHttp400_andClearsInteractiveOnUnavailable() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val companionRepo = mockk<CompanionRepository>(relaxed = true)
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.gatewayStatus } returns MutableStateFlow(null)
+            every { companionRepo.gameProviders } returns MutableStateFlow(setOf("game_companion"))
+            every { companionRepo.gameCompanionCepActions } returns MutableStateFlow(setOf("chat_games.play"))
+            every { companionRepo.extensionsProbed } returns MutableStateFlow(true)
+            every { companionRepo.gameCompanionLiveEvents } returns emptyFlow()
+            every { companionRepo.availableGameCatalog } returns MutableStateFlow(emptyList())
+            every { companionRepo.serverGamesAvailable } returns MutableStateFlow(true)
+
+            val togetherRepo = mockk<TogetherRepository>(relaxed = true)
+            every { togetherRepo.gameStats } returns MutableStateFlow(emptyList())
+            val privacyRepo = mockk<PrivacySettingsRepository>(relaxed = true)
+            every { privacyRepo.settings } returns MutableStateFlow(PrivacySettings())
+
+            val vm = GamesViewModel(
+                companionRepository = companionRepo,
+                togetherRepository = togetherRepo,
+                privacySettingsRepository = privacyRepo,
+                hapticEngine = noOpHaptics,
+            )
+            val collectJob = backgroundScope.launch { vm.uiState.collect {} }
+            val nbSpec = StarlightGamesCatalog.dailyChatById.getValue("number_bomb")
+
+            // 1. Seed a live number_bomb card with interactive number_range + quickActions + needsInput
+            coEvery {
+                companionRepo.invokeExtensionAction("game_companion", any(), any())
+            } returns GatewayResult.Success(
+                buildJsonObject {
+                    put("ok", JsonPrimitive(true))
+                    put(
+                        "card",
+                        buildJsonObject {
+                            put("title", JsonPrimitive("数字炸弹"))
+                            put("badge", JsonPrimitive("安全区间 1 ~ 100"))
+                            put("body", JsonPrimitive("当前安全区间 1 ~ 100"))
+                            put(
+                                "quick_actions",
+                                buildJsonArray {
+                                    add(
+                                        buildJsonObject {
+                                            put("action", JsonPrimitive("guess"))
+                                            put("label", JsonPrimitive("猜 50"))
+                                            put("params", buildJsonObject { put("guess", JsonPrimitive(50)) })
+                                        },
+                                    )
+                                },
+                            )
+                            put(
+                                "interactive",
+                                buildJsonObject {
+                                    put("kind", JsonPrimitive("number_range"))
+                                    put("range_low", JsonPrimitive(1))
+                                    put("range_high", JsonPrimitive(100))
+                                    put("needs_input", JsonPrimitive(true))
+                                    put("submit_action", JsonPrimitive("guess"))
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+            vm.triggerDailyChatGame(nbSpec, actionOverride = "start")
+            advanceUntilIdle()
+            val liveCard = vm.uiState.value.dailyChatGames.first { it.spec.id == "number_bomb" }
+            assertEquals("number_range", liveCard.interactiveKind)
+            assertEquals(1, liveCard.rangeLow)
+            assertEquals(100, liveCard.rangeHigh)
+            assertEquals(1, liveCard.quickActions.size)
+
+            // 2. HTTP 400 validation error MUST preserve live controls and interactive fields!
+            coEvery {
+                companionRepo.invokeExtensionAction("game_companion", any(), any())
+            } returns GatewayResult.Error(message = "请输入 1 到 100 之间的数字", httpCode = 400, errorCode = "invalid_argument")
+            vm.triggerDailyChatGame(nbSpec, actionOverride = "guess", userInput = "999")
+            advanceUntilIdle()
+            val card400 = vm.uiState.value.dailyChatGames.first { it.spec.id == "number_bomb" }
+            assertFalse("HTTP 400 on live card must NOT mark unavailable", card400.isServerUnavailableNotice)
+            assertTrue("HTTP 400 on live card must keep isLiveServerResult", card400.isLiveServerResult)
+            assertEquals(1, card400.quickActions.size)
+            assertEquals("number_range", card400.interactiveKind)
+            assertEquals(true, card400.needsInput)
+            assertTrue(card400.resultBody.contains("1 到 100"))
+
+            // 3. HTTP 503 unavailable error MUST wipe ALL interactive fields so no phantom number_bomb buttons spawn!
+            coEvery {
+                companionRepo.invokeExtensionAction("game_companion", any(), any())
+            } returns GatewayResult.Error(message = "服务暂不可用", httpCode = 503, errorCode = "unavailable")
+            vm.triggerDailyChatGame(nbSpec, actionOverride = "status")
+            advanceUntilIdle()
+            val card503 = vm.uiState.value.dailyChatGames.first { it.spec.id == "number_bomb" }
+            assertTrue(card503.isServerUnavailableNotice)
+            assertTrue(card503.quickActions.isEmpty())
+            assertEquals("", card503.interactiveKind)
+            assertNull(card503.rangeLow)
+            assertNull(card503.rangeHigh)
+            assertEquals(false, card503.needsInput)
+            assertEquals("", card503.submitAction)
+            assertEquals("", card503.optionA)
+            assertEquals("", card503.optionB)
+
+            // 4. onGameChanged preserves explicit roundNumber (resetting from round 3 gomoku -> round 1 doudizhu!)
+            vm.changeActiveRoom("http://127.0.0.1:6322/game-proxy/room/rm1", sameRound = false, roomId = "rm1", roundNumber = 3)
+            assertEquals(3, vm.matchState.value.roundEpoch)
+            vm.onGameChanged(roomId = "rm1", newGameType = "doudizhu", roundNumber = 1)
+            assertEquals(1, vm.matchState.value.roundEpoch)
+            vm.onGameChanged(roomId = "rm1", newGameType = "gomoku", roundNumber = 4)
+            assertEquals(4, vm.matchState.value.roundEpoch)
+
+            collectJob.cancel()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun companionEventsSocket_networkRestoreResetsAuthFailureCounterDuringBackoff() = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse().setResponseCode(401).setBody("""{"ok":false,"error":"unauthorized"}""")
+            }
+        }
+        server.start()
+        val recoverCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val socket = CompanionEventsSocket(
+            okHttpClient = OkHttpClient(),
+            json = testJson,
+            hostValidator = IoHostValidator(),
+            randomSource = { 1.0 }, // ~2500ms backoff so only network restore can wake quickly!
+        )
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            socket.start(
+                baseUrl = baseUrl,
+                observeNetwork = false,
+                isSessionPaired = { true },
+                sessionTokenProvider = { "stale_token" },
+                onUnauthorizedRecover = { _ ->
+                    val count = recoverCount.incrementAndGet()
+                    "repaired_token_$count"
+                },
+            )
+            // Wait until first recovery runs and 2nd 401 puts socket into ~2500ms backoff
+            val waitBackoff = System.currentTimeMillis() + 3_000L
+            while ((!socket.isWaitingForBackoff() || recoverCount.get() < 1) && System.currentTimeMillis() < waitBackoff) {
+                kotlinx.coroutines.delay(50L)
+            }
+            assertTrue("Expected socket to enter backoff after 2nd 401", socket.isWaitingForBackoff())
+            assertEquals(1, recoverCount.get())
+
+            // Simulate Wi-Fi/5G switch waking socket mid-backoff -> MUST reset consecutiveAuthFailures and trigger recover #2!
+            assertTrue(socket.onNetworkRestored())
+            val waitSecond = System.currentTimeMillis() + 1_200L
+            while (recoverCount.get() < 2 && System.currentTimeMillis() < waitSecond) {
+                kotlinx.coroutines.delay(50L)
+            }
+            assertTrue(
+                "Network restore mid-backoff MUST reset consecutiveAuthFailures and invoke onUnauthorizedRecover (got ${recoverCount.get()})",
                 recoverCount.get() >= 2,
             )
         } finally {

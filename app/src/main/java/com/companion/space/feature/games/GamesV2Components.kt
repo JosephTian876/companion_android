@@ -869,8 +869,9 @@ fun DailyChatFlipCard(
                     }
 
                     // Interactive binary A/B cards (e.g., 灵魂二选一: backend sends dilemma_split / binary_choice)
+                    val cardUnavailable = cepKnownUnavailable || cardState.isServerUnavailableNotice
                     val isBinaryChoiceKind = cardState.interactiveKind in setOf("dilemma_split", "binary_choice")
-                    if (!cepKnownUnavailable &&
+                    if (!cardUnavailable &&
                         !cardState.isLoading &&
                         isBinaryChoiceKind &&
                         (cardState.optionA.isNotBlank() || cardState.optionB.isNotBlank())
@@ -934,7 +935,7 @@ fun DailyChatFlipCard(
                     }
 
                     // Dynamic choice_list cards (coupon_pouch redeem, telepathy_sync options, idiom_relay hints, daily_quest check-ins)
-                    if (!cepKnownUnavailable &&
+                    if (!cardUnavailable &&
                         !cardState.isLoading &&
                         cardState.choices.isNotEmpty()
                     ) {
@@ -977,7 +978,7 @@ fun DailyChatFlipCard(
                     val serverHasGuessQuickActions = cardState.quickActions.any {
                         it.action.equals("guess", ignoreCase = true)
                     }
-                    if (!cepKnownUnavailable &&
+                    if (!cardUnavailable &&
                         !cardState.isLoading &&
                         !serverHasGuessQuickActions &&
                         cardState.interactiveKind == "number_range" &&
@@ -1031,7 +1032,7 @@ fun DailyChatFlipCard(
                     }
 
                     // Dynamic text input when needed by server card OR spec fallback
-                    val showInputBox = !cepKnownUnavailable && (
+                    val showInputBox = !cardUnavailable && (
                         cardState.needsInput == true ||
                             (cardState.needsInput == null && spec.promptPlaceholder.isNotBlank())
                         )
@@ -1086,7 +1087,7 @@ fun DailyChatFlipCard(
                     }
 
                     // Dynamic server quick_actions OR fallback primary CTA (every button >= 44dp!)
-                    if (cepKnownUnavailable) {
+                    if (cardUnavailable) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,

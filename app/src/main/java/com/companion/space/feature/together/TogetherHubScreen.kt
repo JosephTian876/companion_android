@@ -82,6 +82,7 @@ fun TogetherHubScreen(
     onOpenWorkRoom: (String) -> Unit,
     showMergedGamesSegment: Boolean = false,
     onOpenGameRoom: (gameType: String, title: String, roomUrl: String, roomId: String) -> Unit = { _, _, _, _ -> },
+    onOpenGameRoomWithRound: ((gameType: String, title: String, roomUrl: String, roomId: String, roundNumber: Int) -> Unit)? = null,
     initialSegment: TogetherHubSegment = TogetherHubSegment.MEDIA_STUDY,
     selectSegmentSignal: Pair<Int, TogetherHubSegment>? = null,
     onConsumeSelectSegment: () -> Unit = {},
@@ -192,6 +193,7 @@ fun TogetherHubScreen(
             if (segment == TogetherHubSegment.PLAY_GAMES) {
                 GamesScreen(
                     onOpenGameRoom = onOpenGameRoom,
+                    onOpenGameRoomWithRound = onOpenGameRoomWithRound,
                     embeddedInTogether = true,
                     focusGameIdSignal = focusGameIdSignal,
                     onConsumeFocusGameId = onConsumeFocusGameId,

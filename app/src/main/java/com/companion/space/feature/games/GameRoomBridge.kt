@@ -54,6 +54,7 @@ sealed interface GameWebMessage {
         val roomId: String = "",
         val gameType: String,
         val gameTitle: String = "",
+        val roundNumber: Int = 0,
     ) : GameWebMessage
     data class Haptic(val emotion: HapticEmotion) : GameWebMessage
     data class ChatPreview(val sender: String, val text: String) : GameWebMessage
@@ -246,7 +247,13 @@ object GameRoomBridge {
                 if (gameType.isEmpty()) return null
                 val roomId = (root["room_id"] ?: root["roomId"])?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                 val gameTitle = (root["game_title"] ?: root["gameTitle"] ?: root["title"])?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                GameWebMessage.GameChanged(roomId = roomId, gameType = gameType, gameTitle = gameTitle)
+                val roundNum = (root["round_number"] ?: root["roundNumber"])?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+                GameWebMessage.GameChanged(
+                    roomId = roomId,
+                    gameType = gameType,
+                    gameTitle = gameTitle,
+                    roundNumber = roundNum.coerceAtLeast(0),
+                )
             }
             "gc:haptic", "haptic", "perform_haptic", "trigger_haptic" -> {
                 val style = (root["style"] ?: root["kind"] ?: root["intensity"])?.jsonPrimitive?.contentOrNull
@@ -1224,7 +1231,8 @@ object GameRoomBridge {
                     type: 'gc:game-changed',
                     room_id: String(d.room_id || d.roomId || ''),
                     game_type: String(d.game_type || d.gameType || ''),
-                    game_title: String(d.game_title || d.gameTitle || d.title || '')
+                    game_title: String(d.game_title || d.gameTitle || d.title || ''),
+                    round_number: Number(d.round_number || d.roundNumber || 0) || 0
                   });
                 } else if (d.type === 'gc:haptic') {
                   emitHaptic(d.style || d.kind || d.intensity || 'tick');

@@ -383,6 +383,7 @@ fun GameRoomScreen(
                         viewModel.onGameChanged(
                             roomId = msg.roomId.ifBlank { latestActiveRoomId },
                             newGameType = msg.gameType,
+                            roundNumber = msg.roundNumber,
                         )
                     }
                 }
@@ -695,18 +696,23 @@ fun GameRoomScreen(
                             active = liteUiMode,
                             onClick = ::toggleLiteModeHot,
                         )
-                        RoomControlPill(
-                            icon = Icons.AutoMirrored.Rounded.MenuBook,
-                            label = "玩法",
-                            active = false,
-                            onClick = { triggerWebElementClick("guideButton") },
-                        )
-                        RoomControlPill(
-                            icon = Icons.Rounded.EmojiEvents,
-                            label = "成就",
-                            active = false,
-                            onClick = { triggerWebElementClick("profileButton") },
-                        )
+                        val isNativeBuiltInRoom = remember(activeGameType) {
+                            activeGameType.trim().startsWith("native_v2:", ignoreCase = true)
+                        }
+                        if (!isNativeBuiltInRoom) {
+                            RoomControlPill(
+                                icon = Icons.AutoMirrored.Rounded.MenuBook,
+                                label = "玩法",
+                                active = false,
+                                onClick = { triggerWebElementClick("guideButton") },
+                            )
+                            RoomControlPill(
+                                icon = Icons.Rounded.EmojiEvents,
+                                label = "成就",
+                                active = false,
+                                onClick = { triggerWebElementClick("profileButton") },
+                            )
+                        }
                         RoomControlPill(
                             icon = Icons.Rounded.Refresh,
                             label = if (state.isCreatingRematch) "重开中…" else "重开一局",

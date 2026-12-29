@@ -584,6 +584,9 @@ fun CompanionNavHost(
                         onOpenGameRoom = { type, title, url, roomId ->
                             launchGame(type, title, url, roomId)
                         },
+                        onOpenGameRoomWithRound = { type, title, url, roomId, roundNumber ->
+                            launchGame(type, title, url, roomId, roundNumber)
+                        },
                         selectSegmentSignal = togetherSegmentSignal,
                         onConsumeSelectSegment = { togetherSegmentSignal = null },
                         focusGameIdSignal = focusGameIdSignal,

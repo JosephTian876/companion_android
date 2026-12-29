@@ -287,6 +287,7 @@ class CompanionEventsSocket private constructor(
         activeSocket = null
         _isConnected.value = false
         retryCount.set(0)
+        consecutiveAuthFailures.set(0)
         connectAsync()
     }
 
@@ -302,6 +303,7 @@ class CompanionEventsSocket private constructor(
         reconnectJob?.cancel()
         reconnectJob = null
         retryCount.set(0)
+        consecutiveAuthFailures.set(0)
         networkWakeCount.incrementAndGet()
         connectAsync()
         return true

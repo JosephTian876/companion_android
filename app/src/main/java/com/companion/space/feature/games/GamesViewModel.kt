@@ -605,31 +605,54 @@ class GamesViewModel private constructor(
                 is GatewayResult.Error -> {
                     val isUnsupported = res.httpCode in setOf(404, 405, 501) ||
                         res.errorCode == "extension_action_unsupported"
-                    val noticeHeadline = if (isUnsupported) {
-                        "${spec.title} · 暂未接入 App 实时同步"
+                    val isValidationError = res.httpCode == 400 ||
+                        res.errorCode == "invalid_argument"
+                    val sanitized = NetworkErrorFormatter.sanitizeRawMessage(res.message)
+                    if (isValidationError && current.isLiveServerResult) {
+                        // Business/input validation error (HTTP 400): preserve active controls & interactive state
+                        current.copy(
+                            isLoading = false,
+                            resultBadge = "需调整",
+                            resultBody = sanitized.ifBlank { "请调整输入后再试一次。" },
+                            botReply = "",
+                            isLiveServerResult = true,
+                            isServerUnavailableNotice = false,
+                            updatedAtMs = nowMs,
+                        )
                     } else {
-                        "${spec.title} · 暂时无法同步"
+                        val noticeHeadline = if (isUnsupported) {
+                            "${spec.title} · 暂未接入 App 实时同步"
+                        } else {
+                            "${spec.title} · 暂时无法同步"
+                        }
+                        val noticeBadge = if (isUnsupported) "聊天可玩" else "待重试"
+                        val noticeBody = if (isUnsupported) {
+                            "当前电脑端星光游戏伴侣尚未注册 App 原生日常互动动作；你可以直接在聊天中发起「${spec.title}」，或在升级扩展版本后解锁 App 一键翻牌同步。"
+                        } else {
+                            sanitized.ifBlank { "暂时无法连接电脑端小屋，恢复网络后点击下方按钮即可重试。" }
+                        }
+                        current.copy(
+                            isLoading = false,
+                            resultHeadline = noticeHeadline,
+                            resultBadge = noticeBadge,
+                            resultBody = noticeBody,
+                            resultChips = emptyList(),
+                            quickActions = emptyList(),
+                            choices = emptyList(),
+                            interactiveKind = "",
+                            optionA = "",
+                            optionB = "",
+                            rangeLow = null,
+                            rangeHigh = null,
+                            needsInput = false,
+                            inputPlaceholder = "",
+                            submitAction = "",
+                            botReply = "",
+                            isLiveServerResult = false,
+                            isServerUnavailableNotice = true,
+                            updatedAtMs = nowMs,
+                        )
                     }
-                    val noticeBadge = if (isUnsupported) "聊天可玩" else "待重试"
-                    val noticeBody = if (isUnsupported) {
-                        "当前电脑端星光游戏伴侣尚未注册 App 原生日常互动动作；你可以直接在聊天中发起「${spec.title}」，或在升级扩展版本后解锁 App 一键翻牌同步。"
-                    } else {
-                        val sanitized = NetworkErrorFormatter.sanitizeRawMessage(res.message)
-                        sanitized.ifBlank { "暂时无法连接电脑端小屋，恢复网络后点击下方按钮即可重试。" }
-                    }
-                    current.copy(
-                        isLoading = false,
-                        resultHeadline = noticeHeadline,
-                        resultBadge = noticeBadge,
-                        resultBody = noticeBody,
-                        resultChips = emptyList(),
-                        quickActions = emptyList(),
-                        choices = emptyList(),
-                        botReply = "",
-                        isLiveServerResult = false,
-                        isServerUnavailableNotice = true,
-                        updatedAtMs = nowMs,
-                    )
                 }
             }
             internal.update { st ->
@@ -1180,15 +1203,20 @@ class GamesViewModel private constructor(
     }
 
     /**
-     * Handles an in-page WebUI game switch (`gc:game-changed`) cleanly resetting settlement state.
+     * Handles an in-page WebUI game switch (`gc:game-changed`) cleanly resetting settlement state
+     * and preserving the room's reported round number for the newly selected game.
      */
-    fun onGameChanged(roomId: String = "", @Suppress("UNUSED_PARAMETER") newGameType: String = "") {
+    fun onGameChanged(
+        roomId: String = "",
+        @Suppress("UNUSED_PARAMETER") newGameType: String = "",
+        roundNumber: Int = 0,
+    ) {
         match.update { prev ->
             val resolvedId = roomId.trim().ifBlank { prev.roomId }
             MatchRecordState(
                 roomUrl = prev.roomUrl,
                 roomId = resolvedId,
-                roundEpoch = prev.roundEpoch + 1,
+                roundEpoch = roundNumber.takeIf { it > 0 } ?: 1,
             )
         }
     }

@@ -137,17 +137,33 @@ fun GamesScreen(
         }
     }
 
-    LaunchedEffect(focusGameIdSignal, state.games.size) {
+    var pendingFocusGameId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(focusGameIdSignal) {
         val targetGameId = focusGameIdSignal?.second ?: return@LaunchedEffect
-        if (state.games.isEmpty()) return@LaunchedEffect
-        viewModel.selectCategory(GameCategory.ALL)
-        if (state.searchQuery.isNotBlank()) viewModel.clearSearchQuery()
-        val idxInGames = state.games.indexOfFirst {
+        pendingFocusGameId = targetGameId
+        if (state.selectedCategory != GameCategory.ALL) {
+            viewModel.selectCategory(GameCategory.ALL)
+        }
+        if (state.searchQuery.isNotBlank()) {
+            viewModel.clearSearchQuery()
+        }
+        onConsumeFocusGameId()
+    }
+    LaunchedEffect(
+        pendingFocusGameId,
+        state.selectedCategory,
+        state.searchQuery,
+        state.filteredGames.size,
+    ) {
+        val targetGameId = pendingFocusGameId ?: return@LaunchedEffect
+        if (state.selectedCategory != GameCategory.ALL || state.searchQuery.isNotBlank()) return@LaunchedEffect
+        if (state.filteredGames.isEmpty()) return@LaunchedEffect
+        val idxInFiltered = state.filteredGames.indexOfFirst {
             it.canonicalKind.equals(targetGameId, ignoreCase = true) ||
                 it.gameType.equals(targetGameId, ignoreCase = true)
         }
-        onConsumeFocusGameId()
-        if (idxInGames >= 0) {
+        pendingFocusGameId = null
+        if (idxInFiltered >= 0) {
             val headerOffset = computeGamesListHeaderOffset(
                 embeddedInTogether = embeddedInTogether,
                 hasPendingLaunch = state.pendingLaunch != null,
@@ -156,8 +172,8 @@ fun GamesScreen(
                 isLaunching = state.launchingGameType != null,
                 hasError = state.errorMessage != null,
             )
-            runCatching { listState.animateScrollToItem((headerOffset + idxInGames).coerceAtLeast(0)) }
-            highlightedGameId = state.games[idxInGames].gameType
+            runCatching { listState.animateScrollToItem((headerOffset + idxInFiltered).coerceAtLeast(0)) }
+            highlightedGameId = state.filteredGames[idxInFiltered].gameType
             delay(1_260L)
             highlightedGameId = null
         }
