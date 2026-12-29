@@ -89,9 +89,18 @@ object GameCatalogMetadataResolver {
         val normalizedSource = descriptor.source.trim().ifBlank {
             if (normalizedEngine == "native_v2") "builtin" else if (normalizedEngine.isNotBlank()) "plugin" else ""
         }
-        val minP = descriptor.minPlayers.takeIf { it > 0 } ?: starlightMeta?.minPlayers ?: 1
-        val maxP = descriptor.maxPlayers.takeIf { it >= minP }
-            ?: (starlightMeta?.maxPlayers ?: minP).coerceAtLeast(minP)
+        val hasAuthoritativeServerMeta = descriptor.constellationIndex > 0
+        val minP = if (hasAuthoritativeServerMeta) {
+            descriptor.minPlayers.coerceAtLeast(1)
+        } else {
+            descriptor.minPlayers.takeIf { it > 1 } ?: starlightMeta?.minPlayers ?: descriptor.minPlayers.coerceAtLeast(1)
+        }
+        val maxP = if (hasAuthoritativeServerMeta) {
+            descriptor.maxPlayers.coerceAtLeast(minP)
+        } else {
+            descriptor.maxPlayers.takeIf { it > 2 }
+                ?: (starlightMeta?.maxPlayers ?: descriptor.maxPlayers).coerceAtLeast(minP)
+        }
 
         return GameCatalogItem(
             gameType = rawType,
@@ -109,10 +118,10 @@ object GameCatalogMetadataResolver {
             source = normalizedSource,
             tags = descriptor.tags.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
             supportsLiteUi = descriptor.supportsLiteUi,
-            supportsSolo = descriptor.supportsSolo,
-            supportsCoop = descriptor.supportsCoop || starlightMeta?.supportsCoop == true,
-            aiFill = descriptor.aiFill || starlightMeta?.aiFill == true,
-            supportsSideChoice = descriptor.supportsSideChoice || starlightMeta?.supportsSideChoice == true,
+            supportsSolo = if (hasAuthoritativeServerMeta) descriptor.supportsSolo else (descriptor.supportsSolo || starlightMeta?.supportsSolo == true),
+            supportsCoop = if (hasAuthoritativeServerMeta) descriptor.supportsCoop else (descriptor.supportsCoop || starlightMeta?.supportsCoop == true),
+            aiFill = if (hasAuthoritativeServerMeta) descriptor.aiFill else (descriptor.aiFill || starlightMeta?.aiFill == true),
+            supportsSideChoice = if (hasAuthoritativeServerMeta) descriptor.supportsSideChoice else (descriptor.supportsSideChoice || starlightMeta?.supportsSideChoice == true),
             minPlayers = minP.coerceAtLeast(1),
             maxPlayers = maxP.coerceAtLeast(minP.coerceAtLeast(1)),
         )

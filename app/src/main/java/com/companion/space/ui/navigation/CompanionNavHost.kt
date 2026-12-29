@@ -914,13 +914,25 @@ internal fun resolveHandoffGameType(
     offerTitle: String,
     catalog: List<GameDescriptor>,
 ): String {
+    fun resolveNamespaceIfBare(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.contains(':')) return clean
+        val matches = catalog.filter { it.canonicalKind.equals(clean, ignoreCase = true) && it.resolvedId.isNotBlank() }
+        if (matches.isEmpty()) return clean
+        val externalMatch = matches.firstOrNull { desc ->
+            desc.resolvedId.startsWith("ext:", ignoreCase = true) ||
+                (!desc.engine.equals("native_v2", ignoreCase = true) && !desc.resolvedId.startsWith("native_v2:", ignoreCase = true))
+        }
+        return (externalMatch ?: matches.first()).resolvedId
+    }
+
     val fromRoom = roomGameType.trim()
     if (fromRoom.isNotEmpty() && !fromRoom.equals("handoff", ignoreCase = true)) {
-        return fromRoom
+        return resolveNamespaceIfBare(fromRoom)
     }
     val fromOffer = offerGameType.trim()
     if (fromOffer.isNotEmpty() && !fromOffer.equals("handoff", ignoreCase = true)) {
-        return fromOffer
+        return resolveNamespaceIfBare(fromOffer)
     }
     val cleanTitle = offerTitle.trim()
     if (cleanTitle.isNotEmpty()) {
@@ -932,7 +944,7 @@ internal fun resolveHandoffGameType(
         StarlightGamesCatalog.webUiEntries.firstOrNull {
             it.title.equals(cleanTitle, ignoreCase = true) ||
                 (it.title.length >= 2 && cleanTitle.contains(it.title, ignoreCase = true))
-        }?.id?.let { return it }
+        }?.id?.let { return resolveNamespaceIfBare(it) }
     }
     return "handoff"
 }

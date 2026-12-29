@@ -127,6 +127,7 @@ fun GameRoomScreen(
     var showExitConfirm by remember { mutableStateOf(false) }
     var showForceRematchConfirm by remember { mutableStateOf(false) }
     var hasExited by remember { mutableStateOf(false) }
+    val hasExitedAtomic = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var initialRoomBound by rememberSaveable(roomUrl, roomId, initialRoundNumber) { mutableStateOf(false) }
     val activeRoomId = remember(currentMatch.roomId, roomId, activeRoomUrl) {
         currentMatch.roomId.ifBlank { roomId }.ifBlank { GameRoomBridge.extractRoomId(activeRoomUrl) }
@@ -348,12 +349,12 @@ fun GameRoomScreen(
     }
 
     fun handleIncomingGameMessage(rawJson: String) {
-        if (!activeDocument.get() || hasExited || teardownGuard.isNotified) return
+        if (!activeDocument.get() || hasExitedAtomic.get() || teardownGuard.isNotified) return
         val nowMs = android.os.SystemClock.elapsedRealtime()
         when (val msg = GameRoomBridge.parseGameWebMessage(rawJson)) {
             is GameWebMessage.Finished -> {
                 mainHandler.post {
-                    if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
+                    if (activeDocument.get() && !hasExitedAtomic.get() && !teardownGuard.isNotified) {
                         viewModel.recordAutomaticMatchResult(
                             roomId = latestActiveRoomId,
                             gameType = latestGameType,
@@ -440,11 +441,11 @@ fun GameRoomScreen(
 
             @JavascriptInterface
             fun onGameFinished(winner: String, summary: String): Boolean {
-                if (!activeDocument.get() || teardownGuard.isNotified || GameRoomBridge.normalizeOutcome(winner) == null) {
+                if (!activeDocument.get() || hasExitedAtomic.get() || teardownGuard.isNotified || GameRoomBridge.normalizeOutcome(winner) == null) {
                     return false
                 }
                 return mainHandler.post {
-                    if (activeDocument.get() && !hasExited && !teardownGuard.isNotified) {
+                    if (activeDocument.get() && !hasExitedAtomic.get() && !teardownGuard.isNotified) {
                         viewModel.recordAutomaticMatchResult(
                             roomId = latestActiveRoomId,
                             gameType = latestGameType,
@@ -458,7 +459,7 @@ fun GameRoomScreen(
 
             @JavascriptInterface
             fun performHaptic(style: String?): Boolean {
-                if (!activeDocument.get() || hasExited) return false
+                if (!activeDocument.get() || hasExitedAtomic.get()) return false
                 val emotion = GameRoomBridge.mapHapticStyleToEmotion(style)
                 val nowMs = android.os.SystemClock.elapsedRealtime()
                 if (emotion == messageDedup.lastHaptic && (nowMs - messageDedup.lastHapticMs) in 0L..45L) {
@@ -467,7 +468,7 @@ fun GameRoomScreen(
                 messageDedup.lastHaptic = emotion
                 messageDedup.lastHapticMs = nowMs
                 return mainHandler.post {
-                    if (activeDocument.get() && !hasExited) {
+                    if (activeDocument.get() && !hasExitedAtomic.get()) {
                         viewModel.performHaptic(emotion)
                     }
                 }
@@ -510,6 +511,7 @@ fun GameRoomScreen(
 
     fun performUnconditionalExit() {
         val claimed = teardownGuard.triggerExplicitExit {
+            hasExitedAtomic.set(true)
             hasExited = true
             showExitConfirm = false
             viewModel.exitActiveRoom(
@@ -520,6 +522,7 @@ fun GameRoomScreen(
             )
         }
         if (!claimed && !hasExited) {
+            hasExitedAtomic.set(true)
             hasExited = true
             showExitConfirm = false
             onExitRoom()

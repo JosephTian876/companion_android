@@ -345,8 +345,16 @@ class GamesViewModel private constructor(
 
     private val onlineFlow: StateFlow<Boolean> = networkReconnectMonitor?.isOnline ?: MutableStateFlow(true)
 
+    private data class InFlightDailyRequest(
+        val seq: Long,
+        val isReadOnly: Boolean,
+        val startedAtMs: Long,
+    )
+
     private val eventJson = Json { ignoreUnknownKeys = true }
     private val dailyChatRequestSeq = ConcurrentHashMap<String, AtomicLong>()
+    private val dailyChatInFlight = ConcurrentHashMap<String, InFlightDailyRequest>()
+    private val dailyChatWsDeliveredSeq = ConcurrentHashMap<String, Long>()
 
     private fun nextDailyChatSeq(gameId: String): Long =
         dailyChatRequestSeq.computeIfAbsent(gameId) { AtomicLong(0L) }.incrementAndGet()
@@ -375,7 +383,18 @@ class GamesViewModel private constructor(
                     (payload["game_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 }.trim()
                 val spec = StarlightGamesCatalog.dailyChatById[resolvedGameId] ?: return@collect
-                nextDailyChatSeq(spec.id)
+                val activeReq = dailyChatInFlight[spec.id]
+                if (activeReq != null) {
+                    // Delayed WS echo from an earlier write must NEVER swallow an in-flight read-only query
+                    // (rewards / catalog / suggest / history / state) or an older-timestamp event.
+                    if (activeReq.isReadOnly) return@collect
+                    val wsUpdatedAtMs = (payload["updated_at_ms"] as? JsonPrimitive)
+                        ?.contentOrNull
+                        ?.toLongOrNull()
+                        ?: 0L
+                    if (wsUpdatedAtMs in 1L until activeReq.startedAtMs) return@collect
+                    dailyChatWsDeliveredSeq[spec.id] = activeReq.seq
+                }
                 val current = internal.value.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
                 val updated = parseDailyChatCardPayload(current, payload, clockMs())
                 internal.update { st ->
@@ -555,127 +574,144 @@ class GamesViewModel private constructor(
         hapticEngine.perform(HapticEmotion.TAB_TICK)
         val reqSeq = nextDailyChatSeq(spec.id)
         val current = internal.value.dailyChatStates[spec.id] ?: DailyChatCardState(spec = spec)
+        val trimmedInput = userInput.trim()
+        val (cepAction, innerAction) = resolveDailyChatCepRoute(
+            spec = spec,
+            actionOverride = actionOverride,
+            currentSubmitAction = current.submitAction,
+            trimmedInput = trimmedInput,
+        )
+        val inFlightToken = InFlightDailyRequest(
+            seq = reqSeq,
+            isReadOnly = isReadOnlyDailyChatAction(cepAction, innerAction),
+            startedAtMs = clockMs(),
+        )
+        dailyChatInFlight[spec.id] = inFlightToken
+        dailyChatWsDeliveredSeq.remove(spec.id)
         internal.update { st ->
             st.copy(
                 dailyChatStates = st.dailyChatStates + (spec.id to current.copy(isLoading = true)),
             )
         }
         viewModelScope.launch {
-            val trimmedInput = userInput.trim()
-            val (cepAction, innerAction) = resolveDailyChatCepRoute(
-                spec = spec,
-                actionOverride = actionOverride,
-                currentSubmitAction = current.submitAction,
-                trimmedInput = trimmedInput,
-            )
-            val payload = buildJsonObject {
-                put("game_id", JsonPrimitive(spec.id))
-                extraParams.forEach { (k, v) -> put(k, v) }
-                if (!innerAction.isNullOrBlank()) {
-                    put("action", JsonPrimitive(innerAction))
-                }
-                if (trimmedInput.isNotBlank()) {
-                    put("input", JsonPrimitive(trimmedInput))
-                    put("text", JsonPrimitive(trimmedInput))
-                    put("content", JsonPrimitive(trimmedInput))
-                    if ((spec.id == "telepathy_sync" && innerAction.isNullOrBlank()) || innerAction == "answer") {
-                        put("action", JsonPrimitive("answer"))
-                        if ("answer" !in extraParams) {
-                            put("answer", JsonPrimitive(trimmedInput))
-                        }
+            try {
+                val payload = buildJsonObject {
+                    put("game_id", JsonPrimitive(spec.id))
+                    extraParams.forEach { (k, v) -> put(k, v) }
+                    if (!innerAction.isNullOrBlank()) {
+                        put("action", JsonPrimitive(innerAction))
                     }
-                    if (spec.id == "number_bomb" && "guess" !in extraParams && "number" !in extraParams) {
-                        val parsedInt = trimmedInput.toIntOrNull()
-                        if (parsedInt != null) {
-                            put("guess", JsonPrimitive(parsedInt))
-                            put("number", JsonPrimitive(parsedInt))
-                        } else {
+                    if (trimmedInput.isNotBlank()) {
+                        put("input", JsonPrimitive(trimmedInput))
+                        put("text", JsonPrimitive(trimmedInput))
+                        put("content", JsonPrimitive(trimmedInput))
+                        if ((spec.id == "telepathy_sync" && innerAction.isNullOrBlank()) || innerAction == "answer") {
+                            put("action", JsonPrimitive("answer"))
+                            if ("answer" !in extraParams) {
+                                put("answer", JsonPrimitive(trimmedInput))
+                            }
+                        }
+                        if (spec.id == "number_bomb" && "guess" !in extraParams && "number" !in extraParams) {
+                            val parsedInt = trimmedInput.toIntOrNull()
+                            if (parsedInt != null) {
+                                put("guess", JsonPrimitive(parsedInt))
+                                put("number", JsonPrimitive(parsedInt))
+                            } else {
+                                put("guess", JsonPrimitive(trimmedInput))
+                            }
+                        } else if (spec.id == "emoji_charades" && "guess" !in extraParams) {
                             put("guess", JsonPrimitive(trimmedInput))
                         }
-                    } else if (spec.id == "emoji_charades" && "guess" !in extraParams) {
-                        put("guess", JsonPrimitive(trimmedInput))
-                    }
-                    if (spec.id == "idiom_relay" && "idiom" !in extraParams) {
-                        put("idiom", JsonPrimitive(trimmedInput))
-                    }
-                    if (spec.id == "surprise_box" && "note" !in extraParams) {
-                        put("note", JsonPrimitive(trimmedInput))
-                    }
-                }
-            }
-            val res = companionRepository.invokeExtensionAction(
-                namespace = "game_companion",
-                action = cepAction,
-                payload = payload,
-            )
-            if (currentDailyChatSeq(spec.id) != reqSeq) {
-                return@launch
-            }
-            val nowMs = clockMs()
-            val latest = internal.value.dailyChatStates[spec.id] ?: current
-            val updated = when (res) {
-                is GatewayResult.Success -> {
-                    hapticEngine.perform(HapticEmotion.MOMENT_SENT)
-                    parseDailyChatCardPayload(latest, res.data, nowMs)
-                }
-                is GatewayResult.Error -> {
-                    val isUnsupported = res.httpCode in setOf(404, 405, 501) ||
-                        res.errorCode == "extension_action_unsupported"
-                    val isValidationError = res.httpCode == 400 ||
-                        res.errorCode == "invalid_argument"
-                    val sanitized = NetworkErrorFormatter.sanitizeRawMessage(res.message)
-                    if (isValidationError && latest.isLiveServerResult) {
-                        // Business/input validation error (HTTP 400): preserve active controls & interactive state
-                        latest.copy(
-                            isLoading = false,
-                            resultBadge = "需调整",
-                            resultBody = sanitized.ifBlank { "请调整输入后再试一次。" },
-                            botReply = "",
-                            isLiveServerResult = true,
-                            isServerUnavailableNotice = false,
-                            updatedAtMs = nowMs,
-                        )
-                    } else {
-                        val noticeHeadline = if (isUnsupported) {
-                            "${spec.title} · 暂未接入 App 实时同步"
-                        } else {
-                            "${spec.title} · 暂时无法同步"
+                        if (spec.id == "idiom_relay" && "idiom" !in extraParams) {
+                            put("idiom", JsonPrimitive(trimmedInput))
                         }
-                        val noticeBadge = if (isUnsupported) "聊天可玩" else "待重试"
-                        val noticeBody = if (isUnsupported) {
-                            "当前电脑端星光游戏伴侣尚未注册 App 原生日常互动动作；你可以直接在聊天中发起「${spec.title}」，或在升级扩展版本后解锁 App 一键翻牌同步。"
-                        } else {
-                            sanitized.ifBlank { "暂时无法连接电脑端小屋，恢复网络后点击下方按钮即可重试。" }
+                        if (spec.id == "surprise_box" && "note" !in extraParams) {
+                            put("note", JsonPrimitive(trimmedInput))
                         }
-                        latest.copy(
-                            isLoading = false,
-                            resultHeadline = noticeHeadline,
-                            resultBadge = noticeBadge,
-                            resultBody = noticeBody,
-                            resultChips = emptyList(),
-                            quickActions = emptyList(),
-                            choices = emptyList(),
-                            interactiveKind = "",
-                            optionA = "",
-                            optionB = "",
-                            rangeLow = null,
-                            rangeHigh = null,
-                            needsInput = false,
-                            inputPlaceholder = "",
-                            submitAction = "",
-                            botReply = "",
-                            isLiveServerResult = false,
-                            isServerUnavailableNotice = true,
-                            updatedAtMs = nowMs,
-                        )
                     }
                 }
-            }
-            if (currentDailyChatSeq(spec.id) != reqSeq) {
-                return@launch
-            }
-            internal.update { st ->
-                st.copy(dailyChatStates = st.dailyChatStates + (spec.id to updated))
+                val res = companionRepository.invokeExtensionAction(
+                    namespace = "game_companion",
+                    action = cepAction,
+                    payload = payload,
+                )
+                if (currentDailyChatSeq(spec.id) != reqSeq) {
+                    return@launch
+                }
+                val nowMs = clockMs()
+                val latest = internal.value.dailyChatStates[spec.id] ?: current
+                val updated = when (res) {
+                    is GatewayResult.Success -> {
+                        hapticEngine.perform(HapticEmotion.MOMENT_SENT)
+                        parseDailyChatCardPayload(latest, res.data, nowMs)
+                    }
+                    is GatewayResult.Error -> {
+                        val isUnsupported = res.httpCode in setOf(404, 405, 501) ||
+                            res.errorCode == "extension_action_unsupported"
+                        val isValidationError = res.httpCode == 400 ||
+                            res.errorCode == "invalid_argument"
+                        // If a live WS push already delivered this write's card state while HTTP timed out
+                        // or failed with 5xx, keep the fresher WS card instead of clobbering it with an error;
+                        // explicit HTTP 400 validation errors are ALWAYS surfaced.
+                        if (!isValidationError && dailyChatWsDeliveredSeq[spec.id] == reqSeq) {
+                            return@launch
+                        }
+                        val sanitized = NetworkErrorFormatter.sanitizeRawMessage(res.message)
+                        if (isValidationError && latest.isLiveServerResult) {
+                            // Business/input validation error (HTTP 400): preserve active controls & interactive state
+                            latest.copy(
+                                isLoading = false,
+                                resultBadge = "需调整",
+                                resultBody = sanitized.ifBlank { "请调整输入后再试一次。" },
+                                botReply = "",
+                                isLiveServerResult = true,
+                                isServerUnavailableNotice = false,
+                                updatedAtMs = nowMs,
+                            )
+                        } else {
+                            val noticeHeadline = if (isUnsupported) {
+                                "${spec.title} · 暂未接入 App 实时同步"
+                            } else {
+                                "${spec.title} · 暂时无法同步"
+                            }
+                            val noticeBadge = if (isUnsupported) "聊天可玩" else "待重试"
+                            val noticeBody = if (isUnsupported) {
+                                "当前电脑端星光游戏伴侣尚未注册 App 原生日常互动动作；你可以直接在聊天中发起「${spec.title}」，或在升级扩展版本后解锁 App 一键翻牌同步。"
+                            } else {
+                                sanitized.ifBlank { "暂时无法连接电脑端小屋，恢复网络后点击下方按钮即可重试。" }
+                            }
+                            latest.copy(
+                                isLoading = false,
+                                resultHeadline = noticeHeadline,
+                                resultBadge = noticeBadge,
+                                resultBody = noticeBody,
+                                resultChips = emptyList(),
+                                quickActions = emptyList(),
+                                choices = emptyList(),
+                                interactiveKind = "",
+                                optionA = "",
+                                optionB = "",
+                                rangeLow = null,
+                                rangeHigh = null,
+                                needsInput = false,
+                                inputPlaceholder = "",
+                                submitAction = "",
+                                botReply = "",
+                                isLiveServerResult = false,
+                                isServerUnavailableNotice = true,
+                                updatedAtMs = nowMs,
+                            )
+                        }
+                    }
+                }
+                if (currentDailyChatSeq(spec.id) != reqSeq) {
+                    return@launch
+                }
+                internal.update { st ->
+                    st.copy(dailyChatStates = st.dailyChatStates + (spec.id to updated))
+                }
+            } finally {
+                dailyChatInFlight.remove(spec.id, inFlightToken)
             }
         }
     }
@@ -1453,6 +1489,48 @@ class GamesViewModel private constructor(
             "story_relay",
             "emoji_charades",
         )
+
+        private val READ_ONLY_DAILY_CHAT_ACTIONS = setOf(
+            "status",
+            "list",
+            "pouch",
+            "catalog",
+            "history",
+            "categories",
+            "suggest",
+            "state",
+            "rewards",
+            "stats",
+            "cards",
+            "pool",
+            "themes",
+            "genres",
+            "list_packs",
+            "peek",
+            "replay",
+            "状态",
+            "战绩",
+            "题库",
+            "商店",
+            "奖励",
+            "任务池",
+            "集章卡",
+            "分类",
+            "记录",
+            "统计",
+            "卡片",
+            "惩罚",
+        )
+
+        internal fun isReadOnlyDailyChatAction(
+            cepAction: String,
+            innerAction: String?,
+        ): Boolean {
+            if (cepAction == "chat_games.state" || cepAction == "chat_games.list") return true
+            val effective = innerAction?.trim()?.lowercase().orEmpty()
+                .ifBlank { cepAction.substringAfter('.', "").trim().lowercase() }
+            return effective in READ_ONLY_DAILY_CHAT_ACTIONS
+        }
 
         /**
          * Resolves a daily chat card action onto a REAL registered CEP endpoint in

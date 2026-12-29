@@ -239,15 +239,15 @@ class TogetherRepositoryImpl(
         difficulty: String?,
         force: Boolean,
     ): GatewayResult<RoomCreateResult> {
-        val baseUrl = authRepository.getGatewayBaseUrl()
+        var baseUrl = authRepository.getGatewayBaseUrl()
         if (baseUrl.isBlank()) return GatewayResult.Error("尚未连接陪伴小屋")
         val cleanRoomId = roomId.trim()
         if (cleanRoomId.isBlank()) {
             return createGameRoom(gameType, side = side, difficulty = difficulty)
         }
-        val reqKey = "rematch_${cleanRoomId}_${normalizeGameRequestKey(gameType)}_${if (force) "f" else "n"}"
+        val reqKey = "rematch_${normalizeGameRequestKey(gameType)}_${cleanRoomId}_${if (force) "f" else "n"}"
         val requestId = requestStore.getOrCreate(reqKey, "rematch")
-        val result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+        var result = withAutoAuthRetry(baseUrl) { activeBase, token ->
             apiClient.rematchGameRoom(
                 baseUrl = activeBase,
                 sessionToken = token,
@@ -258,6 +258,25 @@ class TogetherRepositoryImpl(
                 difficulty = difficulty,
                 force = force,
             )
+        }
+        baseUrl = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
+        if (result is GatewayResult.Error && result.httpCode == 0) {
+            val switched = authRepository.probeAndSwitchHealthyEndpoint()
+            if (!switched.isNullOrBlank() && switched != baseUrl) {
+                baseUrl = switched
+                result = withAutoAuthRetry(baseUrl) { activeBase, token ->
+                    apiClient.rematchGameRoom(
+                        baseUrl = activeBase,
+                        sessionToken = token,
+                        roomId = cleanRoomId,
+                        requestId = requestId,
+                        gameType = gameType,
+                        side = side,
+                        difficulty = difficulty,
+                        force = force,
+                    )
+                }
+            }
         }
         val effectiveBase = authRepository.getGatewayBaseUrl().ifBlank { baseUrl }
         if (result is GatewayResult.Error && result.httpCode in setOf(404, 405, 501)) {
@@ -270,12 +289,15 @@ class TogetherRepositoryImpl(
 
     override fun clearPendingGameRequestId(gameType: String) {
         if (gameType.isBlank()) return
-        requestStore.clear(normalizeGameRequestKey(gameType))
+        val normalizedKey = normalizeGameRequestKey(gameType)
+        requestStore.clear(normalizedKey)
+        requestStore.clearAllWithPrefix("rematch_${normalizedKey}_")
     }
 
     override fun clearAllPendingGameRequestIds(exceptGameType: String?) {
         val keepKey = exceptGameType?.takeIf { it.isNotBlank() }?.let(::normalizeGameRequestKey)
         requestStore.clearAllWithPrefix(GAME_REQUEST_KEY_PREFIX, exceptKey = keepKey)
+        requestStore.clearAllWithPrefix("rematch_")
     }
 
     override suspend fun endGameRoom(roomUrl: String): GatewayResult<Boolean> =

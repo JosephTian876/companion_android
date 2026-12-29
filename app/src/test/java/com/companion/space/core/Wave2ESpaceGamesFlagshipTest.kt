@@ -644,7 +644,7 @@ class Wave2ESpaceGamesFlagshipTest {
         // Handoff gameType resolution (never blindly "handoff" when metadata/title identifies the game)
         val catalog = listOf(GameDescriptor(gameType = "ext:xiangqi", label = "中国象棋", enabled = true))
         assertEquals("ext:gomoku", resolveHandoffGameType("ext:gomoku", "", "五子棋", catalog))
-        assertEquals("xiangqi", resolveHandoffGameType("", "xiangqi", "象棋", catalog))
+        assertEquals("ext:xiangqi", resolveHandoffGameType("", "xiangqi", "象棋", catalog))
         assertEquals("ext:xiangqi", resolveHandoffGameType("", "", "和纱的中国象棋房间", catalog))
         assertEquals("doudizhu", resolveHandoffGameType("", "", "斗地主", emptyList()))
 
@@ -1233,5 +1233,179 @@ class Wave2ESpaceGamesFlagshipTest {
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun dailyChatCards_delayedWsEchoNeverSwallowsInFlightReadOnlyOrHttp400Response() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val liveEventsFlow = MutableSharedFlow<CompanionPushEvent.GameCompanionEvent>(extraBufferCapacity = 8)
+            val companionRepo = mockk<CompanionRepository>(relaxed = true)
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.gatewayStatus } returns MutableStateFlow(
+                GatewayStatusData(
+                    paired = true,
+                    games = GamesStatus(available = true, ready = true, providers = listOf("game_companion")),
+                ),
+            )
+            every { companionRepo.gameProviders } returns MutableStateFlow(setOf("game_companion"))
+            every { companionRepo.gameCompanionCepActions } returns MutableStateFlow(setOf("chat_games.play"))
+            every { companionRepo.extensionsProbed } returns MutableStateFlow(true)
+            every { companionRepo.gameCompanionLiveEvents } returns liveEventsFlow
+            every { companionRepo.availableGameCatalog } returns MutableStateFlow(emptyList())
+            every { companionRepo.serverGamesAvailable } returns MutableStateFlow(true)
+
+            val rewardsGate = kotlinx.coroutines.CompletableDeferred<GatewayResult<kotlinx.serialization.json.JsonObject>>()
+            val badInputGate = kotlinx.coroutines.CompletableDeferred<GatewayResult<kotlinx.serialization.json.JsonObject>>()
+            var callIdx = 0
+            coEvery {
+                companionRepo.invokeExtensionAction("game_companion", any(), any())
+            } coAnswers {
+                when (callIdx++) {
+                    0 -> rewardsGate.await()
+                    else -> badInputGate.await()
+                }
+            }
+
+            val togetherRepo = mockk<TogetherRepository>(relaxed = true)
+            every { togetherRepo.gameStats } returns MutableStateFlow(emptyList())
+            val privacyRepo = mockk<PrivacySettingsRepository>(relaxed = true)
+            every { privacyRepo.settings } returns MutableStateFlow(PrivacySettings())
+
+            val vm = GamesViewModel(
+                companionRepository = companionRepo,
+                togetherRepository = togetherRepo,
+                privacySettingsRepository = privacyRepo,
+                hapticEngine = noOpHaptics,
+            )
+            val collectJob = backgroundScope.launch { vm.uiState.collect {} }
+            advanceUntilIdle()
+
+            val questSpec = StarlightGamesCatalog.dailyChatById.getValue("daily_quest")
+
+            // 1. User taps read-only "rewards" (星星商店) -> delayed WS echo from earlier "draw" arrives mid-flight
+            vm.triggerDailyChatGame(questSpec, actionOverride = "rewards")
+            advanceUntilIdle()
+            liveEventsFlow.emit(
+                CompanionPushEvent.GameCompanionEvent(
+                    eventType = "ext.game_companion.card_updated",
+                    gameId = "daily_quest",
+                    rawPayloadJson = """{"game_id":"daily_quest","action":"draw","card":{"title":"延迟旧回声","badge":"今日悬赏","body":"旧写操作回声"}}""",
+                ),
+            )
+            advanceUntilIdle()
+
+            val rewardsJson = testJson.parseToJsonElement(
+                """{"ok":true,"card":{"title":"星星商店","badge":"商店","body":"可兑换特权一览"}}""",
+            ) as kotlinx.serialization.json.JsonObject
+            rewardsGate.complete(GatewayResult.Success(rewardsJson))
+            advanceUntilIdle()
+            val afterRewards = vm.uiState.value.dailyChatGames.first { it.spec.id == "daily_quest" }
+            assertEquals("可兑换特权一览", afterRewards.resultBody)
+            assertEquals("商店", afterRewards.resultBadge)
+
+            // 2. User submits invalid input -> delayed WS echo arrives -> HTTP 400 validation error MUST NOT be swallowed!
+            vm.triggerDailyChatGame(questSpec, userInput = "bad", actionOverride = "redeem")
+            advanceUntilIdle()
+            liveEventsFlow.emit(
+                CompanionPushEvent.GameCompanionEvent(
+                    eventType = "ext.game_companion.card_updated",
+                    gameId = "daily_quest",
+                    rawPayloadJson = """{"game_id":"daily_quest","action":"draw","card":{"title":"延迟旧回声2","badge":"今日悬赏","body":"旧写操作回声2"}}""",
+                ),
+            )
+            advanceUntilIdle()
+            badInputGate.complete(GatewayResult.Error("星光不足，无法兑换该奖励", httpCode = 400))
+            advanceUntilIdle()
+            val after400 = vm.uiState.value.dailyChatGames.first { it.spec.id == "daily_quest" }
+            assertEquals("需调整", after400.resultBadge)
+            assertTrue(after400.resultBody.contains("星光不足"))
+
+            collectJob.cancel()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun catalogMetadata_explicitDisabledDeepLink_andDualEngineHandoffNamespace() {
+        // 1. Align static catalog fallback flags with game_companion mobile_catalog.py
+        for (noAiGame in listOf("blackjack", "liars_bar", "ludo", "azul", "tsuro", "turtle_soup")) {
+            assertFalse(
+                "$noAiGame must not advertise unsupported aiFill",
+                StarlightGamesCatalog.webUiById.getValue(noAiGame).aiFill,
+            )
+        }
+        assertEquals(2, StarlightGamesCatalog.webUiById.getValue("ludo").maxPlayers)
+        assertEquals(2, StarlightGamesCatalog.webUiById.getValue("liars_bar").maxPlayers)
+        assertEquals(2, StarlightGamesCatalog.webUiById.getValue("azul").maxPlayers)
+        assertEquals(2, StarlightGamesCatalog.webUiById.getValue("tsuro").maxPlayers)
+        assertTrue(StarlightGamesCatalog.webUiById.getValue("mirror_escape").aiFill)
+        val trpgMeta = StarlightGamesCatalog.webUiById.getValue("mini_trpg")
+        assertTrue(trpgMeta.supportsSolo)
+        assertTrue(trpgMeta.aiFill)
+        assertEquals(1, trpgMeta.minPlayers)
+
+        // 2. Authoritative server descriptor (constellationIndex > 0) MUST NOT be overridden by static || fallback
+        val authoritativeFalse = com.companion.space.feature.games.GameCatalogMetadataResolver.resolve(
+            descriptor = GameDescriptor(
+                gameType = "ext:uno",
+                label = "霓虹UNO",
+                category = "card_party",
+                aiFill = false,
+                constellationIndex = 34,
+                minPlayers = 2,
+                maxPlayers = 6,
+            ),
+            stats = null,
+            serverReady = true,
+        )
+        assertFalse("Authoritative server ai_fill=false must not be overridden by static catalog", authoritativeFalse.aiFill)
+
+        // Legacy descriptor (constellationIndex == 0) still inherits fallback metadata cleanly
+        val legacyMirror = com.companion.space.feature.games.GameCatalogMetadataResolver.resolve(
+            descriptor = GameDescriptor(gameType = "ext:mirror_escape", label = "星穹镜像密室"),
+            stats = null,
+            serverReady = true,
+        )
+        assertTrue(legacyMirror.aiFill)
+
+        // 3. Explicitly disabled feature mode skips 3s cold-start deep-link probe wait immediately
+        assertFalse(
+            MainActivity.shouldDeferIncomingActionUntilProbed(
+                action = IncomingAppAction.OpenGamesTab,
+                capabilitiesProbed = false,
+                capabilityReadyNow = false,
+                timedOut = false,
+                gatesSettled = true,
+                explicitlyDisabled = true,
+            ),
+        )
+        assertFalse(
+            MainActivity.shouldDeferIncomingActionUntilProbed(
+                action = IncomingAppAction.OpenPostcard("pin-9"),
+                capabilitiesProbed = false,
+                capabilityReadyNow = false,
+                timedOut = false,
+                gatesSettled = true,
+                explicitlyDisabled = true,
+            ),
+        )
+
+        // 4. Bare handoff gameType resolves to external namespaced ID when dual engines exist
+        val dualCatalog = listOf(
+            GameDescriptor(gameType = "native_v2:gomoku", label = "五子棋", engine = "native_v2"),
+            GameDescriptor(gameType = "ext:gomoku", label = "五子棋", engine = "game_companion"),
+        )
+        assertEquals(
+            "ext:gomoku",
+            resolveHandoffGameType(
+                roomGameType = "gomoku",
+                offerGameType = "",
+                offerTitle = "五子棋",
+                catalog = dualCatalog,
+            ),
+        )
     }
 }

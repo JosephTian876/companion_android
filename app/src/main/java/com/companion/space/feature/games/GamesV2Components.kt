@@ -346,7 +346,7 @@ fun StarlightSlotRollerSheet(
  * - Conditionally displays semantic first-move order (`human_first` / `random` / `bot_first`) when
  *   [GameCatalogItem.supportsSideChoice] is true (fixing Xiangqi Red-first vs Go/Gomoku Black-first).
  * - Always displays difficulty cadence (`easy` / `normal` / `hard`).
- * - Conditionally displays AI seat auto-fill toggle when [GameCatalogItem.aiFill] or `maxPlayers > 2`.
+ * - Conditionally displays AI seat auto-fill toggle strictly when [GameCatalogItem.aiFill] is true.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -359,11 +359,11 @@ fun GameLaunchOptionsSheet(
     val colors = BotanicalTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val showSideSection = game.supportsSideChoice
-    val showAiFillSection = game.aiFill || game.maxPlayers > 2
+    val showAiFillSection = game.aiFill
     val aiFillRequiredInSoloRoom = game.aiFill && !game.supportsSolo && game.minPlayers >= 2
     var selectedSide by remember(game.gameType) { mutableStateOf("human_first") }
     var selectedDifficulty by remember(game.gameType) { mutableStateOf("normal") }
-    var aiFillEnabled by remember(game.gameType) { mutableStateOf(aiFillRequiredInSoloRoom || game.aiFill || game.maxPlayers > 2) }
+    var aiFillEnabled by remember(game.gameType) { mutableStateOf(aiFillRequiredInSoloRoom || game.aiFill) }
 
     val sideChoices = remember(roleName) {
         listOf(

@@ -28,7 +28,9 @@ import com.companion.space.core.model.HapticFeedbackEngine
 import com.companion.space.core.model.LocationShareMode
 import com.companion.space.core.model.PrivacySettings
 import com.companion.space.core.preferences.GameFeatureGate
+import com.companion.space.core.preferences.GameFeatureMode
 import com.companion.space.core.preferences.MapFeatureGate
+import com.companion.space.core.preferences.MapFeatureMode
 import com.companion.space.data.repository.AuthRepository
 import com.companion.space.data.repository.CompanionRepository
 import com.companion.space.data.repository.HealthTelemetryRepository
@@ -171,6 +173,14 @@ class MainActivity : ComponentActivity() {
                 explicitMapFeatureEnabled = resolvedMapEnabled,
             )
             val capabilitiesProbed = serverCapabilities.statusProbed || gatewayStatus != null
+            val explicitlyDisabled = when (pendingAction) {
+                is IncomingAppAction.OpenGamesTab -> settings.gameFeatureMode == GameFeatureMode.HIDDEN
+                is IncomingAppAction.OpenMapTab,
+                is IncomingAppAction.OpenMapScene,
+                is IncomingAppAction.OpenPostcard,
+                -> settings.mapFeatureMode == MapFeatureMode.PURE_COMPANION
+                else -> false
+            }
             val gatesSettled = when (pendingAction) {
                 is IncomingAppAction.OpenGamesTab -> effectiveGamesEnabled == resolvedGamesEnabled
                 is IncomingAppAction.OpenMapTab,
@@ -180,8 +190,8 @@ class MainActivity : ComponentActivity() {
                 else -> true
             }
             var deepLinkProbeTimedOut by remember(pendingAction) { mutableStateOf(false) }
-            LaunchedEffect(pendingAction, capabilitiesProbed, gatesSettled) {
-                if (isCapabilityGatedAction(pendingAction) && (!capabilitiesProbed || !gatesSettled)) {
+            LaunchedEffect(pendingAction, capabilitiesProbed, gatesSettled, explicitlyDisabled) {
+                if (isCapabilityGatedAction(pendingAction) && !explicitlyDisabled && (!capabilitiesProbed || !gatesSettled)) {
                     delay(COLD_START_DEEP_LINK_PROBE_TIMEOUT_MS)
                     deepLinkProbeTimedOut = true
                 }
@@ -200,6 +210,7 @@ class MainActivity : ComponentActivity() {
                 capabilityReadyNow = capabilityReadyNow,
                 timedOut = deepLinkProbeTimedOut,
                 gatesSettled = gatesSettled,
+                explicitlyDisabled = explicitlyDisabled,
             )
             val guardedIncomingAction = if (deferDeepLink) {
                 null
@@ -398,9 +409,10 @@ class MainActivity : ComponentActivity() {
             capabilityReadyNow: Boolean,
             timedOut: Boolean,
             gatesSettled: Boolean = true,
+            explicitlyDisabled: Boolean = false,
         ): Boolean {
             if (!isCapabilityGatedAction(action)) return false
-            if (timedOut) return false
+            if (explicitlyDisabled || timedOut) return false
             if (!gatesSettled) return true
             if (capabilityReadyNow || capabilitiesProbed) return false
             return true
