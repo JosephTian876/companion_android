@@ -978,7 +978,7 @@ class AvatarCropAndAppIconFixesTest {
             )
             assertTrue(repo.presence.value.avatarUrl.isNotBlank())
 
-            // 2. Missing cached file on disk with raw == verifiedPath triggers fresh redownload (P3-2)
+            // 2. Missing cached file on disk with raw == verifiedPath triggers fresh redownload
             val cachedPath = repo.presence.value.avatarUrl
             assertTrue(File(cachedPath).delete())
             val redownloaded = syncer.syncAndCacheAvatar(baseUrl, "tok-gate", cachedPath, expectedOwner = "pair-gate-test")
@@ -1003,8 +1003,8 @@ class AvatarCropAndAppIconFixesTest {
     }
 
     // =========================================================================
-    // 7. R2 Deep Review Regression Guards (P0 Pixel Cutout, P1 ETag 304 &
-    //    No Local Path Leak, P1 Cancellation, P2 NaN, P2 Query Encoding, P2 Pause)
+    // 7. Cropper & Avatar Sync Regression Guards (Pixel Cutout, ETag 304 &
+    //    No Local Path Leak, Cancellation, NaN, Query Encoding, Host Pause)
     // =========================================================================
 
     @Test
@@ -1066,7 +1066,7 @@ class AvatarCropAndAppIconFixesTest {
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun avatarSyncer_recoversFromMissingDiskFileOn304_neverLeaksLocalPathOverHttp_andEncodesVersionParam() = runBlocking {
-        // P2-2: Exact 'v' query param detection & URL encoding
+        // Exact 'v' query param detection & URL encoding
         assertEquals(
             "/avatar?rev=1&v=abc",
             CompanionAvatarSyncer.appendVersionHint("/avatar?rev=1", "abc"),
@@ -1084,7 +1084,7 @@ class AvatarCropAndAppIconFixesTest {
             CompanionAvatarSyncer.appendVersionHint("/avatar#frag", "a&b #1"),
         )
 
-        // P1-1: Deleted cache + stale ETag never deadlocks on 304, and deleted local path never leaks to HTTP
+        // Deleted cache + stale ETag never deadlocks on 304, and deleted local path never leaks to HTTP
         val context = ApplicationProvider.getApplicationContext<Context>()
         val png = encodeSolidPng(Color.rgb(95, 165, 135))
         val requestedPaths = mutableListOf<String>()
@@ -1333,7 +1333,7 @@ class AvatarCropAndAppIconFixesTest {
     }
 
     // =========================================================================
-    // 8. R3 Regression Guards (Widget avatarVersion v1->v2 No Re-Bake Churn,
+    // 8. Widget & Cropper Regression Guards (Widget avatarVersion v1->v2 No Re-Bake Churn,
     //    Cropper "换一张" Gallery URI Sync & Process-Level External Flow Reset)
     // =========================================================================
 
@@ -1409,7 +1409,7 @@ class AvatarCropAndAppIconFixesTest {
         // Confirming companion avatar crop without gallery URI keeps null
         assertNull(resolveGallerySourceUriAfterCrop(previousUri = uriA, committedUri = null, confirmed = true))
 
-        // P3-1: ProcessLifecycleOwner.onStart always clears external flow suppression
+        // ProcessLifecycleOwner.onStart always clears external flow suppression
         AppIconManager.resetExternalActivityFlow()
         AppIconManager.beginExternalActivityFlow()
         assertTrue(AppIconManager.isExternalActivityFlowActive())

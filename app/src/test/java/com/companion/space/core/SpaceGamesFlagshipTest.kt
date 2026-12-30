@@ -101,7 +101,7 @@ import java.util.concurrent.TimeUnit
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
-class Wave2ESpaceGamesFlagshipTest {
+class SpaceGamesFlagshipTest {
 
     private val testJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
     private val noOpHaptics = object : HapticFeedbackEngine {
@@ -109,7 +109,7 @@ class Wave2ESpaceGamesFlagshipTest {
     }
 
     // -------------------------------------------------------------------------
-    // 1. P0 Security: Static Game Asset Interceptor strips Bearer & matches /game-proxy/s/assets/
+    // 1. Security: Static Game Asset Interceptor strips Bearer & matches /game-proxy/s/assets/
     // -------------------------------------------------------------------------
 
     @Test
@@ -172,13 +172,13 @@ class Wave2ESpaceGamesFlagshipTest {
     }
 
     // -------------------------------------------------------------------------
-    // 2. P0 Same-Room Rematch Round 2/3 Scoring + Room MIGRATION_8_9
+    // 2. Same-Room Rematch Round 2/3 Scoring + Room MIGRATION_8_9
     // -------------------------------------------------------------------------
 
     @Test
     fun roomMigration8To9_andSameRoomRematchRoundsRecordDistinctly() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "test_w2e_migration_8_9_${System.currentTimeMillis()}.db"
+        val dbName = "test_migration_8_9_${System.currentTimeMillis()}.db"
         context.deleteDatabase(dbName)
 
         // Verify MIGRATION_8_9 preserves legacy game_rounds rows and adds round_number/room_id/recorded_at_ms
@@ -366,7 +366,7 @@ class Wave2ESpaceGamesFlagshipTest {
 
         val clickGuide = GameRoomBridge.buildClickElementScript("guideButton")
         assertTrue(clickGuide.contains("getElementById('guideButton')"))
-        val polishScript = GameRoomBridge.buildGameRoomPolishScript(isDark = false, partnerName = "和纱")
+        val polishScript = GameRoomBridge.buildGameRoomPolishScript(isDark = false, partnerName = "小伴")
         assertTrue(polishScript.contains("gc:round-started"))
         assertTrue(polishScript.contains("gc:game-changed"))
         assertTrue(polishScript.contains("obs.disconnect()"))
@@ -395,7 +395,7 @@ class Wave2ESpaceGamesFlagshipTest {
             val liveEventsFlow = MutableSharedFlow<CompanionPushEvent.GameCompanionEvent>(extraBufferCapacity = 8)
 
             val companionRepo = mockk<CompanionRepository>(relaxed = true)
-            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "小伴"))
             every { companionRepo.gatewayStatus } returns gatewayFlow
             every { companionRepo.gameProviders } returns providersFlow
             every { companionRepo.gameCompanionCepActions } returns cepActionsFlow
@@ -645,7 +645,7 @@ class Wave2ESpaceGamesFlagshipTest {
         val catalog = listOf(GameDescriptor(gameType = "ext:xiangqi", label = "中国象棋", enabled = true))
         assertEquals("ext:gomoku", resolveHandoffGameType("ext:gomoku", "", "五子棋", catalog))
         assertEquals("ext:xiangqi", resolveHandoffGameType("", "xiangqi", "象棋", catalog))
-        assertEquals("ext:xiangqi", resolveHandoffGameType("", "", "和纱的中国象棋房间", catalog))
+        assertEquals("ext:xiangqi", resolveHandoffGameType("", "", "小伴的中国象棋房间", catalog))
         assertEquals("doudizhu", resolveHandoffGameType("", "", "斗地主", emptyList()))
 
         // GamesScreen global search headerOffset accuracy
@@ -680,7 +680,7 @@ class Wave2ESpaceGamesFlagshipTest {
                 .addHeader("Set-Cookie", "mc_map_sid=sid_trailing_slash; Path=/map/; Max-Age=3600; HttpOnly"),
         )
         server.start()
-        val tempDir = Files.createTempDirectory("w2e_cookie_test").toFile()
+        val tempDir = Files.createTempDirectory("map_cookie_test").toFile()
         val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val baseUrl = server.url("/").toString().trimEnd('/')
@@ -770,7 +770,7 @@ class Wave2ESpaceGamesFlagshipTest {
         }
         slowWanServer.start()
         fastLanServer.start()
-        val tempDir = Files.createTempDirectory("w2e_qr_race").toFile()
+        val tempDir = Files.createTempDirectory("qr_race_test").toFile()
         val dsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val wanUrl = slowWanServer.url("/").toString().trimEnd('/')
@@ -823,7 +823,7 @@ class Wave2ESpaceGamesFlagshipTest {
     }
 
     // -------------------------------------------------------------------------
-    // 9. Round 2 Remediation: Non-Submit Quick Actions + 401 Recovery Re-arm
+    // 9. Quick Actions & 401 Recovery Re-arm Regression Guards
     // -------------------------------------------------------------------------
 
     @Test
@@ -833,7 +833,7 @@ class Wave2ESpaceGamesFlagshipTest {
         try {
             val captured = mutableListOf<Pair<String, JsonObject>>()
             val companionRepo = mockk<CompanionRepository>(relaxed = true)
-            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "小伴"))
             every { companionRepo.gatewayStatus } returns MutableStateFlow(null)
             every { companionRepo.gameProviders } returns MutableStateFlow(setOf("game_companion"))
             every { companionRepo.gameCompanionCepActions } returns MutableStateFlow(setOf("chat_games.play"))
@@ -931,7 +931,7 @@ class Wave2ESpaceGamesFlagshipTest {
     }
 
     // -------------------------------------------------------------------------
-    // 10. Round 3 Remediation: Error Interactive Reset / 400 Preserve, Network Wake 401, GameChanged Round
+    // 10. Error Interactive Reset / 400 Preserve, Network Wake 401, GameChanged Round
     // -------------------------------------------------------------------------
 
     @Test
@@ -940,7 +940,7 @@ class Wave2ESpaceGamesFlagshipTest {
         Dispatchers.setMain(dispatcher)
         try {
             val companionRepo = mockk<CompanionRepository>(relaxed = true)
-            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "小伴"))
             every { companionRepo.gatewayStatus } returns MutableStateFlow(null)
             every { companionRepo.gameProviders } returns MutableStateFlow(setOf("game_companion"))
             every { companionRepo.gameCompanionCepActions } returns MutableStateFlow(setOf("chat_games.play"))
@@ -1048,11 +1048,11 @@ class Wave2ESpaceGamesFlagshipTest {
             vm.onGameChanged(roomId = "rm1", newGameType = "gomoku", roundNumber = 4)
             assertEquals(4, vm.matchState.value.roundEpoch)
 
-            // 5. Round 4: changeActiveRoom(!sameRound) with empty roomId extracts new roomId from URL (never stale old roomId!)
+            // 5. changeActiveRoom(!sameRound) with empty roomId extracts new roomId from URL (never stale old roomId!)
             vm.changeActiveRoom("http://127.0.0.1:6322/game-proxy/room/new_room_tok", sameRound = false, roomId = "")
             assertEquals("new_room_tok", vm.matchState.value.roomId)
 
-            // 6. Round 4: gc:game-changed namespace prefix preservation & generic placeholder title guard + custom_board side choice off
+            // 6. gc:game-changed namespace prefix preservation & generic placeholder title guard + custom_board side choice off
             assertEquals(
                 "ext:gomoku",
                 GameRoomBridge.resolveSwitchedGameType("ext:xiangqi", "gomoku", listOf("native_v2:gomoku", "ext:gomoku")),
@@ -1172,7 +1172,7 @@ class Wave2ESpaceGamesFlagshipTest {
         try {
             val liveEventsFlow = MutableSharedFlow<CompanionPushEvent.GameCompanionEvent>(extraBufferCapacity = 8)
             val companionRepo = mockk<CompanionRepository>(relaxed = true)
-            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "小伴"))
             every { companionRepo.gatewayStatus } returns MutableStateFlow(
                 GatewayStatusData(
                     paired = true,
@@ -1243,7 +1243,7 @@ class Wave2ESpaceGamesFlagshipTest {
         try {
             val liveEventsFlow = MutableSharedFlow<CompanionPushEvent.GameCompanionEvent>(extraBufferCapacity = 8)
             val companionRepo = mockk<CompanionRepository>(relaxed = true)
-            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "小伴"))
             every { companionRepo.gatewayStatus } returns MutableStateFlow(
                 GatewayStatusData(
                     paired = true,
@@ -1461,7 +1461,7 @@ class Wave2ESpaceGamesFlagshipTest {
         try {
             val liveEventsFlow = MutableSharedFlow<CompanionPushEvent.GameCompanionEvent>(extraBufferCapacity = 8)
             val companionRepo = mockk<CompanionRepository>(relaxed = true)
-            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "和纱"))
+            every { companionRepo.presence } returns MutableStateFlow(CompanionPresence(roleName = "小伴"))
             every { companionRepo.gatewayStatus } returns MutableStateFlow(
                 GatewayStatusData(
                     paired = true,

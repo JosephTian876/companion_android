@@ -199,7 +199,7 @@ class V170LifeSignalsAndAutonomyTest {
         assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.eg.android.alipaygphone", masterOnly))
         assertFalse(LifeCardRuleRegistry.isPackageAllowed("com.onepassword.android", masterOnly))
 
-        // Enabling a sensitive category directly unlocks that category (no #7 AND double-lock),
+        // Enabling a sensitive category directly unlocks that category (no redundant double-lock),
         // while keeping sensitive content strictly redacted (status-only).
         val categoriesOnly = masterOnly.copy(
             lifeSignalEnabledCategories = masterOnly.lifeSignalEnabledCategories +
