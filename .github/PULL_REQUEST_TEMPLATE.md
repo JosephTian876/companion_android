@@ -1,4 +1,4 @@
-向主仓库提交贡献并请求合入，默认表示认可本项目的 [MIT 开源许可](https://github.com/JosephTian876/companion_android/blob/main/LICENSE)，并按该许可授权贡献。所有采纳的贡献均会保留原始提交记录或标注 `Co-authored-by` 署名；若因方向或质量暂未合入，维护者也会在评论中说明原因。[项目许可](https://github.com/JosephTian876/companion_android/blob/main/LICENSE) · [项目说明](https://github.com/JosephTian876/companion_android/blob/main/README.md)
+向主仓库提交贡献并请求合入，默认表示认可本项目的 [MIT 开源许可](https://github.com/JosephTian876/companion_android/blob/main/LICENSE)，并按该许可授权贡献。所有采纳的贡献均会保留原始提交记录或标注 `Co-authored-by` 署名；若因方向或质量暂未合入，维护者也会在评论中说明原因。[项目许可](https://github.com/JosephTian876/companion_android/blob/main/LICENSE) · [项目说明](https://github.com/JosephTian876/companion_android/blob/main/README.md) · [开发指引](https://github.com/JosephTian876/companion_android/blob/main/AGENTS.md)
 
 ## 背景
 

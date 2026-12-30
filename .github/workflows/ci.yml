@@ -9,6 +9,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,10 +20,26 @@ jobs:
   unit-test-and-lint:
     name: Unit Tests & Android Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Repository Hygiene, Privacy Gate & Release Notes Sync
+        run: |
+          set -euo pipefail
+          git diff --check
+          python3 scripts/check_tracked_privacy.py --selftest
+          python3 scripts/check_tracked_privacy.py
+
+          GRADLE_VER=$(grep -E 'versionName\s*=\s*"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          NOTES_VER=$(grep -E '^## v[0-9]+\.[0-9]+\.[0-9]+' RELEASE_NOTES.md | head -n 1 | sed -E 's/^## v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?).*/\1/')
+          echo "Gradle versionName: ${GRADLE_VER}, RELEASE_NOTES.md top heading: v${NOTES_VER}"
+          if [ -z "$GRADLE_VER" ] || [ "$GRADLE_VER" != "$NOTES_VER" ]; then
+            echo "::error::RELEASE_NOTES.md top section (v${NOTES_VER}) does not match app/build.gradle.kts versionName (${GRADLE_VER})."
+            exit 1
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -37,8 +56,9 @@ jobs:
       - name: Run Debug Unit Tests and Lint
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon --stacktrace
 
-      - name: R8 ReleaseLite Vital Lint, Smoke Build & Size Gate
+      - name: R8 ReleaseLite Vital Lint, Smoke Build, Size Gate & OkHttp NOTICE Check
         run: |
+          set -euo pipefail
           ./gradlew :app:lintVitalReleaseLite :app:assembleReleaseLite -PallowDebugReleaseSigning=true --no-daemon --stacktrace
           APK_SRC="app/build/outputs/apk/releaseLite/app-releaseLite.apk"
           MAX_BYTES=6081740
@@ -49,6 +69,11 @@ jobs:
             echo "::error::APK size gate failed: ${ACTUAL_BYTES} bytes exceeds 5.80 MiB (${MAX_BYTES} bytes)"
             exit 1
           fi
+          if ! unzip -l "$APK_SRC" | grep -Fq "okhttp3/internal/publicsuffix/NOTICE"; then
+            echo "::error::APK compliance gate failed: missing okhttp3/internal/publicsuffix/NOTICE in $APK_SRC"
+            exit 1
+          fi
+          echo "Verified okhttp3/internal/publicsuffix/NOTICE present in $APK_SRC"
 
       - name: Upload Lint Report
         if: always()

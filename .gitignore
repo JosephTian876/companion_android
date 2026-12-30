@@ -1,10 +1,12 @@
-# Build artifacts
+# Build & release staging artifacts
 .gradle/
 .kotlin/
 .cxx/
 build/
 app/build/
 captures/
+releases/
+dist/
 *.apk
 *.aab
 *.ap_
@@ -12,14 +14,23 @@ captures/
 *.log
 *.hprof
 
-# Local machine configuration
+# Local machine & editor configuration
 local.properties
 *.iml
 .idea/
 .DS_Store
 Thumbs.db
+*.orig
+*.bak
 
-# Keystores & secrets (NEVER commit signing keys or tokens)
+# Local databases & temporary reports
+*.db
+*.sqlite*
+*_SUMMARY.md
+REPORT.md
+
+# Environment files, keystores & secrets (NEVER commit signing keys or tokens)
+.env*
 *.jks
 *.keystore
 *.key

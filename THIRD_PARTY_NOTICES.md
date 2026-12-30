@@ -18,11 +18,12 @@ The following tables list direct dependencies and build tools. Their licenses an
 | **AndroidX Core KTX** | `androidx.core:core-ktx` | `1.15.0` | Apache-2.0 |
 | **AndroidX Core SplashScreen** | `androidx.core:core-splashscreen` | `1.2.0` | Apache-2.0 |
 | **AndroidX Lifecycle** | `androidx.lifecycle:lifecycle-*` | `2.8.7` | Apache-2.0 |
+| **AndroidX ExifInterface** | `androidx.exifinterface:exifinterface` | `1.3.7` | Apache-2.0 |
 | **AndroidX Activity Compose** | `androidx.activity:activity-compose` | `1.9.3` | Apache-2.0 |
 | **AndroidX Navigation Compose** | `androidx.navigation:navigation-compose` | `2.8.5` | Apache-2.0 |
 | **AndroidX WebKit** | `androidx.webkit:webkit` | `1.12.1` | Apache-2.0 |
-| **Jetpack Compose & Material 3** | `androidx.compose:compose-bom` (`ui`, `material3`, `animation`, `material-icons-extended`) | `2024.12.01` | Apache-2.0 |
-| **Dagger Hilt** | `com.google.dagger:hilt-android` | `2.52` | Apache-2.0 |
+| **Jetpack Compose & Material 3** | `androidx.compose:compose-bom` (`ui`, `ui-graphics`, `ui-tooling`, `ui-tooling-preview`, `material3`, `animation`, `material-icons-extended`) | `2024.12.01` | Apache-2.0 |
+| **Dagger Hilt** | `com.google.dagger:hilt-android`, `hilt-android-compiler` | `2.52` | Apache-2.0 |
 | **AndroidX Hilt Integrations** | `androidx.hilt:hilt-navigation-compose`, `hilt-work`, `hilt-compiler` | `1.2.0` | Apache-2.0 |
 | **AndroidX Room** | `androidx.room:room-runtime`, `room-ktx`, `room-compiler` | `2.6.1` | Apache-2.0 |
 | **AndroidX DataStore Preferences** | `androidx.datastore:datastore-preferences` | `1.1.1` | Apache-2.0 |

@@ -19,12 +19,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  signed-release:
-    name: Signed Single-APK Release & Size Gate
+  release:
+    name: Release Gate & Dual-Mode Single-APK Release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
-      - name: Verify signing secrets are configured
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect release signing mode
+        id: signing
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -32,24 +37,44 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "$RELEASE_KEYSTORE_BASE64" ] || [ -z "$RELEASE_STORE_PASSWORD" ] || [ -z "$RELEASE_KEY_ALIAS" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
-            echo "::error::Release signing secrets (RELEASE_KEYSTORE_BASE64 / RELEASE_STORE_PASSWORD / RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD) are missing. Refusing to succeed silently without publishing a signed release."
+          COUNT=0
+          [ -n "$RELEASE_KEYSTORE_BASE64" ] && COUNT=$((COUNT + 1))
+          [ -n "$RELEASE_STORE_PASSWORD" ] && COUNT=$((COUNT + 1))
+          [ -n "$RELEASE_KEY_ALIAS" ] && COUNT=$((COUNT + 1))
+          [ -n "$RELEASE_KEY_PASSWORD" ] && COUNT=$((COUNT + 1))
+
+          if [ "$COUNT" -eq 4 ]; then
+            echo "Signing secrets detected (4/4): running full signed release mode."
+            echo "has_signing_secrets=true" >> "$GITHUB_OUTPUT"
+          elif [ "$COUNT" -eq 0 ]; then
+            echo "No signing secrets configured (0/4): running verification-only mode with local release guidance."
+            echo "has_signing_secrets=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Incomplete release signing secrets configured (${COUNT}/4). Provide all 4 of RELEASE_KEYSTORE_BASE64 / RELEASE_STORE_PASSWORD / RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD, or remove all 4 for verification-only local release mode."
             exit 1
           fi
 
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Verify Git tag matches app/build.gradle.kts versionName
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Verify Git tag, versionName, RELEASE_NOTES.md & tracked privacy gate
         run: |
           set -euo pipefail
-          TAG_VER="${GITHUB_REF_NAME#v}"
+          python3 scripts/check_tracked_privacy.py --selftest
+          python3 scripts/check_tracked_privacy.py
+
           GRADLE_VER=$(grep -E 'versionName\s*=\s*"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "Tag version: ${TAG_VER}, Gradle versionName: ${GRADLE_VER}"
-          if [ "$TAG_VER" != "$GRADLE_VER" ]; then
-            echo "::error::Git tag (${GITHUB_REF_NAME}) does not match app/build.gradle.kts versionName (${GRADLE_VER})."
+          NOTES_VER=$(grep -E '^## v[0-9]+\.[0-9]+\.[0-9]+' RELEASE_NOTES.md | head -n 1 | sed -E 's/^## v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?).*/\1/')
+          echo "Gradle versionName: ${GRADLE_VER}, RELEASE_NOTES.md top heading: v${NOTES_VER}"
+          if [ -z "$GRADLE_VER" ] || [ "$GRADLE_VER" != "$NOTES_VER" ]; then
+            echo "::error::RELEASE_NOTES.md top section (v${NOTES_VER}) does not match app/build.gradle.kts versionName (${GRADLE_VER})."
             exit 1
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            echo "Tag version: ${TAG_VER}, Gradle versionName: ${GRADLE_VER}"
+            if [ "$TAG_VER" != "$GRADLE_VER" ]; then
+              echo "::error::Git tag (${GITHUB_REF_NAME}) does not match app/build.gradle.kts versionName (${GRADLE_VER})."
+              exit 1
+            fi
           fi
 
       - name: Set up JDK 17
@@ -64,7 +89,12 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      - name: Run unit tests and ReleaseLite Vital Lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintVitalReleaseLite --no-daemon --max-workers=4 --stacktrace
+
+      # --- Mode A: Signing secrets configured -> build signed APK, archive mapping, publish Release ---
       - name: Decode release keystore to runner temp
+        if: steps.signing.outputs.has_signing_secrets == 'true'
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
@@ -73,17 +103,16 @@ jobs:
           chmod 600 "$KEYSTORE_PATH"
           echo "RELEASE_STORE_FILE=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
 
-      - name: Run unit tests and ReleaseLite Vital Lint before signed build
-        run: ./gradlew :app:testDebugUnitTest :app:lintVitalReleaseLite --no-daemon --max-workers=4 --stacktrace
-
       - name: Assemble signed single-APK releaseLite
+        if: steps.signing.outputs.has_signing_secrets == 'true'
         env:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ./gradlew :app:assembleReleaseLite --no-daemon --max-workers=4 --stacktrace
 
-      - name: Enforce <= 5.8 MiB APK size gate, stage artifacts & generate SHA256SUMS.txt
+      - name: Enforce <= 5.80 MiB APK size gate, OkHttp NOTICE, stage assets & generate SHA256SUMS.txt
+        if: steps.signing.outputs.has_signing_secrets == 'true'
         id: package
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
@@ -103,10 +132,6 @@ jobs:
             exit 1
           fi
 
-          # Single-APK releaseLite (no flavor split, anime icon preserved) with Compose + Media3 +
-          # CameraX + Glance + Room + Health Connect + R8 shrinking genuinely measures ~5.32 MiB
-          # (classes.dex ~4.19 MiB + res ~0.54 MiB + resources.arsc ~0.24 MiB + JNI ~0.08 MiB).
-          # Calibrated to 5.80 MiB (6,081,740 bytes) so the gate is 100% real and catches bloat.
           MAX_BYTES=6081740
           ACTUAL_BYTES=$(stat -c%s "$APK_SRC")
           ACTUAL_MB=$(awk "BEGIN { printf \"%.2f\", $ACTUAL_BYTES / 1048576 }")
@@ -115,6 +140,12 @@ jobs:
             echo "::error::APK size gate failed: ${ACTUAL_BYTES} bytes exceeds 5.80 MiB (${MAX_BYTES} bytes)"
             exit 1
           fi
+
+          if ! unzip -l "$APK_SRC" | grep -Fq "okhttp3/internal/publicsuffix/NOTICE"; then
+            echo "::error::APK compliance gate failed: missing okhttp3/internal/publicsuffix/NOTICE in $APK_SRC"
+            exit 1
+          fi
+          echo "Verified okhttp3/internal/publicsuffix/NOTICE present in $APK_SRC"
 
           mkdir -p dist/release dist/mapping
           APK_NAME="companion_android-${SAFE_LABEL}.apk"
@@ -132,6 +163,7 @@ jobs:
           echo "apk_bytes=${ACTUAL_BYTES}" >> "$GITHUB_OUTPUT"
 
       - name: Archive R8 mapping.txt (workflow artifact)
+        if: steps.signing.outputs.has_signing_secrets == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: r8-mapping-${{ steps.package.outputs.tag_label }}
@@ -140,6 +172,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload signed APK & SHA256SUMS.txt
+        if: steps.signing.outputs.has_signing_secrets == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-apk-${{ steps.package.outputs.tag_label }}
@@ -150,7 +183,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release on tag push
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.signing.outputs.has_signing_secrets == 'true' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -165,5 +198,45 @@ jobs:
           fi
 
       - name: Clean up decoded keystore
-        if: always()
+        if: always() && steps.signing.outputs.has_signing_secrets == 'true'
         run: rm -f "${RUNNER_TEMP}/release.keystore"
+
+      # --- Mode B: No signing secrets -> verify size & NOTICE gate locally and print local release guide ---
+      - name: Verify smoke releaseLite size gate & OkHttp NOTICE (unsigned/debug smoke only, never published)
+        if: steps.signing.outputs.has_signing_secrets != 'true'
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleReleaseLite -PallowDebugReleaseSigning=true --no-daemon --max-workers=4 --stacktrace
+          APK_SRC="app/build/outputs/apk/releaseLite/app-releaseLite.apk"
+          MAX_BYTES=6081740
+          ACTUAL_BYTES=$(stat -c%s "$APK_SRC")
+          ACTUAL_MB=$(awk "BEGIN { printf \"%.2f\", $ACTUAL_BYTES / 1048576 }")
+          echo "Verification-only smoke APK size: ${ACTUAL_BYTES} bytes (${ACTUAL_MB} MiB / limit 5.80 MiB)"
+          if [ "$ACTUAL_BYTES" -gt "$MAX_BYTES" ]; then
+            echo "::error::APK size gate failed: ${ACTUAL_BYTES} bytes exceeds 5.80 MiB (${MAX_BYTES} bytes)"
+            exit 1
+          fi
+          if ! unzip -l "$APK_SRC" | grep -Fq "okhttp3/internal/publicsuffix/NOTICE"; then
+            echo "::error::APK compliance gate failed: missing okhttp3/internal/publicsuffix/NOTICE in $APK_SRC"
+            exit 1
+          fi
+          echo "Verified okhttp3/internal/publicsuffix/NOTICE present in smoke APK."
+
+          cat <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          ## Release Verification Passed (Local Signing Mode)
+
+          All release quality gates succeeded:
+          - Tag / `versionName` / `RELEASE_NOTES.md` alignment
+          - Tracked privacy & artifact scan
+          - Debug unit tests & `lintVitalReleaseLite`
+          - `releaseLite` APK `<= 5.80 MiB` size gate & OkHttp MPL-2.0 `NOTICE` check
+
+          Because GitHub Actions signing secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`,
+          `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) are not configured, no debug-signed APK was published.
+
+          ### Complete Release Locally
+          1. Ensure local `keystore.properties` (untracked) or `RELEASE_*` environment variables are configured.
+          2. Run `.\scripts\package_release_assets.ps1` on Windows PowerShell to build, verify, and generate `SHA256SUMS.txt` + R8 `mapping.txt`.
+          3. Upload the signed APK and `SHA256SUMS.txt` with `gh release create` or `gh release upload`.
+          EOF
+          echo "Verification-only release gate completed cleanly; follow the local signing instructions in the job summary."
